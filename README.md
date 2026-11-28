@@ -130,7 +130,9 @@ python -m uv pip install --python .venv-tts\Scripts\python.exe --no-deps superto
 | polski (Whisper na wygenerowanym audio) | co do słowa | prawie co do słowa | |
 | klonowanie głosu | ❌ (10 gotowych głosów) | ✅ | ✅ |
 
-Na CPU Supertonic robi RTF ~0,55, czyli też szybciej niż mowa. Głos zmienisz w locie: `POST /voice {"style": "F3"}`.
+Na CPU Supertonic robi RTF ~0,55, czyli też szybciej niż mowa.
+
+**Głos ustawisz w UI** (preferencje widgetu albo okno debug): **10 głosów** (M1–M5 męskie, F1–F5 żeńskie), **tempo** 0,7–2,0× i **jakość** (5–12 kroków syntezy), do tego przycisk **🔊 posłuchaj**. Zmiana działa w locie i zapisuje się w `data/settings.json`, a asystent przywraca ją, gdy serwer TTS się zrestartuje. Pierwsze zdanie każdej odpowiedzi leci z maks. 5 krokami (szybszy pierwszy dźwięk), reszta z wybraną jakością. Pod spodem: `POST /voice {"style": "F3", "speed": 1.1, "steps": 8}`.
 
 **Licencja (przeczytaj, zanim coś z tym zrobisz publicznie):**
 - kod SDK: **MIT**;

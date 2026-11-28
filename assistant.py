@@ -240,7 +240,8 @@ def queue_iter(q: queue.Queue):
         yield s
 
 
-def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop: threading.Event | None = None):
+def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop: threading.Event | None = None,
+                     first_steps: int = 5):
     """Synteza zdanie po zdaniu w tle + odtwarzanie z amplitudą dla chmury (zdarzenia `voice`).
     `sentences` może być generatorem, który dopiero się zapełnia (strumień od Claude'a)."""
     import sounddevice as sd
@@ -254,7 +255,7 @@ def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop
                 t0 = time.perf_counter()
                 # pierwsze zdanie: mniej kroków syntezy => szybciej pierwszy dźwięk; resztę i tak
                 # generujemy w trakcie mówienia, więc dostaje pełną jakość
-                r = http.post(f"{TTS_URL}/tts", json={"text": s, "steps": 5 if i == 0 else None}, timeout=180)
+                r = http.post(f"{TTS_URL}/tts", json={"text": s, "steps": first_steps if i == 0 else None}, timeout=180)
                 r.raise_for_status()
                 events.bus.emit("tts_chunk", i=i, text=s, engine="serwer", synth_s=round(time.perf_counter() - t0, 2),
                                 audio_s=round(len(r.content) / 4 / int(r.headers["X-Sample-Rate"]), 2))
@@ -341,6 +342,7 @@ class Assistant:
         self.asr_lock = threading.Lock()   # Whisper: segmenter i nasłuch przerwań nie naraz
         # trwały proces Claude'a: start CLI (3-6 s) płacimy raz, nie przy każdym pytaniu
         self.codex_models: list[str] = []
+        self.voice_pref: dict = dict(load_settings().get("voice") or {})   # {"style","speed","steps"}
         # Philips Hue (jeśli sparowane: python hue.py pair) — opis domu trafia do promptu mózgu
         self.hue = None
         try:
@@ -702,7 +704,9 @@ class Assistant:
         if health:
             events.bus.emit("tts_engine", engine=health.get("engine", "serwer TTS"), health=health)
             try:
-                speak_chatterbox(it, self.http, on_play, self.stop_speaking)
+                health = self.sync_voice(health)
+                steps = int(self.voice_pref.get("steps") or health.get("steps") or 8)
+                speak_chatterbox(it, self.http, on_play, self.stop_speaking, first_steps=min(5, steps))
                 return
             except Exception as e:
                 log("⚠️", f"Serwer TTS padł ({e}) — resztę mówię SAPI")
@@ -810,6 +814,55 @@ class Assistant:
         return (f"{s.kind} / {s.model}" + (f" / {s.effort}" if getattr(s, "effort", None) else "")
                 + (" / myślenie" if s.thinking else " / bez myślenia"))
 
+    # --- głos: wybór, tempo, jakość (Supertonic) — zapisywane, przywracane po restarcie serwera TTS
+    def sync_voice(self, health: dict | None) -> dict | None:
+        """Jeśli serwer TTS ma inne ustawienia niż wybrane przez usera (np. po restarcie) — wyrównaj."""
+        if not health or not health.get("voices") or not self.voice_pref:
+            return health
+        want = {k: v for k, v in self.voice_pref.items() if v is not None}
+        have = {"style": health.get("voice"), "speed": health.get("speed"), "steps": health.get("steps")}
+        if all(have.get(k) == v for k, v in want.items()):
+            return health
+        try:
+            r = self.http.post(f"{TTS_URL}/voice", json=want, timeout=3)
+            if r.status_code == 200:
+                return r.json()
+            events.bus.emit("error", msg=f"głos: {r.json().get('error')}")
+        except (httpx.HTTPError, ValueError) as e:
+            events.bus.emit("error", msg=f"głos: {e}")
+        return health
+
+    def emit_voice(self, health: dict | None = None):
+        h = health if health is not None else chatterbox_ok(self.http)
+        p = self.voice_pref
+        events.bus.emit("voice_config", engine=(h or {}).get("engine", "sapi"), available=bool(h and h.get("voices")),
+                        voices=(h or {}).get("voices") or [], voice=(h or {}).get("voice") or p.get("style"),
+                        speed=(h or {}).get("speed") or p.get("speed") or 1.05,
+                        steps=(h or {}).get("steps") or p.get("steps") or 8)
+
+    def _voice_watch(self):
+        """Serwer TTS żyje osobno — co 10 s sprawdzamy, czy wstał / się zrestartował, i wyrównujemy głos."""
+        last = None
+        while True:
+            h = self.sync_voice(chatterbox_ok(self.http))
+            key = json.dumps(h, sort_keys=True) if h else None
+            if key != last:
+                self.emit_voice(h)
+                last = key
+            time.sleep(10)
+
+    def set_voice(self, style: str | None, speed: float | None, steps: int | None):
+        if style is not None:
+            self.voice_pref["style"] = str(style)
+        if speed is not None:
+            self.voice_pref["speed"] = round(float(speed), 2)
+        if steps is not None:
+            self.voice_pref["steps"] = int(steps)
+        save_settings(voice=self.voice_pref)
+        h = self.sync_voice(chatterbox_ok(self.http))
+        log("🗣️", f"Głos: {self.voice_pref}")
+        self.emit_voice(h)
+
     def emit_brain(self):
         s = self.session
         events.bus.emit("brain_config", brain=s.kind, model=s.model, effort=getattr(s, "effort", None), thinking=s.thinking,
@@ -846,6 +899,11 @@ class Assistant:
         c = cmd.get("cmd")
         if c == "list_devices":
             self.emit_devices()
+        elif c == "set_voice":
+            self.set_voice(cmd.get("voice"), cmd.get("speed"), cmd.get("steps"))
+        elif c == "preview_voice":
+            sample = f"Cześć, jestem {gate.ASSISTANT_NAME}. Tak teraz brzmię — szybko, wyraźnie i po polsku."
+            threading.Thread(target=self.say, args=(sample,), daemon=True, name="preview").start()
         elif c == "set_brain":
             self.set_brain(str(cmd.get("brain") or "claude"), cmd.get("model"), cmd.get("effort"), cmd.get("thinking"))
         elif c == "set_device":
@@ -946,6 +1004,7 @@ def main():
     a = Assistant(args)
     events.bus.on_command = a.on_command
     a.emit_brain()
+    threading.Thread(target=a._voice_watch, daemon=True, name="voice-watch").start()
     try:
         a.run_wav(args.wav) if args.wav else a.run_mic()
     except KeyboardInterrupt:

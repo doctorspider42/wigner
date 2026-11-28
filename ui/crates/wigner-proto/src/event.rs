@@ -39,6 +39,10 @@ pub enum Command {
     SetName { name: String },
     /// Mózg: "claude" albo "codex", model z listy, effort (tylko Codex).
     SetBrain { brain: String, model: Option<String>, effort: Option<String>, thinking: Option<bool> },
+    /// Głos syntezatora: styl (np. "F3"), tempo 0,7–2,0, jakość (kroki syntezy 5–12). Wszystko opcjonalne.
+    SetVoice { voice: Option<String>, speed: Option<f32>, steps: Option<u32> },
+    /// Powiedz zdanie próbne aktualnym głosem.
+    PreviewVoice,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -107,6 +111,21 @@ pub enum EventKind {
     },
     /// Imię asystenta (to, na które reaguje bramka i którym przedstawia się Claude).
     Name { name: String },
+    /// Głos syntezatora (Supertonic) — wybór i ustawienia.
+    VoiceConfig {
+        #[serde(default)]
+        engine: String,
+        #[serde(default)]
+        available: bool,
+        #[serde(default)]
+        voices: Vec<String>,
+        #[serde(default)]
+        voice: Option<String>,
+        #[serde(default)]
+        speed: f32,
+        #[serde(default)]
+        steps: u32,
+    },
     /// Aktualny mózg + co można wybrać (modele Codexa pochodzą z konta użytkownika).
     BrainConfig {
         brain: String,
@@ -149,6 +168,7 @@ impl EventKind {
             EventKind::Devices { .. } => "devices",
             EventKind::Name { .. } => "name",
             EventKind::BrainConfig { .. } => "brain_config",
+            EventKind::VoiceConfig { .. } => "voice_config",
             EventKind::Unknown => "?",
         }
     }

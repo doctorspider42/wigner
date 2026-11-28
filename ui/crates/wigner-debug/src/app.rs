@@ -288,6 +288,12 @@ impl DebugApp {
                     let what = format!("{c:?}");
                     self.send(c, &what);
                 }
+                ui.add_space(4.0);
+                let voice = self.model().voice.clone();
+                for c in voice_picker(ui, voice.as_ref()) {
+                    let what = format!("{c:?}");
+                    self.send(c, &what);
+                }
             });
             if !connected {
                 ui.label(RichText::new("brak połączenia z asystentem").small().color(DIM));
@@ -813,4 +819,54 @@ pub fn brain_picker(ui: &mut egui::Ui, info: Option<&wigner_proto::model::BrainI
         });
     }
     cmd
+}
+
+/// Głos: wybór stylu, tempo, jakość i odsłuch. Suwaki wysyłają dopiero po puszczeniu.
+pub fn voice_picker(ui: &mut egui::Ui, info: Option<&wigner_proto::model::VoiceInfo>) -> Vec<wigner_proto::Command> {
+    use wigner_proto::Command;
+    let mut out = Vec::new();
+    let Some(v) = info else {
+        ui.label(egui::RichText::new("głos: czekam na asystenta…").small().weak());
+        return out;
+    };
+    if !v.available {
+        ui.label(egui::RichText::new(format!("głos: {} (serwer TTS nie działa — bez wyboru głosu)", v.engine)).small().weak());
+        return out;
+    }
+    let label = |s: &str| match s.chars().next() {
+        Some('M') => format!("{s} · męski"),
+        Some('F') => format!("{s} · żeński"),
+        _ => s.to_owned(),
+    };
+    ui.horizontal(|ui| {
+        ui.label("głos");
+        let cur = v.voice.clone().unwrap_or_default();
+        let mut pick = cur.clone();
+        egui::ComboBox::from_id_salt("voice_style").selected_text(label(&cur)).show_ui(ui, |ui| {
+            for s in &v.voices {
+                ui.selectable_value(&mut pick, s.clone(), label(s));
+            }
+        });
+        if pick != cur {
+            out.push(Command::SetVoice { voice: Some(pick), speed: None, steps: None });
+        }
+        if ui.button("🔊 posłuchaj").clicked() {
+            out.push(Command::PreviewVoice);
+        }
+    });
+    let id = ui.make_persistent_id("voice_sliders");
+    let (mut speed, mut steps) = ui.data(|d| d.get_temp::<(f32, u32)>(id)).unwrap_or((v.speed, v.steps));
+    if !ui.ctx().input(|i| i.pointer.any_down()) {
+        (speed, steps) = (v.speed, v.steps); // poza przeciąganiem pokazujemy to, co ma asystent
+    }
+    let r1 = ui.add(egui::Slider::new(&mut speed, 0.7..=2.0).step_by(0.05).text("tempo").custom_formatter(|x, _| format!("{x:.2}×")));
+    let r2 = ui.add(egui::Slider::new(&mut steps, 5..=12).text("jakość (kroki)"));
+    ui.data_mut(|d| d.insert_temp(id, (speed, steps)));
+    if (r1.drag_stopped() || (r1.changed() && !r1.dragged())) && (speed - v.speed).abs() > 0.001 {
+        out.push(Command::SetVoice { voice: None, speed: Some(speed), steps: None });
+    }
+    if (r2.drag_stopped() || (r2.changed() && !r2.dragged())) && steps != v.steps {
+        out.push(Command::SetVoice { voice: None, speed: None, steps: Some(steps) });
+    }
+    out
 }

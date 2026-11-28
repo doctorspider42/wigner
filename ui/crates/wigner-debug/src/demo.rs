@@ -22,11 +22,12 @@ pub struct Demo {
     fired: u32,
     next_level: f64,
     device: Option<i64>,
+    voice: (String, f32, u32),
 }
 
 impl Default for Demo {
     fn default() -> Self {
-        Self { model: AssistantModel::default(), started: None, cycle: 0, fired: 0, next_level: 0.0, device: Some(4) }
+        Self { model: AssistantModel::default(), started: None, cycle: 0, fired: 0, next_level: 0.0, device: Some(4), voice: ("M1".into(), 1.05, 8) }
     }
 }
 
@@ -47,6 +48,12 @@ impl Demo {
             "efforts": {"claude": [], "codex": ["low", "medium", "high"]}}));
     }
 
+    fn emit_voice(&mut self) {
+        let (v, sp, st) = self.voice.clone();
+        self.emit(json!({"t": now_unix(), "type": "voice_config", "engine": "supertonic", "available": true,
+            "voices": ["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"], "voice": v, "speed": sp, "steps": st}));
+    }
+
     fn emit_devices(&mut self) {
         let cur = self.device;
         self.emit(json!({"t": now_unix(), "type": "devices", "switchable": true, "current": cur, "devices": [
@@ -65,6 +72,21 @@ impl Demo {
                 self.device = *index;
                 self.emit(json!({"t": now, "type": "log", "icon": "🎙️", "msg": format!("Demo: mikrofon → {index:?}")}));
                 self.emit_devices();
+            }
+            Command::SetVoice { voice, speed, steps } => {
+                if let Some(v) = voice {
+                    self.voice.0 = v.clone();
+                }
+                if let Some(s) = speed {
+                    self.voice.1 = *s;
+                }
+                if let Some(s) = steps {
+                    self.voice.2 = *s;
+                }
+                self.emit_voice();
+            }
+            Command::PreviewVoice => {
+                self.emit(json!({"t": now, "type": "log", "icon": "🔊", "msg": "Demo: odsłuch głosu"}));
             }
             Command::SetBrain { brain, model, effort, thinking } => {
                 let model = model.clone().unwrap_or_else(|| if brain == "codex" { "gpt-6-luna".into() } else { "sonnet".into() });
@@ -89,6 +111,7 @@ impl Demo {
                 self.emit(json!({"t": now, "type": "name", "name": "Wigner"}));
                 self.emit_devices();
                 self.emit_brain("claude", "sonnet", None, false);
+                self.emit_voice();
                 self.emit(json!({"t": now, "type": "ready"}));
                 self.emit(json!({"t": now, "type": "log", "icon": "🟢", "msg": "Demo: gotowy"}));
                 self.started = Some(now);

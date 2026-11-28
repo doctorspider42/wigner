@@ -198,14 +198,25 @@ def make_handler(engine):
                 self._json(404, {"error": "nie ma"})
 
         def do_POST(self):
-            if self.path == "/voice":  # {"style": "F3"} — zmiana głosu w locie (Supertonic)
+            if self.path == "/voice":  # {"style": "F3", "speed": 1.1, "steps": 8} — wszystko opcjonalne, w locie
                 try:
                     req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                     if not hasattr(engine, "set_style"):
                         raise ValueError("ten silnik nie ma wbudowanych głosów")
                     with engine.lock:
-                        engine.set_style(str(req["style"]))
-                    log(f"głos -> {engine.style_name}")
+                        if req.get("style"):
+                            engine.set_style(str(req["style"]))
+                        if req.get("speed") is not None:
+                            sp = float(req["speed"])
+                            if not 0.7 <= sp <= 2.0:
+                                raise ValueError("tempo 0,7–2,0")
+                            engine.speed = sp
+                        if req.get("steps") is not None:
+                            st = int(req["steps"])
+                            if not 2 <= st <= 16:
+                                raise ValueError("kroki 2–16")
+                            engine.steps = st
+                    log(f"głos -> {engine.style_name}, tempo {engine.speed}, kroki {engine.steps}")
                     return self._json(200, engine.info())
                 except Exception as e:
                     return self._json(400, {"error": str(e)})

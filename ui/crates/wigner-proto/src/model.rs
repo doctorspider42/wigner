@@ -74,6 +74,16 @@ pub struct Line {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct VoiceInfo {
+    pub engine: String,
+    pub available: bool,
+    pub voices: Vec<String>,
+    pub voice: Option<String>,
+    pub speed: f32,
+    pub steps: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BrainInfo {
     pub brain: String,
     pub model: String,
@@ -138,6 +148,8 @@ pub struct AssistantModel {
     pub devices_switchable: bool,
     /// Mózg: "claude" / "codex", model, effort + listy do wyboru.
     pub brain: Option<BrainInfo>,
+    /// Głos syntezatora — wybór i ustawienia.
+    pub voice: Option<VoiceInfo>,
 
     /// Amplituda głosu asystenta (z syntezatora) i kiedy przyszła (czas lokalny UI).
     pub voice_rms: f32,
@@ -380,6 +392,16 @@ impl AssistantModel {
                 self.devices_switchable = *switchable;
             }
             EventKind::Name { name } => self.name = Some(name.clone()),
+            EventKind::VoiceConfig { engine, available, voices, voice, speed, steps } => {
+                self.voice = Some(VoiceInfo {
+                    engine: engine.clone(),
+                    available: *available,
+                    voices: voices.clone(),
+                    voice: voice.clone(),
+                    speed: *speed,
+                    steps: *steps,
+                });
+            }
             EventKind::BrainConfig { brain, model, effort, thinking, options, efforts } => {
                 self.brain = Some(BrainInfo {
                     brain: brain.clone(),
