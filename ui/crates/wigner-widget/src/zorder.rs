@@ -76,6 +76,72 @@ impl WinTweaks {
         }
     }
 
+    /// Czy chmurę w całości zasłania jakieś okno nad nią (np. zmaksymalizowana aplikacja albo pełny ekran).
+    /// Wtedy nie ma sensu rysować — nikt jej nie widzi. Liczymy tylko okna, które naprawdę
+    /// zakrywają: widoczne, nie zminimalizowane, nie ukryte przez DWM (inne pulpity wirtualne),
+    /// nie przepuszczające myszy (nakładki) i nie półprzezroczyste (chyba że zmaksymalizowane).
+    pub fn covered(&self, frame: &eframe::Frame) -> bool {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::RECT;
+            use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+            use windows_sys::Win32::UI::WindowsAndMessaging::*;
+            let Some(h) = hwnd(frame) else { return false };
+            let rect = |w| {
+                let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                // SAFETY: zapytanie o prostokąt okna; uchwyt z GetWindow albo nasz własny.
+                (unsafe { GetWindowRect(w, &mut r) } != 0).then_some(r)
+            };
+            let Some(win) = rect(h as _) else { return false };
+            // liczy się tylko kwadrat z chmurą (bez paska napisów), przycięty do obszaru roboczego
+            // monitora — okno może wystawać poza ekran albo pod pasek zadań
+            let side = win.right - win.left;
+            let mut me = RECT { left: win.left, top: win.top, right: win.right, bottom: win.top + side };
+            {
+                use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+                let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                // SAFETY: monitor naszego okna; struktura z poprawnym cbSize.
+                if unsafe { GetMonitorInfoW(MonitorFromWindow(h as _, MONITOR_DEFAULTTONEAREST), &mut mi) } != 0 {
+                    let w = mi.rcWork;
+                    me = RECT { left: me.left.max(w.left), top: me.top.max(w.top), right: me.right.min(w.right), bottom: me.bottom.min(w.bottom) };
+                }
+            }
+            if me.right <= me.left || me.bottom <= me.top {
+                return true; // całkiem poza ekranem
+            }
+            // SAFETY: tylko zapytania o okna (styl, widoczność, prostokąt) w kolejności Z.
+            unsafe {
+                let mut w = GetWindow(h as _, GW_HWNDPREV);
+                let mut guard = 0;
+                while !w.is_null() && guard < 2000 {
+                    guard += 1;
+                    if IsWindowVisible(w) != 0 && IsIconic(w) == 0 {
+                        let ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
+                        let mut cloaked: u32 = 0;
+                        DwmGetWindowAttribute(w, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as _, 4);
+                        let overlay = ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0;
+                        let see_through = ex & WS_EX_LAYERED != 0 && IsZoomed(w) == 0;
+                        if cloaked == 0 && !overlay && !see_through {
+                            if let Some(r) = rect(w) {
+                                if r.left <= me.left && r.top <= me.top && r.right >= me.right && r.bottom >= me.bottom {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                    w = GetWindow(w, GW_HWNDPREV);
+                }
+            }
+            false
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = frame;
+            false
+        }
+    }
+
     /// Kliki przelatują do pulpitu (`true`) albo okno łapie mysz (`false`, do przesuwania).
     /// Zwraca `false`, jeśli platforma tego nie obsługuje i trzeba użyć komendy egui.
     pub fn set_click_through(&mut self, frame: &eframe::Frame, through: bool) -> bool {

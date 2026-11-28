@@ -58,12 +58,24 @@ pub struct WidgetApp {
     busy_until: f64,
     /// Warstwa faktycznie wysłana do okna.
     applied_layer: Option<Layer>,
+    /// Bieżący odstęp klatek [ms] — współdzielony z wątkiem klienta, żeby wiadomości z magistrali
+    /// (poziom mikrofonu leci ~15×/s) nie dokładały klatek ponad limit.
+    frame_ms: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// Chmurę w całości zasłania inne okno — nie rysujemy.
+    occluded: bool,
+    last_occlusion_check: Instant,
 }
 
 impl WidgetApp {
     pub fn new(cc: &eframe::CreationContext<'_>, prefs: Prefs, open_prefs: bool, screenshot: Option<(std::path::PathBuf, f32)>) -> Self {
         let ctx = cc.egui_ctx.clone();
-        let (rx, commander) = wigner_proto::spawn(prefs.addr.clone(), move || ctx.request_repaint());
+        let frame_ms = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(33));
+        let fm = frame_ms.clone();
+        // nie „rysuj natychmiast”, tylko „najpóźniej przy następnej klatce” — egui bierze najbliższy termin,
+        // więc wiadomości nie zwiększają FPS, a przy zwolnionym tempie budzą najwyżej z jego opóźnieniem
+        let (rx, commander) = wigner_proto::spawn(prefs.addr.clone(), move || {
+            ctx.request_repaint_after(std::time::Duration::from_millis(fm.load(std::sync::atomic::Ordering::Relaxed) as u64))
+        });
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
             egui_glue::install(rs, &cloud_settings(&prefs));
         }
@@ -110,6 +122,9 @@ impl WidgetApp {
             cloud_frame: None,
             busy_until: 0.0,
             applied_layer: None,
+            frame_ms,
+            occluded: false,
+            last_occlusion_check: Instant::now(),
         }
     }
 
@@ -194,7 +209,7 @@ impl WidgetApp {
         let audio = assistant::audio_from(&self.model, mood);
         let frame = self.director.step(dt, mood, audio);
         self.cloud_frame = Some(frame);
-        if self.prefs.visible {
+        if self.prefs.visible && !self.occluded {
             egui_glue::paint(ui, cloud_rect, frame, &cloud_settings(&self.prefs));
         }
 
@@ -280,8 +295,6 @@ impl WidgetApp {
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 self.prefs_open = false;
             }
-            // kula oddycha, odliczanie minutników leci
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(look::BG))
                 .show(ui, |ui| self.prefs_ui(ui));
@@ -793,6 +806,11 @@ impl eframe::App for WidgetApp {
         if self.layer_now() == Layer::Desktop {
             self.win.keep_at_bottom(frame);
         }
+        // zasłonięta (np. zmaksymalizowanym oknem)? sprawdzamy co 0,5 s; na wierzchu nic jej nie zasłoni
+        if self.last_occlusion_check.elapsed().as_millis() >= 500 {
+            self.last_occlusion_check = Instant::now();
+            self.occluded = self.prefs.visible && self.layer_now() != Layer::Top && self.win.covered(frame);
+        }
         // Mysz łapiemy TYLKO nad samą chmurą (chwyć i przeciągnij); poza nią kliki lecą do pulpitu.
         // Przepuszczanie przełączamy sami (Win32), bo wersja winita zostawia białe tło — patrz zorder.rs.
         let grabbable = !self.prefs.locked && self.prefs.visible;
@@ -848,8 +866,12 @@ ENDHDR
                 });
             }
         }
-        // nie co vsync, tylko z limitem — przy 60+ FPS sama chmura brała ~14% GPU
-        ctx.request_repaint_after(std::time::Duration::from_secs_f32(1.0 / self.prefs.fps.clamp(5, 144) as f32));
+        // nie co vsync, tylko z limitem — przy 60+ FPS sama chmura brała ~14% GPU.
+        // Niewidoczna albo zasłonięta chmura: 2 klatki/s, tylko żeby zauważyć, że znów ją widać.
+        let idle = !self.prefs_open && (!self.prefs.visible || self.occluded);
+        let ms = if idle { 500 } else { (1000 / self.prefs.fps.clamp(5, 144)).max(1) };
+        self.frame_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
+        ctx.request_repaint_after(std::time::Duration::from_millis(ms as u64));
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
