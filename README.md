@@ -101,7 +101,7 @@ Bez ramki, bez paska zadań, z **prawdziwą przezroczystością** (DX12 + Direct
 
 | | |
 |---|---|
-| ⚙ Preferencje… | warstwa (na pulpicie / zwykłe okno / zawsze na wierzchu), rozmiar, liczba cząsteczek, jasność, iskry, smugi, obrót, napisy, „wróć do rogu”, **imię asystenta, mikrofon** |
+| ⚙ Preferencje… | na wierzchu (nigdy / **gdy myśli i mówi** / zawsze), wielkość na pulpicie, liczba cząsteczek, jasność, iskry, smugi, obrót, napisy, „wróć do rogu”, **imię asystenta, mikrofon** |
 | Pokaż chmurę | chowa chmurę bez zamykania |
 | Przesuwanie myszą | okno zaczyna łapać mysz: przeciągasz, gdzie chcesz, 2× klik otwiera preferencje; potem wyłącz, żeby kliki znowu przelatywały |
 | Okno debug | odpala `wigner-debug.exe` obok |
@@ -133,7 +133,7 @@ Okno preferencji wygląda jak z końcówki XXI wieku. Jest ciemne szkło i neono
 - **Lewa strona:** kula, imię (edytujesz je w miejscu, zapis po wyjściu z pola) i pigułka mikrofonu z menu urządzeń.
 - **Mózg:** Claude | Codex, model, ✦ myślenie.
 - **Głos:** kropka = głos, ▶ = odsłuch, do tego tempo i jakość.
-- **Chmura:** sześć suwaków i żetony: widoczna, napisy, na wierzchu, przypnij.
+- **Chmura:** sześć suwaków (m.in. wielkość na pulpicie w px), żetony widoczna / napisy / przypnij i przełącznik **na wierzchu: nigdy · gdy myśli i mówi · zawsze**. W trybie „gdy myśli i mówi” chmura siedzi na pulpicie i wyskakuje nad okna tylko na czas odpowiedzi, a ~3 s po niej wraca. Animacja ma miękką granicę i gaśnie przy krawędziach, więc nic nie wychodzi poza kadr.
 - **Serwery MCP:** kropka stanu, a klik włącza albo wyłącza serwer.
 - **Przypomnienia:** kolorowa godzina (bursztyn = minutnik z odliczaniem, cyjan = cykliczne, fiolet = jednorazowe) i × po najechaniu. Na dole wiersz **dodawania z palca**: godzina, treść, ↻ powtarzanie (raz / codziennie / dni robocze / co tydzień) i „+” albo Enter.
 

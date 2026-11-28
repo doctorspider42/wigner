@@ -54,6 +54,10 @@ pub struct WidgetApp {
     render_state: Option<eframe::egui_wgpu::RenderState>,
     /// Ostatnia klatka reżysera chmury (podgląd w preferencjach rusza się tak samo).
     cloud_frame: Option<wigner_cloud::CloudFrame>,
+    /// Do kiedy (unix s) asystent liczy się jako „zajęty” — tryb na wierzchu „gdy działa”.
+    busy_until: f64,
+    /// Warstwa faktycznie wysłana do okna.
+    applied_layer: Option<Layer>,
 }
 
 impl WidgetApp {
@@ -104,6 +108,8 @@ impl WidgetApp {
             screenshot,
             render_state: cc.wgpu_render_state.clone(),
             cloud_frame: None,
+            busy_until: 0.0,
+            applied_layer: None,
         }
     }
 
@@ -112,14 +118,21 @@ impl WidgetApp {
         self.cmd_status = Some((now_unix(), r));
     }
 
+    /// Warstwa okna teraz (tryb „gdy działa” zależy od nastroju asystenta).
+    fn layer_now(&self) -> Layer {
+        self.prefs.layer.effective(now_unix() < self.busy_until)
+    }
+
     /// Wysyła do okna tylko to, co się zmieniło w preferencjach.
     fn apply_window(&mut self, ctx: &egui::Context) {
+        let cmd = |c| ctx.send_viewport_cmd_to(ViewportId::ROOT, c);
+        let layer = self.layer_now();
+        if self.applied_layer != Some(layer) {
+            cmd(ViewportCommand::WindowLevel(layer.level()));
+            self.applied_layer = Some(layer);
+        }
         let p = &self.prefs;
         let a = self.applied.as_ref();
-        let cmd = |c| ctx.send_viewport_cmd_to(ViewportId::ROOT, c);
-        if a.is_none_or(|a| a.layer != p.layer) {
-            cmd(ViewportCommand::WindowLevel(p.layer.level()));
-        }
         if a.is_none_or(|a| a.window_size() != p.window_size()) {
             cmd(ViewportCommand::InnerSize(p.window_size().into()));
         }
@@ -564,7 +577,7 @@ impl WidgetApp {
             let mut t_pt = look::logn(p.point_size, 0.004, 0.04);
             let mut t_spin = look::lin(p.spin, -1.0, 1.0);
             let (size, parts, bri, trail, pt, spin) = (p.size, p.particles, p.brightness, p.trail, p.point_size, p.spin);
-            two_cols(ui, wide, |ui| look::slider(ui, "size", "rozmiar", &mut t_size, &format!("{size:.0}")),
+            two_cols(ui, wide, |ui| look::slider(ui, "size", "wielkość", &mut t_size, &format!("{size:.0} px")).on_hover_text("wielkość efektu na pulpicie"),
                 |ui| look::slider(ui, "parts", "cząstki", &mut t_part, &format!("{}k", parts / 1024)));
             two_cols(ui, wide, |ui| look::slider(ui, "bri", "jasność", &mut t_bri, &format!("{bri:.2}")),
                 |ui| look::slider(ui, "trail", "smuga", &mut t_trail, &format!("{trail:.2}")));
@@ -602,12 +615,23 @@ impl WidgetApp {
             if look::chip(ui, "CC", "napisy", p.subtitles, look::ACCENT).clicked() {
                 p.subtitles = !p.subtitles;
             }
-            let top = p.layer == Layer::Top;
-            if look::chip(ui, "▲", "na wierzchu", top, look::ACCENT).on_hover_text("inaczej: pod oknami, na pulpicie").clicked() {
-                p.layer = if top { Layer::Desktop } else { Layer::Top };
-            }
             if look::chip(ui, "◆", "przypnij", p.locked, look::ACCENT).on_hover_text("przypięta: klik przelatuje do pulpitu").clicked() {
                 p.locked = !p.locked;
+            }
+        });
+        ui.add_space(6.0);
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new("na wierzchu").size(13.0).color(look::DIM));
+            ui.add_space(8.0);
+            let opts = [Layer::Desktop, Layer::Active, Layer::Top];
+            let cur = match self.prefs.layer {
+                Layer::Desktop | Layer::Normal => 0,
+                Layer::Active => 1,
+                Layer::Top => 2,
+            };
+            let r = look::segmented(ui, &["nigdy", "gdy myśli i mówi", "zawsze"], cur, &[true, true, true]);
+            if let Some(i) = r {
+                self.prefs.layer = opts[i];
             }
         });
         ui.add_space(gap);
@@ -760,7 +784,13 @@ fn cloud_settings(p: &Prefs) -> CloudSettings {
 
 impl eframe::App for WidgetApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if self.prefs.layer == Layer::Desktop {
+        // „gdy działa”: na wierzch, kiedy myśli/mówi; chwilę po skończeniu wraca na pulpit (bez migania)
+        if self.model.connected.is_some()
+            && matches!(assistant::mood_from(&self.model), Mood::Pondering | Mood::Thinking | Mood::Speaking)
+        {
+            self.busy_until = now_unix() + 3.0;
+        }
+        if self.layer_now() == Layer::Desktop {
             self.win.keep_at_bottom(frame);
         }
         // Mysz łapiemy TYLKO nad samą chmurą (chwyć i przeciągnij); poza nią kliki lecą do pulpitu.

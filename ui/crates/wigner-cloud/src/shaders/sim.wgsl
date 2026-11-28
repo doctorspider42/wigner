@@ -105,7 +105,7 @@ fn style_orb(seed: f32, i: f32, n: f32, t: f32, audio: f32, energy: f32) -> vec4
     let rr = sqrt(max(0.0, 1.0 - y * y));
     let phi = i * TAU * GOLDEN;
     let dir = vec3<f32>(cos(phi) * rr, y, sin(phi) * rr);
-    let amp = 0.07 + audio * 0.55 + energy * 0.08;
+    let amp = 0.07 + audio * 0.38 + energy * 0.06;
     let lobe = sin(3.0 * dir.x + t * 1.3) * sin(2.0 * dir.y + t * 0.9) + 0.6 * sin(4.0 * dir.z - t * 1.7 + dir.x * 2.0);
     let inner = hash11(seed * 53.0);
     let depth = select(1.0, pow(hash11(seed * 71.0), 0.5) * 0.92, inner < 0.25);
@@ -227,7 +227,15 @@ fn sim(@builtin(global_invocation_id) gid: vec3<u32>) {
     acc += (pos / rlen) * pulse * (2.0 + 10.0 * ring);
 
     vel = vel * exp(select(-2.4, -9.0, shaped) * dt) + acc * dt;
-    let new_pos = pos + vel * dt;
+    var new_pos = pos + vel * dt;
+    // miękka granica: nic nie ucieka poza kadr (kula r≈1,5 mieści się w polu widzenia kamery)
+    let nl = length(new_pos);
+    let lim = 1.38;
+    if (nl > lim) {
+        let dir_out = new_pos / nl;
+        new_pos = dir_out * (lim + 0.14 * tanh((nl - lim) / 0.14));
+        vel -= dir_out * max(dot(vel, dir_out), 0.0);
+    }
 
     let want = select(clamp(length(vel) * 0.35 + audio * 0.4, 0.0, 2.0), style_temp, shaped);
     let temp = mix(p.vel.w, want, 1.0 - exp(select(-6.0, -14.0, shaped) * dt));

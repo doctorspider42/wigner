@@ -13,15 +13,27 @@ pub enum Layer {
     Normal,
     /// Zawsze na wierzchu.
     Top,
+    /// Na pulpicie, ale wyskakuje na wierzch, kiedy asystent myśli albo mówi.
+    Active,
 }
 
 impl Layer {
+    /// Warstwa w tej chwili: `Active` zamienia się w `Top`/`Desktop` zależnie od tego, czy asystent działa.
+    pub fn effective(self, busy: bool) -> Layer {
+        match self {
+            Layer::Active if busy => Layer::Top,
+            Layer::Active => Layer::Desktop,
+            l => l,
+        }
+    }
+
     pub fn level(self) -> eframe::egui::WindowLevel {
         use eframe::egui::WindowLevel;
         match self {
             Layer::Desktop => WindowLevel::AlwaysOnBottom,
             Layer::Normal => WindowLevel::Normal,
             Layer::Top => WindowLevel::AlwaysOnTop,
+            Layer::Active => WindowLevel::AlwaysOnBottom,
         }
     }
 }

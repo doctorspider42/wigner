@@ -47,7 +47,10 @@ fn vs_particle(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
         base = mix(base, g.color_a.rgb, 0.18);
     }
     let depth_fade = clamp(1.6 - out.clip.w * 0.25, 0.25, 1.0);
-    let intensity = g.dyn1.y * (0.3 + temp * 1.4) * (0.55 + 0.45 * hash11(seed * 13.0)) * depth_fade;
+    // przy krawędzi kadru gaśnie zamiast być uciętym
+    let ndc = abs(out.clip.xy / out.clip.w);
+    let edge_fade = smoothstep(1.0, 0.8, max(ndc.x, ndc.y));
+    let intensity = g.dyn1.y * (0.3 + temp * 1.4) * (0.55 + 0.45 * hash11(seed * 13.0)) * depth_fade * edge_fade;
     out.color = base * intensity;
     return out;
 }
