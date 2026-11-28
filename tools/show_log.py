@@ -39,6 +39,9 @@ def fmt(e: dict, full: bool) -> str | None:
         "gate": lambda: f"🚦 {'DO MNIE' if g('directed') else 'nie do mnie'} p={g('p'):.2f} {g('signals')} ({g('ms'):.0f} ms)",
         "respond_queued": lambda: f"⏸️ odpowiedź w kolejce: {g('why')}",
         "brain_start": lambda: f"🧠 Claude start (runda {g('round')})",
+        "tool_call": lambda: f"🛠️ {g('brain')} woła {g('tool')} {g('input') or ''}",
+        "tool_result": lambda: f"🛠️ {'💥 ' if g('error') else ''}wynik: {str(g('result'))[:200]!r}",
+        "codex_server_request": lambda: f"🛂 Codex prosi o zgodę: {g('method')}",
         "hue": lambda: (f"💡 {g('target')}: {g('command')} → {g('state')} ({g('ms')} ms)" if g("ok")
                         else f"💡💥 {g('target')}: {g('command')} — {g('error')}"),
         "interrupted": lambda: f"✋ PRZERWANE: {g('why')} | zdążył powiedzieć: {g('played')!r}",

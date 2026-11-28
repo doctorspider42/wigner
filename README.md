@@ -207,6 +207,29 @@ Kiedy asystent mówi, mikrofon **dalej słucha**. Co ~0,7 s Whisper sprawdza ost
 
 `--no-barge-in` wraca do starego trybu (mikrofon wyciszony na czas mówienia).
 
+## 🖥️ Asystent na kompie: narzędzia (MCP)
+
+Mózg (Claude albo Codex) dostaje **własny serwer narzędzi** [pc_tools.py](pc_tools.py) przez MCP. Woła je ze strukturalnymi parametrami, a wynik wraca do niego:
+
+| narzędzie | co robi |
+|---|---|
+| `media`, `volume`, `now_playing` | play/pauza/następny, głośność (ustaw, zmień o, wycisz), co gra (Spotify / TIDAL / YouTube z tytułów okien) |
+| `open`, `search_web` | program po nazwie (Menu Start + aplikacje ze sklepu, ~850 pozycji: „kalkulator”, „spotify”, „vs code”), strona, plik; wyszukiwanie w Google / YouTube / mapach / Wikipedii / Allegro |
+| `list_windows`, `window`, `close_app` | okna: pokaż, przełącz, zminimalizuj, zamknij; zamknięcie programu (grzecznie albo `force`) |
+| `system_action`, `system_info`, `screenshot` | zablokuj / uśpij / **wyłącz (`shutdown /s /hybrid /t 0`)** / restart / wyloguj; CPU, RAM, dysk, co zjada pamięć; zrzut ekranu do Obrazy/Wigner |
+| `clipboard`, `type_text` | schowek (odczyt/wstaw), wpisanie tekstu w aktywne okno |
+| `note`, `open_folder`, `find_files` | listy w `data/notes/` (zakupy, notatki, do zrobienia…), foldery (pobrane, dokumenty…), szukanie plików po nazwie |
+| **`powershell`** | **dowolne polecenie**, gdy nie ma gotowego narzędzia |
+
+**Bezpiecznik jest w prompcie, nie w kodzie:** przed rzeczami nieodwracalnymi (wyłączenie / uśpienie / restart, zamknięcie programu, kasowanie, zmiany w systemie) asystent **pyta głosem** („Na pewno wyłączyć komputer?”) i wykonuje dopiero po „tak”. Tryb rozmowy łapie odpowiedź bez imienia. Test: „wyłącz komputer” → pytanie i zero wywołań narzędzi; „nie” → „Spokojnie, nic nie wyłączam.”
+
+Odpowiedź zaczyna się od krótkiego „Już sprawdzam.” (pierwsze słowo ~0,8 s), a narzędzie działa w tle; cała tura z narzędziem trwa ~4–5 s. Każde wywołanie trafia do logu sesji (`tool_call` / `tool_result`) i do `data/logs/tools.jsonl`. Claude dostaje serwer przez `--mcp-config`. Codex przez `mcp_servers`, a jego prośby o zgodę akceptujemy **tylko dla serwera `pc`** (własny shell Codexa dalej jest zablokowany). Ręczny test narzędzia:
+
+```powershell
+.venv\Scripts\python pc_tools.py call volume "{}"
+.venv\Scripts\python pc_tools.py call note '{"action": "read", "list": "zakupy"}'
+```
+
 ## 💡 Philips Hue
 
 Sterowanie światłem głosem przez **lokalne API mostka** (po LAN, bez chmury Philipsa):
@@ -358,6 +381,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 | [scenarios.py](scenarios.py) · [eval_gate.py](eval_gate.py) | zestaw testowy i ewaluacja |
 | [events.py](events.py) | szyna zdarzeń dla UI (TCP, JSON lines, powtórka po połączeniu) |
 | [tts_server.py](tts_server.py) · [tts_onnx.py](tts_onnx.py) | serwer głosu (osobny venv), HTTP na 127.0.0.1:47801: Supertonic 3 / Chatterbox ONNX Q4 / torch |
+| [pc_tools.py](pc_tools.py) | narzędzia „na kompie” dla mózgu (serwer MCP): media, okna, programy, system, notatki, PowerShell |
 | [hue.py](hue.py) | Philips Hue: wyszukiwanie mostka, parowanie, pokoje/lampy, kolory → tag `[ŚWIATŁO …]` |
 | [tools/show_log.py](tools/show_log.py) | podgląd logu sesji (`data/logs/*.jsonl`) |
 | [ui/](ui) | widget na pulpicie + okno debug, chmura cząsteczek w Rust (wgpu + egui) |
@@ -389,5 +413,6 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] przerywanie głosem („dobra, dość”) i wybór mózgu Claude / Codex z UI
 - [ ] przerwanie + od razu nowe pytanie w jednym zdaniu („dość, a kto był królem strzelców?”)
 - [x] Philips Hue: zgaś / zapal / kolor / jasność głosem
+- [x] narzędzia na kompie (MCP): media, okna, programy, system, schowek, notatki, pełny PowerShell — z głosowym potwierdzaniem rzeczy nieodwracalnych
 - [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)
 - [ ] więcej komend z UI: wycisz, próg bramki
