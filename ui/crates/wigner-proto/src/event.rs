@@ -80,6 +80,9 @@ pub enum Command {
     SetVoice { voice: Option<String>, speed: Option<f32>, steps: Option<u32> },
     /// Powiedz zdanie próbne aktualnym głosem.
     PreviewVoice,
+    /// Dodaj przypomnienie: `at` = "GG:MM" (najbliższa taka godzina) albo "RRRR-MM-DD GG:MM";
+    /// `repeat` = none / daily / weekdays / weekly.
+    AddReminder { text: String, at: String, repeat: String },
     /// Usuń przypomnienie (po id).
     RemoveReminder { id: String },
     /// Włącz/wyłącz własny serwer MCP (restart sesji mózgu).
@@ -301,6 +304,10 @@ mod tests {
         assert_eq!(serde_json::to_string(&Command::SetDevice { index: Some(4) }).unwrap(), r#"{"cmd":"set_device","index":4}"#);
         assert_eq!(serde_json::to_string(&Command::SetDevice { index: None }).unwrap(), r#"{"cmd":"set_device","index":null}"#);
         assert_eq!(serde_json::to_string(&Command::ListDevices).unwrap(), r#"{"cmd":"list_devices"}"#);
+        assert_eq!(
+            serde_json::to_string(&Command::AddReminder { text: "leki".into(), at: "09:00".into(), repeat: "daily".into() }).unwrap(),
+            r#"{"cmd":"add_reminder","text":"leki","at":"09:00","repeat":"daily"}"#
+        );
         assert_eq!(
             serde_json::to_string(&Command::SetMcp { name: "github".into(), enabled: false }).unwrap(),
             r#"{"cmd":"set_mcp","name":"github","enabled":false}"#

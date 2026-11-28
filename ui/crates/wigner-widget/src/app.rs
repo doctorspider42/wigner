@@ -1,11 +1,12 @@
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, RichText, ViewportCommand, ViewportId};
+use eframe::egui::{self, Color32, ViewportCommand, ViewportId};
 use wigner_cloud::egui_glue;
 use wigner_cloud::{assistant, CloudSettings, Director, Mood};
 use wigner_proto::{now_unix, AssistantModel, ClientMsg, Command, Commander};
 
+use crate::look;
 use crate::prefs::{Layer, Prefs};
 use crate::tray::{Tray, TrayAction};
 
@@ -33,6 +34,9 @@ pub struct WidgetApp {
     name_edit: String,
     name_dirty: bool,
     cmd_status: Option<(f64, Result<String, String>)>,
+    rem_time: String,
+    rem_text: String,
+    rem_repeat: usize,
     /// Napis: tekst + kiedy przestał być mówiony (do wygaszania).
     subtitle: Option<(String, Option<f64>)>,
     started: Instant,
@@ -51,6 +55,8 @@ impl WidgetApp {
             egui_glue::install(rs, &cloud_settings(&prefs));
         }
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        look::install_fonts(&cc.egui_ctx);
+        look::install_style(&cc.egui_ctx);
         let (tray, tray_error) = match Tray::new(&cc.egui_ctx, prefs.visible, prefs.locked) {
             Ok(t) => (Some(t), None),
             Err(e) => (None, Some(e)),
@@ -72,6 +78,9 @@ impl WidgetApp {
             name_edit: String::new(),
             name_dirty: false,
             cmd_status: None,
+            rem_time: "18:00".into(),
+            rem_text: String::new(),
+            rem_repeat: 0,
             subtitle: None,
             started: Instant::now(),
             win: Default::default(),
@@ -227,178 +236,418 @@ impl WidgetApp {
         self.placed = true;
     }
 
-    // ------------------------------------------------------------------ preferencje
+    // ------------------------------------------------------------------ preferencje („2099”)
 
     fn prefs_window(&mut self, ctx: &egui::Context) {
         if !self.prefs_open {
             return;
         }
         let builder = egui::ViewportBuilder::default()
-            .with_title("Wigner · preferencje")
-            .with_inner_size([440.0, 640.0])
-            .with_min_inner_size([360.0, 400.0]);
+            .with_title("Wigner")
+            .with_inner_size([960.0, 760.0])
+            .with_min_inner_size([380.0, 480.0]);
         ctx.show_viewport_immediate(ViewportId::from_hash_of(PREFS_VIEWPORT), builder, |ui, _class| {
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 self.prefs_open = false;
             }
-            egui::CentralPanel::default().show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.prefs_ui(ui));
-            });
+            // kula oddycha, odliczanie minutników leci
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(look::BG))
+                .show(ui, |ui| self.prefs_ui(ui));
         });
     }
 
     fn prefs_ui(&mut self, ui: &mut egui::Ui) {
-        let m = &self.model;
-        let name = m.name.clone().unwrap_or_else(|| "Wigner".into());
-        ui.horizontal(|ui| {
-            let mood = assistant::mood_from(m);
-            ui.heading(RichText::new(format!("👁 {name}")).strong());
-            ui.label(RichText::new(format!("{} {}", mood.icon(), mood.label())).color(egui::Color32::GRAY));
-        });
-        match m.connected {
-            Some(a) => ui.label(RichText::new(format!("🟢 połączony z asystentem ({a})")).small()),
-            None => ui.label(RichText::new(format!("🔴 czekam na asystenta na {}", self.prefs.addr)).small().color(Color32::LIGHT_RED)),
-        };
-        if let Some(e) = &self.tray_error {
-            ui.colored_label(Color32::LIGHT_RED, format!("tray nie wstał: {e}"));
+        let wide = ui.available_width() >= 760.0;
+        if wide {
+            let full = ui.available_rect_before_wrap();
+            let left = egui::Rect::from_min_size(full.min, egui::vec2(380.0, full.height()));
+            let right = egui::Rect::from_min_max(egui::pos2(full.min.x + 380.0, full.min.y), full.max);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(left).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+                ui.add_space(((full.height() - 470.0) / 2.0).max(24.0));
+                self.hero_ui(ui, 280.0);
+            });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin { left: 8, right: 48, top: 44, bottom: 40 })
+                        .show(ui, |ui| self.controls_ui(ui, true));
+                });
+            });
+        } else {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(28.0);
+                    self.hero_ui(ui, 170.0);
+                });
+                egui::Frame::new()
+                    .inner_margin(egui::Margin { left: 30, right: 30, top: 18, bottom: 32 })
+                    .show(ui, |ui| self.controls_ui(ui, false));
+            });
         }
-        ui.separator();
-
-        ui.heading("☁ Chmura");
-        let p = &mut self.prefs;
-        ui.checkbox(&mut p.visible, "pokaż chmurę");
-        ui.checkbox(&mut p.locked, "zablokuj pozycję (normalnie: chwyć chmurę i przeciągnij)");
-        ui.checkbox(&mut p.subtitles, "napisy, gdy asystent mówi");
-        ui.label("warstwa:");
-        for l in [Layer::Desktop, Layer::Normal, Layer::Top] {
-            ui.radio_value(&mut p.layer, l, l.label());
-        }
-        egui::Grid::new("look").num_columns(2).show(ui, |ui| {
-            ui.label("rozmiar");
-            ui.add(egui::Slider::new(&mut p.size, 120.0..=900.0).suffix(" pt"));
-            ui.end_row();
-            ui.label("cząsteczki");
-            ui.add(egui::Slider::new(&mut p.particles, 4096..=262_144).logarithmic(true));
-            ui.end_row();
-            ui.label("jasność");
-            ui.add(egui::Slider::new(&mut p.brightness, 0.05..=2.0).logarithmic(true));
-            ui.end_row();
-            ui.label("wielkość iskier");
-            ui.add(egui::Slider::new(&mut p.point_size, 0.004..=0.04).logarithmic(true));
-            ui.end_row();
-            ui.label("smugi");
-            ui.add(egui::Slider::new(&mut p.trail, 0.0..=0.95));
-            ui.end_row();
-            ui.label("klatki / s");
-            ui.add(egui::Slider::new(&mut p.fps, 10..=120));
-            ui.end_row();
-            ui.label("obrót");
-            ui.add(egui::Slider::new(&mut p.spin, -1.0..=1.0));
-            ui.end_row();
-        });
-        ui.horizontal(|ui| {
-            if ui.button("↘ wróć do rogu ekranu").clicked() {
-                p.pos = None;
-                self.placed = false;
-            }
-            if ui.button("↺ domyślne").clicked() {
-                let addr = p.addr.clone();
-                *p = Prefs { addr, ..Prefs::default() };
-                self.placed = false;
-            }
-        });
-
-        ui.separator();
-        ui.heading("🛠 Asystent");
-        self.assistant_ui(ui);
-
-        ui.separator();
-        ui.label(RichText::new(format!("preferencje: {}", Prefs::path().display())).small().color(Color32::GRAY));
-        ui.label(RichText::new("adres asystenta zmienisz w pliku albo --addr; wymaga restartu widgetu").small().color(Color32::GRAY));
     }
 
-    fn assistant_ui(&mut self, ui: &mut egui::Ui) {
+    /// Kula, imię (edytowane w miejscu) i mikrofon.
+    fn hero_ui(&mut self, ui: &mut egui::Ui, orb: f32) {
         let connected = self.model.connected.is_some();
+        let alive = connected && assistant::mood_from(&self.model) != Mood::Dormant;
+        look::orb(ui, orb, self.started.elapsed().as_secs_f32(), alive);
+        ui.add_space(18.0);
+
         let name = self.model.name.clone();
+        if !self.name_dirty {
+            self.name_edit = name.clone().unwrap_or_else(|| "Wigner".into());
+        }
+        let r = ui.add_enabled(
+            connected,
+            look::bare_edit(&mut self.name_edit, look::light(if orb > 200.0 { 40.0 } else { 32.0 }), 300.0, "imię")
+                .align(egui::Align2::CENTER_CENTER)
+                .char_limit(40),
+        );
+        if r.changed() {
+            self.name_dirty = true;
+        }
+        let new = self.name_edit.trim().to_owned();
+        if r.lost_focus() && self.name_dirty {
+            if !new.is_empty() && name.as_deref() != Some(new.as_str()) {
+                self.send(Command::SetName { name: new.clone() }, &format!("imię → {new}"));
+            }
+            self.name_dirty = false;
+        }
+        r.on_hover_text("imię — na nie reaguje asystent");
+        ui.add_space(16.0);
+
+        // mikrofon: pigułka → menu z urządzeniami
         let devices = self.model.devices.clone();
         let current = self.model.current_device;
-        let switchable = self.model.devices_switchable;
-        if !self.name_dirty {
-            self.name_edit = name.clone().unwrap_or_default();
-        }
-        ui.add_enabled_ui(connected, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("imię");
-                let r = ui.add(egui::TextEdit::singleline(&mut self.name_edit).desired_width(160.0));
-                if r.changed() {
-                    self.name_dirty = true;
-                }
-                let new = self.name_edit.trim().to_owned();
-                let ok = !new.is_empty() && new.chars().count() <= 40 && name.as_deref() != Some(new.as_str());
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.add_enabled(ok, egui::Button::new("💾 ustaw")).clicked() || (enter && ok) {
-                    self.send(Command::SetName { name: new.clone() }, &format!("imię → {new}"));
-                    self.name_dirty = false;
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("mikrofon");
-                let label = |idx: Option<i64>| match idx {
-                    None => "domyślny systemowy".to_owned(),
-                    Some(i) => devices.iter().find(|d| d.index == i).map(|d| format!("[{}] {}", d.index, d.name)).unwrap_or(format!("[{i}] ?")),
-                };
-                let mut picked = current;
-                ui.add_enabled_ui(switchable, |ui| {
-                    egui::ComboBox::from_id_salt("mic")
-                        .width((ui.available_width() - 48.0).max(80.0))
-                        .selected_text(label(current))
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut picked, None, "domyślny systemowy");
-                            for d in &devices {
-                                ui.selectable_value(&mut picked, Some(d.index), format!("[{}] {}{}", d.index, d.name, if d.default { "  ★" } else { "" }));
-                            }
-                        });
-                });
-                if ui.small_button("🔄").clicked() {
-                    self.send(Command::ListDevices, "odśwież urządzenia");
-                }
-                if picked != current {
-                    let l = label(picked);
-                    self.send(Command::SetDevice { index: picked }, &format!("mikrofon → {l}"));
-                }
-            });
-            ui.add_space(4.0);
-            if let Some(c) = brain_picker(ui, self.model.brain.as_ref()) {
-                let what = format!("{c:?}");
-                self.send(c, &what);
+        let label = |idx: Option<i64>| match idx {
+            None => "domyślny mikrofon".to_owned(),
+            Some(i) => devices.iter().find(|d| d.index == i).map(|d| d.name.clone()).unwrap_or(format!("[{i}]")),
+        };
+        let short = {
+            let l = label(current);
+            let l = l.trim_start_matches("Mikrofon").trim().trim_start_matches('(').trim_end_matches(')').to_owned();
+            if l.chars().count() > 34 { format!("{}…", l.chars().take(33).collect::<String>()) } else { l }
+        };
+        let pill = look::mic_pill(ui, if connected { &short } else { "brak połączenia z asystentem" }, connected);
+        let mut picked = current;
+        let mut refresh = false;
+        egui::Popup::menu(&pill).show(|ui| {
+            ui.set_min_width(300.0);
+            ui.selectable_value(&mut picked, None, "domyślny systemowy");
+            for d in &devices {
+                ui.selectable_value(&mut picked, Some(d.index), format!("{}{}", d.name, if d.default { "  ★" } else { "" }));
             }
-            ui.add_space(4.0);
-            for c in voice_picker(ui, self.model.voice.as_ref()) {
-                let what = format!("{c:?}");
-                self.send(c, &what);
-            }
-            ui.add_space(4.0);
-            let rem = self.model.reminders.clone();
-            for c in reminders_list(ui, rem.as_deref()) {
-                let what = format!("{c:?}");
-                self.send(c, &what);
-            }
-            ui.add_space(4.0);
-            let mcp = self.model.mcp.clone();
-            for c in mcp_list(ui, &mcp) {
-                let what = format!("{c:?}");
-                self.send(c, &what);
+            ui.separator();
+            if ui.button("odśwież listę").clicked() {
+                refresh = true;
             }
         });
+        if refresh {
+            self.send(Command::ListDevices, "odśwież urządzenia");
+        }
+        if picked != current && self.model.devices_switchable {
+            let l = label(picked);
+            self.send(Command::SetDevice { index: picked }, &format!("mikrofon → {l}"));
+        }
+        ui.add_space(10.0);
+        if let Some(e) = &self.tray_error {
+            look::centered_small(ui, &format!("tray nie wstał: {e}"), look::RED);
+        }
         if let Some((t, r)) = &self.cmd_status {
-            if now_unix() - t < 6.0 {
+            if now_unix() - t < 4.0 {
                 match r {
-                    Ok(s) => ui.colored_label(Color32::LIGHT_GREEN, format!("✔ {s}")),
-                    Err(e) => ui.colored_label(Color32::LIGHT_RED, format!("✖ {e}")),
-                };
+                    Ok(s) => look::centered_small(ui, &format!("✓ {}", s.trim_start_matches("wysłano: ")), look::FAINT),
+                    Err(e) => look::centered_small(ui, &format!("✕ {e}"), look::RED),
+                }
             }
         }
     }
+
+    fn controls_ui(&mut self, ui: &mut egui::Ui, wide: bool) {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+        let gap = 26.0;
+
+        // ---------------- mózg
+        look::section(ui, "mózg");
+        if let Some(b) = self.model.brain.clone() {
+            let mut cmd = None;
+            ui.horizontal_wrapped(|ui| {
+                let kinds = ["claude", "codex"];
+                let en: Vec<bool> = kinds.iter().map(|k| b.options.get(*k).is_some_and(|o| !o.is_empty())).collect();
+                let sel = kinds.iter().position(|k| *k == b.brain).unwrap_or(0);
+                if let Some(i) = look::segmented(ui, &["Claude", "Codex"], sel, &en) {
+                    cmd = Some(Command::SetBrain { brain: kinds[i].into(), model: None, effort: None, thinking: None });
+                }
+                ui.add_space(4.0);
+                for m in b.options.get(&b.brain).cloned().unwrap_or_default() {
+                    let short = m.strip_prefix("gpt-6-").unwrap_or(&m).to_owned();
+                    if look::text_choice(ui, &short, m == b.model).on_hover_text(&m).clicked() && m != b.model {
+                        cmd = Some(Command::SetBrain { brain: b.brain.clone(), model: Some(m.clone()), effort: b.effort.clone(), thinking: None });
+                    }
+                }
+                ui.add_space(6.0);
+                let think = look::chip(ui, "✦", "myślenie", b.thinking, look::VIOLET)
+                    .on_hover_text(if b.thinking { "dokładniej, ale wolniej" } else { "wyłączone: szybsza odpowiedź" });
+                if think.clicked() {
+                    cmd = Some(Command::SetBrain { brain: b.brain.clone(), model: Some(b.model.clone()), effort: b.effort.clone(), thinking: Some(!b.thinking) });
+                }
+            });
+            let efforts = b.efforts.get(&b.brain).cloned().unwrap_or_default();
+            if b.thinking && !efforts.is_empty() {
+                ui.horizontal(|ui| {
+                    for e in &efforts {
+                        if look::text_choice(ui, e, b.effort.as_deref() == Some(e)).on_hover_text("wysiłek").clicked() {
+                            cmd = Some(Command::SetBrain { brain: b.brain.clone(), model: Some(b.model.clone()), effort: Some(e.clone()), thinking: None });
+                        }
+                    }
+                });
+            }
+            if let Some(c) = cmd {
+                let what = format!("{c:?}");
+                self.send(c, &what);
+            }
+        } else {
+            ui.label(egui::RichText::new("czekam na asystenta").color(look::FAINT));
+        }
+        ui.add_space(gap);
+
+        // ---------------- głos
+        match self.model.voice.clone() {
+            Some(v) if v.available => {
+                let cur = v.voice.clone().unwrap_or_default();
+                let gender = if cur.starts_with('M') { "męski" } else { "żeński" };
+                look::section(ui, &format!("głos · {cur} {gender}"));
+                let mut out = Vec::new();
+                ui.horizontal(|ui| {
+                    if let Some(pick) = look::voice_dots(ui, &v.voices, &cur) {
+                        out.push(Command::SetVoice { voice: Some(pick), speed: None, steps: None });
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if look::icon_button(ui, look::Icon::Play, 40.0, true).on_hover_text("posłuchaj").clicked() {
+                            out.push(Command::PreviewVoice);
+                        }
+                    });
+                });
+                let id = ui.make_persistent_id("voice_sliders");
+                let (mut speed, mut steps) = ui.data(|d| d.get_temp::<(f32, u32)>(id)).unwrap_or((v.speed, v.steps));
+                if !ui.ctx().input(|i| i.pointer.any_down()) {
+                    (speed, steps) = (v.speed, v.steps);
+                }
+                let mut ts = look::lin(speed, 0.7, 2.0);
+                let mut tq = look::lin(steps as f32, 5.0, 12.0);
+                let (r1, r2) = two_cols(ui, wide, |ui| look::slider(ui, "tempo", "tempo", &mut ts, &format!("{speed:.2}×")),
+                    |ui| look::slider(ui, "jakosc", "jakość", &mut tq, &format!("{steps}")));
+                speed = (look::unlin(ts, 0.7, 2.0) * 20.0).round() / 20.0;
+                steps = look::unlin(tq, 5.0, 12.0).round() as u32;
+                ui.data_mut(|d| d.insert_temp(id, (speed, steps)));
+                if (r1.drag_stopped() || (r1.clicked() && !r1.dragged())) && (speed - v.speed).abs() > 0.001 {
+                    out.push(Command::SetVoice { voice: None, speed: Some(speed), steps: None });
+                }
+                if (r2.drag_stopped() || (r2.clicked() && !r2.dragged())) && steps != v.steps {
+                    out.push(Command::SetVoice { voice: None, speed: None, steps: Some(steps) });
+                }
+                for c in out {
+                    let what = format!("{c:?}");
+                    self.send(c, &what);
+                }
+            }
+            Some(v) => {
+                look::section(ui, "głos");
+                ui.label(egui::RichText::new(format!("{} — serwer głosu nie działa", v.engine)).color(look::FAINT));
+            }
+            None => {
+                look::section(ui, "głos");
+                ui.label(egui::RichText::new("czekam na asystenta").color(look::FAINT));
+            }
+        }
+        ui.add_space(gap);
+
+        // ---------------- chmura
+        ui.horizontal(|ui| {
+            look::section(ui, "chmura");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if look::icon_button(ui, look::Icon::Reset, 26.0, false).on_hover_text("ustawienia domyślne").clicked() {
+                    let addr = self.prefs.addr.clone();
+                    self.prefs = Prefs { addr, ..Prefs::default() };
+                    self.placed = false;
+                }
+                if look::icon_button(ui, look::Icon::Corner, 26.0, false).on_hover_text("wróć do rogu ekranu").clicked() {
+                    self.prefs.pos = None;
+                    self.placed = false;
+                }
+            });
+        });
+        {
+            let p = &mut self.prefs;
+            let mut t_size = look::lin(p.size, 120.0, 900.0);
+            let mut t_part = look::logn(p.particles as f32, 4096.0, 262_144.0);
+            let mut t_bri = look::logn(p.brightness, 0.05, 2.0);
+            let mut t_trail = look::lin(p.trail, 0.0, 0.95);
+            let mut t_pt = look::logn(p.point_size, 0.004, 0.04);
+            let mut t_spin = look::lin(p.spin, -1.0, 1.0);
+            let (size, parts, bri, trail, pt, spin) = (p.size, p.particles, p.brightness, p.trail, p.point_size, p.spin);
+            two_cols(ui, wide, |ui| look::slider(ui, "size", "rozmiar", &mut t_size, &format!("{size:.0}")),
+                |ui| look::slider(ui, "parts", "cząstki", &mut t_part, &format!("{}k", parts / 1024)));
+            two_cols(ui, wide, |ui| look::slider(ui, "bri", "jasność", &mut t_bri, &format!("{bri:.2}")),
+                |ui| look::slider(ui, "trail", "smuga", &mut t_trail, &format!("{trail:.2}")));
+            two_cols(ui, wide, |ui| look::slider(ui, "pt", "iskry", &mut t_pt, &format!("{:.1}", pt * 100.0)),
+                |ui| look::slider(ui, "spin", "obrót", &mut t_spin, &format!("{spin:+.2}")));
+            p.size = look::unlin(t_size, 120.0, 900.0).round();
+            p.particles = (look::unlog(t_part, 4096.0, 262_144.0) / 1024.0).round() as u32 * 1024;
+            p.brightness = look::unlog(t_bri, 0.05, 2.0);
+            p.trail = look::unlin(t_trail, 0.0, 0.95);
+            p.point_size = look::unlog(t_pt, 0.004, 0.04);
+            p.spin = look::unlin(t_spin, -1.0, 1.0);
+            // bez dryfu przy samym wyświetlaniu: zaokrąglenia nie mogą „zmieniać” preferencji co klatkę
+            if (p.brightness - bri).abs() < 1e-4 { p.brightness = bri; }
+            if (p.trail - trail).abs() < 1e-4 { p.trail = trail; }
+            if (p.point_size - pt).abs() < 1e-6 { p.point_size = pt; }
+            if (p.spin - spin).abs() < 1e-4 { p.spin = spin; }
+            if p.particles.abs_diff(parts) < 1024 { p.particles = parts; }
+            if (p.size - size).abs() < 0.5 { p.size = size; }
+        }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let p = &mut self.prefs;
+            if look::chip(ui, "◉", "widoczna", p.visible, look::ACCENT).clicked() {
+                p.visible = !p.visible;
+            }
+            if look::chip(ui, "CC", "napisy", p.subtitles, look::ACCENT).clicked() {
+                p.subtitles = !p.subtitles;
+            }
+            let top = p.layer == Layer::Top;
+            if look::chip(ui, "▲", "na wierzchu", top, look::ACCENT).on_hover_text("inaczej: pod oknami, na pulpicie").clicked() {
+                p.layer = if top { Layer::Desktop } else { Layer::Top };
+            }
+            if look::chip(ui, "◆", "przypnij", p.locked, look::ACCENT).on_hover_text("przypięta: klik przelatuje do pulpitu").clicked() {
+                p.locked = !p.locked;
+            }
+        });
+        ui.add_space(gap);
+
+        // ---------------- MCP
+        ui.horizontal(|ui| {
+            look::section(ui, "serwery mcp");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if look::icon_button(ui, look::Icon::Refresh, 26.0, false).on_hover_text("przeczytaj data/mcp_servers.json od nowa").clicked() {
+                    self.send(Command::ReloadMcp, "przeładuj MCP");
+                }
+            });
+        });
+        let servers = self.model.mcp.clone();
+        let mut mcp_cmd = None;
+        ui.horizontal_wrapped(|ui| {
+            if servers.is_empty() {
+                ui.label(egui::RichText::new("czekam na asystenta").color(look::FAINT));
+            }
+            for s in &servers {
+                let dot = match (s.enabled, s.status.as_deref()) {
+                    (false, _) => egui::Color32::from_rgb(58, 64, 84),
+                    (true, Some("connected")) => look::GREEN,
+                    (true, Some("failed")) | (true, Some("authenticationrequired")) => look::RED,
+                    _ => look::AMBER,
+                };
+                let tip = format!(
+                    "{}\n{}{}",
+                    s.description,
+                    s.status.clone().unwrap_or_else(|| if s.enabled { "łączy się…".into() } else { "wyłączony".into() }),
+                    if s.tools > 0 { format!(" · {} narzędzi", s.tools) } else { String::new() }
+                );
+                if look::dot_chip(ui, &s.name, s.enabled, dot, !s.builtin).on_hover_text(tip).clicked() {
+                    mcp_cmd = Some(Command::SetMcp { name: s.name.clone(), enabled: !s.enabled });
+                }
+            }
+        });
+        if let Some(c) = mcp_cmd {
+            let what = format!("{c:?}");
+            self.send(c, &what);
+        }
+        ui.add_space(gap);
+
+        // ---------------- przypomnienia
+        look::section(ui, "przypomnienia");
+        let now = now_unix();
+        let mut remove = None;
+        for r in self.model.reminders.clone().unwrap_or_default() {
+            let left = r.due - now;
+            let rep = r.repeat != "none" && !r.repeat.is_empty();
+            let head = r.label.strip_suffix(&format!(": {}", r.text)).unwrap_or(&r.label).to_owned();
+            let (time, rep_txt) = head.split_once(", ").map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap_or((head.clone(), String::new()));
+            let when = if (0.0..3600.0).contains(&left) && (r.kind == "minutnik" || left < 600.0) {
+                format!("{}:{:02}", (left / 60.0) as u64, (left % 60.0) as u64)
+            } else {
+                time
+            };
+            let color = if r.kind == "minutnik" { look::AMBER } else if rep { look::ACCENT } else { look::VIOLET };
+            let text = if rep_txt.is_empty() { r.text.clone() } else { format!("{} · {rep_txt}", r.text) };
+            if look::reminder_row(ui, &when, &text, color) {
+                remove = Some(r.id.clone());
+            }
+        }
+        if let Some(id) = remove {
+            self.send(Command::RemoveReminder { id }, "usuń przypomnienie");
+        }
+        ui.add_space(6.0);
+        let reps = [("none", "raz"), ("daily", "codziennie"), ("weekdays", "dni robocze"), ("weekly", "co tydzień")];
+        let mut add = false;
+        look::pill_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let tr = ui.add(look::bare_edit(&mut self.rem_time, egui::FontId::monospace(13.5), 46.0, "18:00").char_limit(5).min_size(egui::vec2(46.0, 36.0)).align(egui::Align2::LEFT_CENTER));
+                tr.on_hover_text("godzina (GG:MM)");
+                let text_w = (ui.available_width() - 170.0).max(80.0);
+                let te = ui.add(look::bare_edit(&mut self.rem_text, egui::FontId::proportional(13.5), text_w, "o czym przypomnieć?").min_size(egui::vec2(text_w, 36.0)).align(egui::Align2::LEFT_CENTER));
+                if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    add = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if look::icon_button(ui, look::Icon::Plus, 36.0, true).on_hover_text("dodaj").clicked() {
+                        add = true;
+                    }
+                    if look::chip(ui, "↻", reps[self.rem_repeat].1, self.rem_repeat > 0, look::ACCENT).on_hover_text("powtarzanie").clicked() {
+                        self.rem_repeat = (self.rem_repeat + 1) % reps.len();
+                    }
+                });
+            });
+        });
+        if add {
+            let text = self.rem_text.trim().to_owned();
+            match parse_hhmm(&self.rem_time) {
+                Some((h, m)) if !text.is_empty() => {
+                    self.send(Command::AddReminder { text: text.clone(), at: format!("{h:02}:{m:02}"), repeat: reps[self.rem_repeat].0.into() }, &format!("przypomnienie {h:02}:{m:02} {text}"));
+                    self.rem_text.clear();
+                    self.rem_repeat = 0;
+                }
+                None => self.cmd_status = Some((now_unix(), Err("godzina w formacie GG:MM, np. 18:30".into()))),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Dwa elementy obok siebie (szerokie okno) albo jeden pod drugim.
+fn two_cols<A, B>(ui: &mut egui::Ui, wide: bool, a: impl FnOnce(&mut egui::Ui) -> A, b: impl FnOnce(&mut egui::Ui) -> B) -> (A, B) {
+    if wide {
+        let w = (ui.available_width() - 28.0) / 2.0;
+        ui.horizontal(|ui| {
+            let ra = ui.allocate_ui(egui::vec2(w, 30.0), a).inner;
+            ui.add_space(20.0);
+            let rb = ui.allocate_ui(egui::vec2(w, 30.0), b).inner;
+            (ra, rb)
+        })
+        .inner
+    } else {
+        (a(ui), b(ui))
+    }
+}
+
+fn parse_hhmm(s: &str) -> Option<(u32, u32)> {
+    let s = s.trim().replace('.', ":");
+    let (h, m) = s.split_once(':').unwrap_or((&s, "0"));
+    let (h, m) = (h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?);
+    (h < 24 && m < 60).then_some((h, m))
 }
 
 fn cloud_settings(p: &Prefs) -> CloudSettings {
@@ -483,179 +732,4 @@ ENDHDR
     fn on_exit(&mut self) {
         let _ = self.prefs.save();
     }
-}
-
-/// Wybór mózgu (Claude / Codex), modelu i effortu. Zwraca komendę, jeśli user coś zmienił.
-pub fn brain_picker(ui: &mut egui::Ui, info: Option<&wigner_proto::model::BrainInfo>) -> Option<wigner_proto::Command> {
-    let Some(b) = info else {
-        ui.label(egui::RichText::new("mózg: czekam na asystenta…").small().weak());
-        return None;
-    };
-    let mut cmd = None;
-    ui.horizontal(|ui| {
-        ui.label("mózg");
-        for (kind, label) in [("claude", "🟠 Claude"), ("codex", "🟢 Codex")] {
-            let has = b.options.get(kind).is_some_and(|o| !o.is_empty());
-            if ui.add_enabled(has, egui::Button::selectable(b.brain == kind, label)).clicked() && b.brain != kind {
-                cmd = Some(wigner_proto::Command::SetBrain { brain: kind.into(), model: None, effort: None, thinking: None });
-            }
-        }
-    });
-    let models = b.options.get(&b.brain).cloned().unwrap_or_default();
-    let efforts = b.efforts.get(&b.brain).cloned().unwrap_or_default();
-    ui.horizontal(|ui| {
-        ui.label("model");
-        let mut m = b.model.clone();
-        egui::ComboBox::from_id_salt("brain_model").selected_text(&m).show_ui(ui, |ui| {
-            for o in &models {
-                ui.selectable_value(&mut m, o.clone(), o);
-            }
-        });
-        if m != b.model {
-            cmd = Some(wigner_proto::Command::SetBrain { brain: b.brain.clone(), model: Some(m), effort: b.effort.clone(), thinking: None });
-        }
-        if !efforts.is_empty() && b.thinking {
-            ui.label("effort");
-            let mut e = b.effort.clone().unwrap_or_default();
-            egui::ComboBox::from_id_salt("brain_effort").selected_text(&e).show_ui(ui, |ui| {
-                for o in &efforts {
-                    ui.selectable_value(&mut e, o.clone(), o);
-                }
-            });
-            if Some(&e) != b.effort.as_ref() {
-                cmd = Some(wigner_proto::Command::SetBrain { brain: b.brain.clone(), model: Some(b.model.clone()), effort: Some(e), thinking: None });
-            }
-        }
-    });
-    let mut think = b.thinking;
-    if ui.checkbox(&mut think, "myślenie (wolniej, dokładniej)").changed() {
-        cmd = Some(wigner_proto::Command::SetBrain {
-            brain: b.brain.clone(),
-            model: Some(b.model.clone()),
-            effort: b.effort.clone(),
-            thinking: Some(think),
-        });
-    }
-    cmd
-}
-
-/// Głos: wybór stylu, tempo, jakość i odsłuch. Suwaki wysyłają dopiero po puszczeniu.
-pub fn voice_picker(ui: &mut egui::Ui, info: Option<&wigner_proto::model::VoiceInfo>) -> Vec<wigner_proto::Command> {
-    use wigner_proto::Command;
-    let mut out = Vec::new();
-    let Some(v) = info else {
-        ui.label(egui::RichText::new("głos: czekam na asystenta…").small().weak());
-        return out;
-    };
-    if !v.available {
-        ui.label(egui::RichText::new(format!("głos: {} (serwer TTS nie działa — bez wyboru głosu)", v.engine)).small().weak());
-        return out;
-    }
-    let label = |s: &str| match s.chars().next() {
-        Some('M') => format!("{s} · męski"),
-        Some('F') => format!("{s} · żeński"),
-        _ => s.to_owned(),
-    };
-    ui.horizontal(|ui| {
-        ui.label("głos");
-        let cur = v.voice.clone().unwrap_or_default();
-        let mut pick = cur.clone();
-        egui::ComboBox::from_id_salt("voice_style").selected_text(label(&cur)).show_ui(ui, |ui| {
-            for s in &v.voices {
-                ui.selectable_value(&mut pick, s.clone(), label(s));
-            }
-        });
-        if pick != cur {
-            out.push(Command::SetVoice { voice: Some(pick), speed: None, steps: None });
-        }
-        if ui.button("🔊 posłuchaj").clicked() {
-            out.push(Command::PreviewVoice);
-        }
-    });
-    let id = ui.make_persistent_id("voice_sliders");
-    let (mut speed, mut steps) = ui.data(|d| d.get_temp::<(f32, u32)>(id)).unwrap_or((v.speed, v.steps));
-    if !ui.ctx().input(|i| i.pointer.any_down()) {
-        (speed, steps) = (v.speed, v.steps); // poza przeciąganiem pokazujemy to, co ma asystent
-    }
-    let r1 = ui.add(egui::Slider::new(&mut speed, 0.7..=2.0).step_by(0.05).text("tempo").custom_formatter(|x, _| format!("{x:.2}×")));
-    let r2 = ui.add(egui::Slider::new(&mut steps, 5..=12).text("jakość (kroki)"));
-    ui.data_mut(|d| d.insert_temp(id, (speed, steps)));
-    if (r1.drag_stopped() || (r1.changed() && !r1.dragged())) && (speed - v.speed).abs() > 0.001 {
-        out.push(Command::SetVoice { voice: None, speed: Some(speed), steps: None });
-    }
-    if (r2.drag_stopped() || (r2.changed() && !r2.dragged())) && steps != v.steps {
-        out.push(Command::SetVoice { voice: None, speed: None, steps: Some(steps) });
-    }
-    out
-}
-
-
-/// Przypomnienia i minutniki: co i kiedy, z przyciskiem usunięcia.
-pub fn reminders_list(ui: &mut egui::Ui, items: Option<&[wigner_proto::event::Reminder]>) -> Vec<wigner_proto::Command> {
-    use wigner_proto::Command;
-    let mut out = Vec::new();
-    ui.label(egui::RichText::new("przypomnienia i minutniki").small().weak());
-    let Some(items) = items else {
-        ui.label(egui::RichText::new("czekam na asystenta…").small().weak());
-        return out;
-    };
-    if items.is_empty() {
-        ui.label(egui::RichText::new("brak — powiedz np. „przypomnij mi jutro o dziewiątej o lekach”").small().weak());
-    }
-    let now = wigner_proto::now_unix();
-    for r in items {
-        ui.horizontal(|ui| {
-            if ui.small_button("🗑").on_hover_text("usuń").clicked() {
-                out.push(Command::RemoveReminder { id: r.id.clone() });
-            }
-            let icon = if r.kind == "minutnik" { "⏲" } else if r.repeat != "none" && !r.repeat.is_empty() { "🔁" } else { "⏰" };
-            let left = r.due - now;
-            let when = if left < 3600.0 {
-                format!("za {}:{:02}", (left.max(0.0) / 60.0) as u64, (left.max(0.0) % 60.0) as u64)
-            } else {
-                r.label.split(':').take(2).collect::<Vec<_>>().join(":")
-            };
-            ui.label(egui::RichText::new(when).monospace());
-            ui.label(format!("{icon} {}", r.text));
-        });
-    }
-    out
-}
-
-/// Serwery MCP: stan w sesji mózgu, włącz/wyłącz własne, przeładuj plik.
-pub fn mcp_list(ui: &mut egui::Ui, servers: &[wigner_proto::event::McpServer]) -> Vec<wigner_proto::Command> {
-    use wigner_proto::Command;
-    let mut out = Vec::new();
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("serwery MCP (data/mcp_servers.json)").small().weak());
-        if ui.small_button("🔄").on_hover_text("przeczytaj plik od nowa (nowa sesja mózgu)").clicked() {
-            out.push(Command::ReloadMcp);
-        }
-    });
-    if servers.is_empty() {
-        ui.label(egui::RichText::new("czekam na asystenta…").small().weak());
-    }
-    for s in servers {
-        ui.horizontal(|ui| {
-            let mut on = s.enabled;
-            let r = ui.add_enabled(!s.builtin, egui::Checkbox::without_text(&mut on));
-            if r.changed() {
-                out.push(Command::SetMcp { name: s.name.clone(), enabled: on });
-            }
-            let (dot, col) = match (s.enabled, s.status.as_deref()) {
-                (false, _) => ("○", egui::Color32::GRAY),
-                (true, Some("connected")) => ("●", egui::Color32::from_rgb(110, 220, 140)),
-                (true, Some("failed")) | (true, Some("authenticationrequired")) => ("●", egui::Color32::from_rgb(240, 100, 100)),
-                _ => ("◌", egui::Color32::from_rgb(240, 190, 90)),
-            };
-            ui.colored_label(col, dot).on_hover_text(s.status.clone().unwrap_or_else(|| "jeszcze nie wiadomo".into()));
-            ui.label(egui::RichText::new(&s.name).strong());
-            if s.tools > 0 {
-                ui.label(egui::RichText::new(format!("{} narzędzi", s.tools)).small().weak());
-            }
-        })
-        .response
-        .on_hover_text(&s.description);
-    }
-    out
 }

@@ -93,7 +93,7 @@ impl Demo {
                 let effort = if brain == "codex" { Some(effort.clone().unwrap_or_else(|| "low".into())) } else { None };
                 self.emit_brain(brain, &model, effort, thinking.unwrap_or(false));
             }
-            Command::RemoveReminder { .. } | Command::SetMcp { .. } | Command::ReloadMcp => {
+            Command::RemoveReminder { .. } | Command::AddReminder { .. } | Command::SetMcp { .. } | Command::ReloadMcp => {
                 self.emit(json!({"t": now, "type": "log", "icon": "🧪", "msg": format!("Demo: {cmd:?} (bez efektu)")}));
             }
             Command::SetName { name } => {

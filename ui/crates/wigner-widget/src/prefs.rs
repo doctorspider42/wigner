@@ -16,14 +16,6 @@ pub enum Layer {
 }
 
 impl Layer {
-    pub fn label(self) -> &'static str {
-        match self {
-            Layer::Desktop => "🖼 na pulpicie (pod oknami)",
-            Layer::Normal => "🪟 zwykłe okno",
-            Layer::Top => "📌 zawsze na wierzchu",
-        }
-    }
-
     pub fn level(self) -> eframe::egui::WindowLevel {
         use eframe::egui::WindowLevel;
         match self {

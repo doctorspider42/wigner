@@ -969,6 +969,13 @@ class Assistant:
         elif c == "preview_voice":
             sample = f"Cześć, jestem {gate.ASSISTANT_NAME}. Tak teraz brzmię — szybko, wyraźnie i po polsku."
             threading.Thread(target=self.say, args=(sample,), daemon=True, name="preview").start()
+        elif c == "add_reminder":
+            text = str(cmd.get("text", "")).strip()
+            if not text:
+                raise ValueError("pusta treść przypomnienia")
+            r = reminders.add(text, reminders.parse_when(cmd.get("at"), cmd.get("in_minutes")), str(cmd.get("repeat") or "none"))
+            log("⏰", f"Nowe przypomnienie z UI: {reminders.describe(r)}")
+            self.emit_reminders()
         elif c == "remove_reminder":
             gone = reminders.remove(str(cmd.get("id", "")))
             log("🗑️", f"Usunięto przypomnienie: {', '.join(r['text'] for r in gone) or 'nic'}")

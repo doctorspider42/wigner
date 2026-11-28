@@ -107,6 +107,21 @@ Bez ramki, bez paska zadań, z **prawdziwą przezroczystością** (DX12 + Direct
 | Okno debug | odpala `wigner-debug.exe` obok |
 | Zakończ | zapisuje i wychodzi |
 
+### ⚙ Preferencje „2099”
+
+![preferencje](docs/prefs-2099.png)
+
+Okno preferencji wygląda jak z końcówki XXI wieku. Jest ciemne szkło i neonowa poświata w kolorach chmury, a podpisów prawie nie ma, bo kontrolki mówią same za siebie. Wszystko jest rysowane ręcznie w egui ([look.rs](ui/crates/wigner-widget/src/look.rs)): pigułki, kropki głosów (niebieskie męskie, różowe żeńskie), cienkie suwaki ze świecącą gałką i oddychająca kula. Projekt powstał najpierw jako makieta, a potem przeszedł do Rusta 1:1.
+
+- **Lewa strona:** kula, imię (edytujesz je w miejscu, zapis po wyjściu z pola) i pigułka mikrofonu z menu urządzeń.
+- **Mózg:** Claude | Codex, model, ✦ myślenie.
+- **Głos:** kropka = głos, ▶ = odsłuch, do tego tempo i jakość.
+- **Chmura:** sześć suwaków i żetony: widoczna, napisy, na wierzchu, przypnij.
+- **Serwery MCP:** kropka stanu, a klik włącza albo wyłącza serwer.
+- **Przypomnienia:** kolorowa godzina (bursztyn = minutnik z odliczaniem, cyjan = cykliczne, fiolet = jednorazowe) i × po najechaniu. Na dole wiersz **dodawania z palca**: godzina, treść, ↻ powtarzanie (raz / codziennie / dni robocze / co tydzień) i „+” albo Enter.
+
+Szerokie okno ma dwie kolumny, a wąskie (poniżej 760 px) układa wszystko w jedną. Czcionki są systemowe: Segoe UI / Segoe UI Light / Consolas.
+
 Kiedy asystent mówi, pod chmurą lecą **napisy**, a chmura pulsuje w rytm **prawdziwej amplitudy głosu** z Chatterboxa (przy SAPI rytm jest syntetyczny). Preferencje zapisują się w `%APPDATA%\Wigner\widget.json`.
 
 > ⚠️ Win+D („pokaż pulpit”) chowa też widget, bo to dalej okno, a nie część tapety. Wraca po kliknięciu czegokolwiek.
@@ -372,6 +387,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `list_devices` | odśwież listę wejść |
 | `set_device` + `index` | przełącz mikrofon w locie: nowy strumień wstaje, zanim stary się zamknie, więc jak się nie uda, nic nie milknie |
 | `set_name` + `name` | zmień imię asystenta (bramka i prompt Claude'a od następnej wypowiedzi) |
+| `add_reminder` + `text`, `at` (`GG:MM` albo `RRRR-MM-DD GG:MM`), `repeat` | dodaj przypomnienie z UI |
 | `remove_reminder` + `id` | usuń przypomnienie |
 | `set_mcp` + `name`, `enabled` / `reload_mcp` | włącz/wyłącz własny serwer MCP / przeczytaj `data/mcp_servers.json` od nowa |
 
