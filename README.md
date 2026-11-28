@@ -71,6 +71,26 @@ Do chmury leci **tylko** to, co przejdzie bramkę. Cała reszta zostaje na twoim
 
 ## 🚀 Start
 
+### 🪄 Instalator: Wigner budzi się z pyłu
+
+![setup](docs/setup.png)
+<sub>Powitanie z imieniem do edycji · test mikrofonu · instalacja, w której pył skleja się w kulę · gotowe.</sub>
+
+```powershell
+cargo build --release --manifest-path ui\Cargo.toml -p wigner-setup; ui\target\release\wigner-setup.exe
+```
+
+Zamiast paska postępu jest chmura cząstek: na starcie to rozsypany pył, a z każdym pobranym modułem kolejne drobiny lecą na swoje miejsce. Pięć ekranów:
+1. **Powitanie**: imię asystenta (to, na które będzie reagował) i folder.
+2. **Moduły** na orbicie kuli: Słuch (Whisper), Bramka (basal + Ollama), Mózg (Claude albo Codex), Głos (Supertonic), Chmura. Wykrywa, co już jest (ptaszek zamiast rozmiaru), liczy, ile zostało do pobrania, i pokazuje GPU.
+3. **Mikrofon**: żywy poziom w pierścieniu słupków wokół kuli (WASAPI). Mikrofon zapisuje się po nazwie (`device_name`), a asystent sam dopasuje go do swojego indeksu MME.
+4. **Instalacja**: Wigner mówi, co robi („Uczę się słuchać…”), a postęp to przyrost katalogów, więc działa z uv, hf i ollamą. Każdy krok najpierw sprawdza, czy już stoi, dlatego instalator można puścić drugi raz „na naprawę”. Log idzie do `data\setup.log`, a przy błędzie jest „Ponów”.
+5. **Gotowe**: z Windows (skrót w Autostarcie), chmura na pulpicie, na wierzchu, gdy mówi. Do tego skrót **Wigner** w menu Start (`start.ps1 -Widget [-Tts]`).
+
+Bez okna: `wigner-setup --check` wypisuje, co jest, a `--auto` instaluje z obecnymi ustawieniami. Zrzuty bez klikania: `--screen 0..4 [--progress 0.6] --shot plik.pam`. Potrzebny jest Python 3.12 (`py -3.12`), resztę (uv, Ollamę przez winget) instalator dociąga sam.
+
+### Ręcznie
+
 ```powershell
 # 1. środowisko (ścieżka do venva musi być krótka — Windows ma limit 260 znaków)
 python -m uv venv .venv; python -m uv pip install --python .venv\Scripts\python.exe -r requirements.txt
@@ -407,6 +427,7 @@ assistant.py ──► events.py ── TCP 127.0.0.1:47800, JSON lines ──�
 | [`wigner-cloud`](ui/crates/wigner-cloud) | `Director` (CPU: nastrój → parametry) + `CloudRenderer` (wgpu). **Zero zależności od egui/okien** |
 | [`wigner-debug`](ui/crates/wigner-debug) | okno debug (eframe) |
 | [`wigner-widget`](ui/crates/wigner-widget) | przezroczysta chmura na pulpicie + tray + preferencje |
+| [`wigner-setup`](ui/crates/wigner-setup) | instalator: 5 ekranów, chmura z pyłu jako postęp, idempotentne kroki (uv, hf, ollama, cargo) |
 
 `wigner-cloud` ma dwa opcjonalne featury: `egui` (klej `egui_wgpu::CallbackTrait`) i `assistant` (stan asystenta → nastrój i dźwięk). Dzięki temu debug i widget reagują identycznie, a rdzeń renderera dalej nie wie nic o oknach.
 

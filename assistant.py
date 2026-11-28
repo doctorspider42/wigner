@@ -1249,6 +1249,14 @@ def main():
     gate.ASSISTANT_NAME = args.name or st.get("name") or gate.ASSISTANT_NAME
     if args.device is None and "device" in st:
         args.device = st["device"]
+    elif args.device is None and st.get("device_name"):
+        # instalator zapisuje mikrofon po nazwie (WASAPI); MME ucina nazwy do 31 znaków
+        want = str(st["device_name"]).lower()
+        for d in input_devices():
+            have = d["name"].lower()
+            if want.startswith(have) or have.startswith(want):
+                args.device = d["index"]
+                break
     lock = single_instance()  # noqa: F841 — trzymamy uchwyt do końca procesu
     config = {"whisper": args.whisper, "whisper_device": args.whisper_device, "brain": args.brain, "model": args.model,
               "threshold": gate.THRESHOLD, "wav": args.wav, "tts": "wyłączony" if args.no_tts else args.tts,

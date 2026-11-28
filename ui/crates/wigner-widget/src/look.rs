@@ -526,7 +526,35 @@ pub fn switch(ui: &mut Ui, on: bool, label: &str) -> Response {
 pub fn draw_icon(p: &egui::Painter, c: egui::Pos2, size: f32, kind: &str, color: Color32) {
     let st = Stroke::new((size * 0.075).clamp(1.2, 3.0), color);
     let pt = |x: f32, y: f32| c + vec2(x, y) * size;
+    let arc = |cx: f32, cy: f32, r: f32, a0: f32, a1: f32| -> Vec<egui::Pos2> {
+        (0..=16).map(|i| {
+            let t = a0 + (a1 - a0) * i as f32 / 16.0;
+            pt(cx + r * t.cos(), cy + r * t.sin())
+        }).collect()
+    };
     match kind {
+        "ear" => {
+            // ucho: łuk z „ogonkiem” i mały zawijas w środku
+            let mut v = arc(0.0, -0.08, 0.26, std::f32::consts::PI * 1.05, std::f32::consts::PI * 2.15);
+            v.extend([pt(0.12, 0.2), pt(0.02, 0.34), pt(-0.12, 0.36)]);
+            p.add(Shape::line(v, st));
+            p.add(Shape::line(arc(0.0, -0.08, 0.1, std::f32::consts::PI, std::f32::consts::PI * 2.0), st));
+        }
+        "gate" => {
+            p.add(Shape::closed_line(vec![pt(-0.36, -0.3), pt(0.36, -0.3), pt(0.08, 0.04), pt(0.08, 0.34), pt(-0.08, 0.26), pt(-0.08, 0.04)], st));
+        }
+        "voice" => {
+            for (x, h) in [(-0.36, 0.06), (-0.18, 0.22), (0.0, 0.36), (0.18, 0.2), (0.36, 0.08)] {
+                p.line_segment([pt(x, -h), pt(x, h)], st);
+            }
+        }
+        "cloud" => {
+            p.circle_stroke(c, size * 0.16, st);
+            for i in 0..12 {
+                let t0 = i as f32 / 12.0 * std::f32::consts::TAU;
+                p.add(Shape::line(arc(0.0, 0.0, 0.34, t0, t0 + 0.3), st));
+            }
+        }
         "hue" => {
             p.circle_stroke(pt(0.0, -0.12), size * 0.28, st);
             p.line_segment([pt(-0.13, 0.27), pt(0.13, 0.27)], st);
