@@ -26,6 +26,8 @@ import brain
 import reminders
 import events
 import gate
+from datetime import datetime
+
 from transcript import Transcript
 
 SR = 16000
@@ -344,6 +346,8 @@ class Assistant:
         # trwały proces Claude'a: start CLI (3-6 s) płacimy raz, nie przy każdym pytaniu
         self.codex_models: list[str] = []
         self.mcp_status: dict | None = None
+        self.operator_task: str | None = None
+        self.operating = False
         self.voice_pref: dict = dict(load_settings().get("voice") or {})   # {"style","speed","steps"}
         # Philips Hue (jeśli sparowane: python hue.py pair) — opis domu trafia do promptu mózgu
         self.hue = None
@@ -526,15 +530,18 @@ class Assistant:
                 rounds += 1
                 time.sleep(0.1)  # daj szansę dokończyć zdanie, jeśli było rozbite na dwa segmenty
                 self.answer_streaming(rounds)
+                while self.operator_task and not self.interrupted:
+                    task, self.operator_task = self.operator_task, None
+                    self.operate(task)
         finally:
             self.busy.release()
 
-    def answer_streaming(self, rounds: int):
+    def answer_streaming(self, rounds: int, session=None, prompt: str | None = None):
         """Claude pisze -> ReplyStream tnie na zdania -> kolejka -> mowa. Pierwsze zdanie leci
-        do syntezy, zanim Claude skończy pisać resztę."""
+        do syntezy, zanim Claude skończy pisać resztę. `session`/`prompt` — np. operator pulpitu."""
         events.bus.emit("brain_start", round=rounds)
         self.t_brain = time.perf_counter()
-        prompt = brain.build_prompt(self.store, DATA)
+        prompt = prompt or brain.build_prompt(self.store, DATA)
         sentences: queue.Queue = queue.Queue()
         stream = brain.ReplyStream(on_sentence=sentences.put, on_tag=self.handle_tag)
         self.interrupted = None
@@ -543,7 +550,7 @@ class Assistant:
         speaker.start()
         info: dict
         try:
-            sess = self.active_session = self.session
+            sess = self.active_session = session or self.session
             info = sess.ask_stream(prompt, stream.feed)
             info["mode"] = "sesja"
             if info["is_error"] and not stream.spoken and not self.interrupted:
@@ -551,7 +558,7 @@ class Assistant:
         except Exception as e:
             log("💥", f"Sesja Claude'a: {e}")
             events.bus.emit("error", msg=f"sesja Claude'a: {e}")
-            if stream.spoken or stream.silent:
+            if stream.spoken or stream.silent or session is not None:
                 info = {"text": " ".join(stream.spoken), "error": repr(e), "mode": "sesja (przerwana)", "secs": None}
             else:   # zapas: stary, jednorazowy claude -p
                 dbg: dict = {}
@@ -747,6 +754,13 @@ class Assistant:
             threading.Thread(target=self.light, args=(h.group(1).strip(), h.group(2).strip()), daemon=True,
                              name="hue").start()
             return
+        if op := re.fullmatch(r"\[\s*STERUJ\s+([^\]]+)\]", tag.strip(), re.I):
+            if self.operating:
+                log("🖱️", "Operator chciał zlecić kolejnego operatora — pomijam")
+            else:
+                self.operator_task = op.group(1).strip()
+                log("🖱️", f"Zadanie dla operatora pulpitu: {self.operator_task}")
+            return
         m = re.fullmatch(r"\[MINUTNIK\s+(\d+)\s*\|\s*([^\]]*)\]", tag.strip())
         if not m:
             log("❓", f"Nieznany tag od Claude'a: {tag}")
@@ -756,6 +770,46 @@ class Assistant:
         events.bus.emit("timer", secs=secs, what=what)
         reminders.add(what, time.time() + secs, kind="minutnik")   # trwały — przeżyje restart
         self.emit_reminders()
+
+    # --- operator: mocniejszy model przejmuje pulpit (mysz, klawiatura, zrzuty)
+    def operator_model(self, kind: str) -> str:
+        want = (load_settings().get("operator") or {}).get(kind)
+        if want:
+            return want
+        if kind == "claude":
+            return brain.OPERATOR_MODELS["claude"]
+        sols = [m for m in self.codex_models if "sol" in m]
+        return sols[0] if sols else self.session.model
+
+    def operate(self, task: str):
+        kind = self.session.kind
+        model = self.operator_model(kind)
+        log("🖱️", f"Operator ({kind} / {model}) przejmuje pulpit: {task}")
+        events.bus.emit("operator_start", task=task, brain=kind, model=model)
+        for f in ("takeover_stop", "takeover.json"):
+            (DATA / f).unlink(missing_ok=True)
+        sess = brain.make_session(kind, DATA, self.on_brain_event, model, "medium", False)
+        sess.extra_system = brain.OPERATOR_PROMPT
+        recent = Transcript.fmt(self.store.since(brain.RECENT_SECONDS))
+        prompt = (f"Teraz jest {datetime.now():%A %d.%m.%Y %H:%M}.\n\nOstatnia minuta rozmowy:\n{recent}\n\n"
+                  f"ZADANIE DO WYKONANIA NA PULPICIE: {task}\nZacznij od look_at_screen(what=\"screen\").")
+        self.operating = True
+        t0 = time.time()
+        try:
+            self.answer_streaming(0, session=sess, prompt=prompt)
+        finally:
+            self.operating = False
+            sess.stop()
+            events.bus.emit("operator_end", task=task, secs=round(time.time() - t0, 1), interrupted=bool(self.interrupted))
+
+    def stop_takeover(self, why: str):
+        """Człowiek kliknął albo wcisnął Esc w trakcie sterowania — stop natychmiast."""
+        log("🛑", f"Sterowanie zatrzymane przez człowieka ({why})")
+        self.operator_task = None
+        self.interrupted = self.interrupted or f"człowiek zatrzymał sterowanie ({why})"
+        self.stop_speaking.set()
+        getattr(self, "active_session", self.session).interrupt()
+        events.bus.emit("interrupted", why=f"stop sterowania: {why}", played=" ".join(self.played))
 
     # --- przypomnienia (data/reminders.json — piszą też narzędzia mózgu)
     MISSED_S = 120   # spóźnione bardziej niż o tyle = „przegapione” (asystent był wyłączony)
@@ -969,6 +1023,8 @@ class Assistant:
         elif c == "preview_voice":
             sample = f"Cześć, jestem {gate.ASSISTANT_NAME}. Tak teraz brzmię — szybko, wyraźnie i po polsku."
             threading.Thread(target=self.say, args=(sample,), daemon=True, name="preview").start()
+        elif c == "stop_takeover":
+            self.stop_takeover(str(cmd.get("why") or "?"))
         elif c == "add_reminder":
             text = str(cmd.get("text", "")).strip()
             if not text:

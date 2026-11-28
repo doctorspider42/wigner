@@ -342,6 +342,7 @@ def type_text(text: str) -> str:
         _anonymous_ = ("u",)
         _fields_ = [("type", wintypes.DWORD), ("u", U)]
 
+    _takeover_tick()
     for ch in text:
         for flags in (0x0004, 0x0004 | 0x0002):   # KEYEVENTF_UNICODE, + KEYUP
             i = INP(type=1)
@@ -424,6 +425,7 @@ def look_at_screen(what: str = "window", max_side: int = 1568) -> Image:
         buf = ctypes.create_unicode_buffer(512)
         user32.GetWindowTextW(fg, buf, 512)
         title = buf.value
+    bbox_left, bbox_top = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
     if what == "all":
         img = ImageGrab.grab(all_screens=True)
     elif what == "screen":
@@ -435,6 +437,7 @@ def look_at_screen(what: str = "window", max_side: int = 1568) -> Image:
         mi = MI(cbSize=ctypes.sizeof(MI))
         user32.GetMonitorInfoW(mon, ctypes.byref(mi))
         r = mi.rcMonitor
+        bbox_left, bbox_top = r.left, r.top
         img = ImageGrab.grab(bbox=(r.left, r.top, r.right, r.bottom), all_screens=True)
     else:
         rect = wintypes.RECT()
@@ -443,16 +446,148 @@ def look_at_screen(what: str = "window", max_side: int = 1568) -> Image:
             user32.GetWindowRect(fg, ctypes.byref(rect))
         if rect.right - rect.left < 50 or rect.bottom - rect.top < 50:
             return look_at_screen("screen", max_side)
+        bbox_left, bbox_top = rect.left, rect.top
         img = ImageGrab.grab(bbox=(rect.left, rect.top, rect.right, rect.bottom), all_screens=True)
     w, h = img.size
     scale = min(1.0, max_side / max(w, h))
     if scale < 1:
         img = img.resize((round(w * scale), round(h * scale)))
+    _remember_map(bbox_left, bbox_top, scale, img.size)
     out = io.BytesIO()
     img.convert("RGB").save(out, "JPEG", quality=80)
     note = (f"zrzut ({'aktywne okno' if what == 'window' else 'ekran' if what == 'screen' else 'wszystkie monitory'}) "
             f"{w}x{h} → {img.size[0]}x{img.size[1]}, {len(out.getvalue()) // 1024} KB; aktywne okno: „{title}”")
     return Image(out.getvalue(), "image/jpeg", note)
+
+
+# ---------------------------------------------------------------- sterowanie pulpitem (mysz, klawisze)
+SCREEN_MAP = ROOT / "data" / "screen_map.json"
+HEART = ROOT / "data" / "takeover.json"
+STOP = ROOT / "data" / "takeover_stop"
+MAX_ACTIONS = 60        # na jedno zadanie — żeby się nie zapętlił
+TASK_GAP_S = 120        # przerwa dłuższa niż to = nowe zadanie (licznik od zera)
+
+
+def _remember_map(left: int, top: int, scale: float, size: tuple[int, int]):
+    try:
+        SCREEN_MAP.write_text(json.dumps({"left": left, "top": top, "scale": scale, "w": size[0], "h": size[1]}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _to_screen(x: float, y: float) -> tuple[int, int]:
+    """Punkt na OSTATNIM zrzucie (piksele obrazka) -> piksele ekranu."""
+    try:
+        m = json.loads(SCREEN_MAP.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ValueError("najpierw look_at_screen — współrzędne są względem ostatniego zrzutu")
+    if not (0 <= x <= m["w"] and 0 <= y <= m["h"]):
+        raise ValueError(f"punkt ({x}, {y}) poza zrzutem {m['w']}x{m['h']}")
+    return round(m["left"] + x / m["scale"]), round(m["top"] + y / m["scale"])
+
+
+def _takeover_tick():
+    """Przed każdym ruchem: czy człowiek nie zatrzymał, limit kroków, bicie serca i nakładka."""
+    _dpi_aware()
+    try:
+        stop = json.loads(STOP.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        stop = None
+    if stop and time.time() - stop["t"] < TASK_GAP_S:
+        raise RuntimeError("ZATRZYMANE przez człowieka (" + stop.get("why", "?") + "). Nie ruszaj już niczego, "
+                           "powiedz jednym zdaniem, że przestałeś.")
+    try:
+        hb = json.loads(HEART.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        hb = {"t": 0, "n": 0}
+    n = hb["n"] + 1 if time.time() - hb["t"] < TASK_GAP_S else 1
+    if n > MAX_ACTIONS:
+        raise RuntimeError(f"limit {MAX_ACTIONS} ruchów na zadanie — zatrzymaj się i opowiedz, co zostało")
+    HEART.write_text(json.dumps({"t": time.time(), "n": n}), encoding="utf-8")
+    _ensure_overlay()
+
+
+def _ensure_overlay():
+    pidf = ROOT / "data" / "takeover.pid"
+    try:
+        import psutil
+        if pidf.exists() and psutil.pid_exists(int(pidf.read_text().strip())):
+            return
+    except (OSError, ValueError):
+        pass
+    exe = Path(sys.executable)
+    pyw = exe.with_name("pythonw.exe")
+    subprocess.Popen([str(pyw if pyw.exists() else exe), str(ROOT / "takeover.py")], creationflags=NOWIN,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.3)
+
+
+def mouse(action: str, x: float | None = None, y: float | None = None, to_x: float | None = None,
+          to_y: float | None = None, amount: int = 3) -> str:
+    """click / double_click / right_click / move / drag / scroll — w punktach OSTATNIEGO zrzutu."""
+    _takeover_tick()
+    if x is not None and y is not None:
+        sx, sy = _to_screen(x, y)
+        user32.SetCursorPos(sx, sy)
+        time.sleep(0.05)
+    down_up = {"click": (2, 4), "double_click": (2, 4), "right_click": (8, 16)}
+    if action in down_up:
+        d, u = down_up[action]
+        for _ in range(2 if action == "double_click" else 1):
+            user32.mouse_event(d, 0, 0, 0, 0)
+            time.sleep(0.03)
+            user32.mouse_event(u, 0, 0, 0, 0)
+            time.sleep(0.06)
+    elif action == "drag":
+        if to_x is None or to_y is None:
+            raise ValueError("drag: podaj to_x i to_y")
+        user32.mouse_event(2, 0, 0, 0, 0)
+        tx, ty = _to_screen(to_x, to_y)
+        pt = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        for i in range(1, 16):
+            user32.SetCursorPos(round(pt.x + (tx - pt.x) * i / 15), round(pt.y + (ty - pt.y) * i / 15))
+            time.sleep(0.015)
+        user32.mouse_event(4, 0, 0, 0, 0)
+    elif action == "scroll":
+        user32.mouse_event(0x0800, 0, 0, ctypes.c_uint32(int(-amount * 120) & 0xFFFFFFFF).value, 0)   # amount > 0 = w dół
+    elif action != "move":
+        raise ValueError("akcja: click / double_click / right_click / move / drag / scroll")
+    time.sleep(0.25)   # niech program zdąży zareagować przed kolejnym zrzutem
+    return f"{action} ({x}, {y})" + (f" → ({to_x}, {to_y})" if action == "drag" else "") + " — zrób look_at_screen, żeby sprawdzić efekt"
+
+
+KEYS = {"enter": 0x0D, "esc": 0x1B, "escape": 0x1B, "tab": 0x09, "space": 0x20, "backspace": 0x08, "delete": 0x2E,
+        "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
+        "ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "insert": 0x2D,
+        **{f"f{i}": 0x6F + i for i in range(1, 13)}}
+
+
+def key(keys: str) -> str:
+    """Skrót albo klawisz: 'ctrl+l', 'alt+tab', 'enter', 'ctrl+shift+t', 'f5'. Kilka po spacji: 'tab tab enter'."""
+    _takeover_tick()
+    for combo in keys.lower().split():
+        parts = combo.split("+")
+        vks = []
+        for k in parts:
+            if k in KEYS:
+                vks.append(KEYS[k])
+            elif len(k) == 1:
+                vk = user32.VkKeyScanW(ord(k)) & 0xFF
+                if vk == 0xFF:
+                    raise ValueError(f"nieznany klawisz {k}")
+                vks.append(vk)
+            else:
+                raise ValueError(f"nieznany klawisz {k}")
+        for vk in vks:
+            user32.keybd_event(vk, 0, 0, 0)
+            time.sleep(0.02)
+        for vk in reversed(vks):
+            user32.keybd_event(vk, 0, 2, 0)
+            time.sleep(0.02)
+        time.sleep(0.08)
+    time.sleep(0.2)
+    return f"wciśnięto: {keys}"
 
 
 # ---------------------------------------------------------------- PowerShell — pełna władza
@@ -511,6 +646,15 @@ TOOLS = {
                                        "screen (cały monitor z aktywnym oknem), all (wszystkie monitory). Użyj, gdy człowiek "
                                        "pyta o coś, co ma na ekranie („co to za błąd”, „przeczytaj to”, „co tu widzisz”).",
                        S({"what": {"type": "string", "enum": ["window", "screen", "all"]}})),
+    "mouse": (mouse, "Mysz na pulpicie (sterowanie komputerem): click / double_click / right_click / move / drag (to_x, to_y) / "
+                     "scroll (amount: + w dół, - w górę). x, y = piksele na OSTATNIM obrazku z look_at_screen. Po każdym "
+                     "ruchu zrób look_at_screen. Człowiek może Cię zatrzymać klikiem albo Esc.",
+              S({"action": {"type": "string", "enum": ["click", "double_click", "right_click", "move", "drag", "scroll"]},
+                 "x": {"type": "number"}, "y": {"type": "number"}, "to_x": {"type": "number"}, "to_y": {"type": "number"},
+                 "amount": {"type": "integer"}}, ["action"])),
+    "key": (key, "Klawisze w aktywnym oknie: 'enter', 'ctrl+l', 'alt+tab', 'ctrl+shift+t', 'f5'; kilka po spacji ('tab tab enter'). "
+                 "Do pisania tekstu użyj type_text.",
+            S({"keys": {"type": "string"}}, ["keys"])),
     "powershell": (powershell, "Dowolne polecenie PowerShell na komputerze użytkownika (Windows). Do wszystkiego, czego nie ma "
                                "w innych narzędziach. Zwraca kod wyjścia, stdout i stderr. Niczego nie kasuj ani nie zmieniaj "
                                "w systemie bez wyraźnej zgody człowieka.",

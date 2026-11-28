@@ -249,6 +249,29 @@ Odpowiedź zaczyna się od krótkiego „Już sprawdzam.” (pierwsze słowo ~0,
 .venv\Scripts\python pc_tools.py call note '{"action": "read", "list": "zakupy"}'
 ```
 
+### 🖱️ Sterowanie pulpitem: operator na mocniejszym modelu
+
+„Wigner, znajdź mi w przeglądarce rozkład pociągów do Krakowa” → szybki mózg (Sonnet) mówi „Dobra, przejmuję pulpit” i dodaje tag `[STERUJ …]`. Pulpit przejmuje wtedy **operator**, czyli osobna sesja na **mocniejszym modelu**: **Opus** u Claude'a, a u Codexa pierwszy model z „sol” w nazwie z listy twojego konta. Model zmienisz w `data/settings.json` → `"operator": {"claude": "opus", "codex": "gpt-6.1-sol"}`. Operator jedzie w pętli `look_at_screen` → `mouse` / `key` / `type_text` → `look_at_screen` i mówi tylko na starcie, przy ważnych momentach i na koniec.
+
+| narzędzie | co robi |
+|---|---|
+| `mouse` | click / double_click / right_click / move / drag / scroll w punktach **ostatniego zrzutu** (przeliczanie na prawdziwe piksele z DPI robi `pc_tools`) |
+| `key` | skróty i klawisze: `ctrl+l`, `alt+tab`, `win`, `tab tab enter` |
+
+**Widać, że AI steruje:** dookoła ekranu świeci cyjanowa ramka z błyskiem, który obiega obwód, a u góry jest pigułka „Wigner steruje komputerem · Esc albo klik = stop” ([takeover.py](takeover.py)). Nakładka jest przezroczysta dla myszy i **wyłączona z przechwytywania ekranu**, więc model jej nie widzi na zrzutach.
+
+**Koniec imprezy jednym ruchem:** twój **klik** albo **Esc**. Hooki niskiego poziomu odróżniają cię od AI, bo ruchy wysłane programowo Windows oznacza flagą *injected*. Po stopie:
+- `pc_tools` odmawia kolejnych ruchów („ZATRZYMANE przez człowieka”),
+- asystent przerywa turę operatora i mowę,
+- ramka robi się czerwona i znika.
+
+Inne bezpieczniki:
+- limit 60 ruchów na zadanie,
+- zakaz wpisywania haseł, PIN-ów i danych kart,
+- przed nieodwracalnym klikiem (wysłanie, zakup, kasowanie) operator staje i pyta.
+
+Sprawdzone: Opus dostał zadanie „najedź na zegar i powiedz, która godzina” i trafił w zegar w rogu paska zadań co do piksela (16 s, 2 narzędzia).
+
 ### ⏰ Przypomnienia, które przeżyją restart
 
 „Przypomnij mi jutro o dziewiątej, żeby zadzwonić do mamy” → narzędzie `reminder` → [data/reminders.json](reminders.py). Minutniki z tagu `[MINUTNIK …]` lądują w tym samym pliku, więc wyłączenie asystenta ich nie kasuje. Wątek w asystencie co sekundę sprawdza, co wybiło, i mówi to na głos („Przypomnienie: …”, „Minutnik: makaron. Czas minął.”). Jak asystent był wyłączony, po starcie powie **„Przegapione przypomnienie z 9:00: …”**. Cykliczne przesuwają się na następny termin, a jeśli komputer leżał kilka dni, doganiają teraźniejszość zamiast wystrzelić serią. Lista z odliczaniem i 🗑 jest w preferencjach widgetu i w oknie debug.
@@ -438,6 +461,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 | [events.py](events.py) | szyna zdarzeń dla UI (TCP, JSON lines, powtórka po połączeniu) |
 | [tts_server.py](tts_server.py) · [tts_onnx.py](tts_onnx.py) | serwer głosu (osobny venv), HTTP na 127.0.0.1:47801: Supertonic 3 / Chatterbox ONNX Q4 / torch |
 | [pc_tools.py](pc_tools.py) | narzędzia „na kompie” dla mózgu (serwer MCP): media, okna, programy, system, notatki, przypomnienia, ekran, PowerShell |
+| [takeover.py](takeover.py) | nakładka „Wigner steruje komputerem”: świecąca ramka, stop klikiem albo Esc (hooki niskiego poziomu) |
 | [reminders.py](reminders.py) | przypomnienia i minutniki w `data/reminders.json`: terminy, powtarzanie, zapis atomowy |
 | [mcp_servers.example.json](mcp_servers.example.json) | przykład własnych serwerów MCP → skopiuj do `data/mcp_servers.json` |
 | [hue.py](hue.py) | Philips Hue: wyszukiwanie mostka, parowanie, pokoje/lampy, kolory → tag `[ŚWIATŁO …]` |
@@ -475,5 +499,6 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] przypomnienia na godzinę / cykliczne, trwałe, z „przegapionymi” po starcie
 - [x] rozumienie ekranu: „co to za błąd?” → zrzut jako obraz do mózgu
 - [x] własne serwery MCP z pliku, ze stanem i przełącznikiem w UI
+- [x] sterowanie pulpitem: operator na Opusie / sol, ramka „AI steruje”, stop klikiem albo Esc
 - [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)
 - [ ] więcej komend z UI: wycisz, próg bramki

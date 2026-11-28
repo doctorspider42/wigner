@@ -67,6 +67,8 @@ def fmt(e: dict, full: bool) -> str | None:
         "tts_end": lambda: "🔊 ■ koniec mówienia",
         "timer": lambda: f"⏲️ minutnik {g('secs')} s: {g('what')}",
         "timer_ring": lambda: f"⏰ {g('what')}" + (f"  (spóźnione {g('late_s')} s)" if (g("late_s") or 0) > 5 else ""),
+        "operator_start": lambda: f"🖱️ OPERATOR {g('brain')}/{g('model')} przejmuje pulpit: {g('task')}",
+        "operator_end": lambda: f"🖱️ operator skończył po {g('secs')} s" + (" (ZATRZYMANY)" if g("interrupted") else ""),
         "reminders": lambda: f"📅 przypomnienia ({len(g('items') or [])}): " + "; ".join(r.get("label", r.get("text", "")) for r in g("items") or []),
         "mcp_status": lambda: f"🔌 MCP w sesji {g('brain')}: " + ", ".join(f"{s['name']}={s['status']}" for s in g("servers") or [])
                               + f" ({len(g('tools') or [])} narzędzi)" + (f" BŁĄD: {g('error')}" if g("error") else ""),
