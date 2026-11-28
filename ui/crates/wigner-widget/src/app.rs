@@ -349,7 +349,37 @@ impl WidgetApp {
             }
             self.name_dirty = false;
         }
-        r.on_hover_text("imię — na nie reaguje asystent");
+        // wyraźnie edytowalne: linia pod spodem + ołówek (bez tego wyglądało jak zwykły napis)
+        {
+            let font = look::light(if orb > 200.0 { 40.0 } else { 32.0 });
+            let shown = if self.name_edit.is_empty() { "imię".to_owned() } else { self.name_edit.clone() };
+            let tw = ui.fonts_mut(|f| f.layout_no_wrap(shown, font, look::TEXT).size().x).min(r.rect.width());
+            let focused = r.has_focus();
+            let hot = focused || r.hovered();
+            let y = r.rect.bottom() + 4.0;
+            let cx = r.rect.center().x;
+            let (x0, x1) = (cx - tw / 2.0 - 6.0, cx + tw / 2.0 + 6.0);
+            let col = if focused { look::ACCENT } else if hot { look::DIM } else { look::LINE };
+            ui.painter().line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], egui::Stroke::new(if focused { 1.5 } else { 1.0 }, col));
+            if !focused && connected {
+                // ołówek
+                let c = egui::pos2(x1 + 14.0, r.rect.center().y + 2.0);
+                let s = 7.0;
+                let st = egui::Stroke::new(1.4, if hot { look::ACCENT } else { look::DIM });
+                let p = ui.painter();
+                let a = c + egui::vec2(-s, s);
+                let b = c + egui::vec2(s * 0.7, -s * 0.7);
+                let n = egui::vec2(0.32, 0.32) * s;
+                p.line_segment([a + egui::vec2(n.x, 0.0), b + egui::vec2(n.x, 0.0)], st);
+                p.line_segment([a + egui::vec2(0.0, -n.y), b + egui::vec2(0.0, -n.y)], st);
+                p.line_segment([a, a + egui::vec2(n.x, 0.0)], st);
+                p.line_segment([a, a + egui::vec2(0.0, -n.y)], st);
+            }
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            }
+        }
+        r.on_hover_text(if connected { "kliknij, żeby zmienić imię (Enter zapisuje) — na nie reaguje asystent" } else { "imię — zmiana po połączeniu z asystentem" });
         ui.add_space(16.0);
 
         // mikrofon: pigułka → menu z urządzeniami
