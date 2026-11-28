@@ -30,7 +30,9 @@ def fmt(e: dict, full: bool) -> str | None:
         "status": lambda: f"⏳ {g('msg')}",
         "ready": lambda: "🟢 gotowy",
         "vad": lambda: "🎤 ▶ mowa" if g("active") else "🎤 ■ koniec mowy",
-        "segment": lambda: f"✂️ segment {g('dur_s')} s → Whisper",
+        "segment": lambda: (f"✂️ segment {g('dur_s')} s → Whisper"
+                            + (f"  [tryb rozmowy: {g('conversation_s')} s po odpowiedzi]" if g("conversation_s") is not None else "")
+                            + (f"  🎧 data/segments/{g('wav')}" if g("wav") else "")),
         "segment_dropped": lambda: f"🗑️ segment {g('dur_s')} s odrzucony: {g('why')}",
         "asr": lambda: f"📝 Whisper ({g('ms'):.0f} ms): {g('text')!r}",
         "asr_dropped": lambda: f"🗑️ Whisper odrzucony ({g('why')}): {g('raw')!r} no_speech={g('no_speech')}",

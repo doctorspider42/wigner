@@ -33,7 +33,7 @@ MAX_SEGMENT_S = 25
 DATA = Path(__file__).parent / "data"
 
 # Whisper lubi zmyślać w ciszy / szumie — to są jego klasyki po polsku
-HALLUCINATIONS = ("amara.org", "napisy", "dziękuję za obejrzenie", "za oglądanie", "subskryb", "zapraszam na kolejny",
+HALLUCINATIONS = ("amara.org", "napisy", "dziękuję za obejrzenie", "za oglądanie", "prawa zastrzeżone", "subskryb", "zapraszam na kolejny",
                   "do zobaczenia w następnym", "transkrypcja", "tłumaczenie")
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -73,9 +73,12 @@ def load_whisper(name: str, device: str):
     raise SystemExit("Whisper nie wstał nigdzie")
 
 
-def transcribe(model, audio: np.ndarray) -> str:
+def transcribe(model, audio: np.ndarray, context: str | None = None) -> str:
+    """`context` — podpowiedź dla Whispera (ostatnia odpowiedź asystenta) TYLKO w trybie rozmowy:
+    pomaga rozpoznać krótkie kontynuacje („a teraz zapal”). Na stałe by szkodziła — hotwords=imię
+    sprawiało, że Whisper wstawiał imię wszędzie."""
     segs, _ = model.transcribe(audio, language="pl", beam_size=1, condition_on_previous_text=False,
-                               no_speech_threshold=0.6)  # hotwords=imię -> Whisper wstawia je wszędzie, nie używać
+                               no_speech_threshold=0.6, initial_prompt=context or None)
     segs = list(segs)
     text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.8).strip()
     raw = " ".join(s.text.strip() for s in segs).strip()
@@ -86,6 +89,8 @@ def transcribe(model, audio: np.ndarray) -> str:
         why = "cisza wg Whispera (no_speech_prob)"
     elif any(h in text.lower() for h in HALLUCINATIONS):
         why = "typowa halucynacja Whispera"
+    elif sum(c.isalpha() for c in text) >= 4 and text.upper() == text:
+        why = "same wielkie litery („KONIEC!”) — napisy z filmów, nie mowa"
     if why:
         events.bus.emit("asr_dropped", raw=raw, why=why,
                         no_speech=[round(s.no_speech_prob, 2) for s in segs])
@@ -201,7 +206,8 @@ STOP_WORDS = {"dosc", "stop", "stopp", "przestan", "wystarczy", "starczy", "cisz
               "basta", "niewazne", "spokoj", "koniec", "halt"}
 # przerywają tylko, gdy to krótka wypowiedź (≤3 słowa własne): „dobra”, „okej dzięki”
 SOFT_STOP_WORDS = {"dobra", "dobrze", "okej", "ok", "dzieki", "dziekuje", "jasne", "rozumiem"}
-BARGE_MIN_RMS = 0.006   # poniżej — cisza w pokoju, nie ma czego słuchać
+BARGE_MIN_RMS = 0.006
+FOLLOWUP_S = 20.0       # tyle sekund po odpowiedzi asystenta zdanie bez imienia też idzie do mózgu   # poniżej — cisza w pokoju, nie ma czego słuchać
 
 
 # ---------------------------------------------------------------- TTS
@@ -322,6 +328,8 @@ class Assistant:
         self.device: int | None = args.device
         self.reset_segmenter = False
         self.heard_at = time.time()   # koniec ostatniej wypowiedzi — do pomiaru „od końca pytania do głosu”
+        self.last_spoke_end = 0.0      # kiedy asystent skończył mówić — okno rozmowy
+        self.last_reply = ""
         # przerywanie: w trakcie mówienia mikrofon zbiera ostatnie ~2,5 s do pierścienia
         self.stop_speaking = threading.Event()
         self.interrupted: str | None = None
@@ -402,16 +410,41 @@ class Assistant:
                     cur, preroll = None, []
 
     # --- segment -> tekst -> bramka -> (może) Claude
+    def in_conversation(self) -> float | None:
+        """Ile sekund minęło od odpowiedzi asystenta, jeśli jesteśmy w oknie rozmowy (inaczej None)."""
+        ago = time.time() - self.last_spoke_end
+        return ago if ago < FOLLOWUP_S else None
+
+    def save_segment(self, audio: np.ndarray) -> str:
+        """Ostatnie 100 wypowiedzi jako WAV — żeby dało się odsłuchać, co naprawdę padło."""
+        d = DATA / "segments"
+        d.mkdir(exist_ok=True)
+        path = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{int(time.time() * 1000) % 1000:03d}.wav"
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(SR)
+            w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+        for old in sorted(d.glob("*.wav"))[:-100]:
+            old.unlink(missing_ok=True)
+        return path.name
+
     def on_segment(self, audio: np.ndarray):
         self.heard_at = time.time()
         dur = len(audio) / SR
         if dur < 0.4:
             events.bus.emit("segment_dropped", dur_s=round(dur, 2), why="za krótki (<0,4 s)")
             return
-        events.bus.emit("segment", dur_s=round(dur, 2))
+        conv = self.in_conversation()
+        try:
+            wav_name = self.save_segment(audio)
+        except OSError:
+            wav_name = None
+        events.bus.emit("segment", dur_s=round(dur, 2), wav=wav_name, conversation_s=round(conv, 1) if conv is not None else None)
         t0 = time.perf_counter()
+        context = f"{gate.ASSISTANT_NAME}: {self.last_reply}" if conv is not None and self.last_reply else None
         with self.asr_lock:
-            text = transcribe(self.whisper, audio)
+            text = transcribe(self.whisper, audio, context)
         asr_ms = (time.perf_counter() - t0) * 1000
         events.bus.emit("asr", text=text, dur_s=round(dur, 2), ms=round(asr_ms, 1))
         if not text:
@@ -420,11 +453,15 @@ class Assistant:
         line = self.store.add(text)
         # Skrót: „Wigner, …” (też przekręcone przez Whispera) => bez bramki, od razu do mózgu.
         # Bramka na zapchanym GPU potrafi liczyć 4-11 s; jeśli to jednak nie do nas, mózg odpowie [CISZA].
-        if named := addressed_by_name(text):
+        # Tryb rozmowy: tuż po odpowiedzi asystenta zdanie bez imienia to najpewniej ciąg dalszy
+        # („a teraz zapal”) — też bez bramki; mózg widzi kontekst i w razie czego powie [CISZA].
+        named = addressed_by_name(text)
+        if named or conv is not None:
+            why = f"PO IMIENIU („{named}”)" if named else f"KONTYNUACJA ROZMOWY ({conv:.0f} s po odpowiedzi)"
             log("🎤", text)
-            log("  ", f"🟩 PO IMIENIU („{named}”) — bez bramki  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms]")
+            log("  ", f"🟩 {why} — bez bramki  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms]")
             events.bus.emit("gate", text=text, p=1.0, directed=True, threshold=gate.THRESHOLD,
-                            signals={"po_imieniu": 1.0}, ms=0.0)
+                            signals={"po_imieniu" if named else "kontynuacja": 1.0}, ms=0.0)
             threading.Thread(target=self.respond, daemon=True).start()
             return
         try:
@@ -566,6 +603,8 @@ class Assistant:
                 if barge:
                     self.stop_barge()
                 events.bus.emit("tts_end")
+                self.last_spoke_end = time.time()   # od teraz okno rozmowy (FOLLOWUP_S)
+                self.last_reply = " ".join(spoken)[-200:]
                 # krótki „ogon”: pogłos ostatniego słowa nie może odpalić nowej wypowiedzi
                 self.mute_until = time.time() + (0.0 if self.interrupted else 0.4)
 
@@ -597,6 +636,9 @@ class Assistant:
                 segs, _ = self.whisper.transcribe(audio, language="pl", beam_size=1, condition_on_previous_text=False)
                 heard = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.7).strip()
             if not heard or not self.barge_active:
+                continue
+            if any(h in heard.lower() for h in HALLUCINATIONS):   # „Dziękuję za oglądanie” z szumu
+                events.bus.emit("barge_check", heard=heard, own=[], hit=None, rms=round(rms, 4), why="halucynacja Whispera")
                 continue
             echo = set(norm_words(" ".join(self.played + list(self.reply_sentences))))
             own = [w for w in norm_words(heard) if w not in echo]
