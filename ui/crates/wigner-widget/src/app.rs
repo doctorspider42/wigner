@@ -45,6 +45,10 @@ pub struct WidgetApp {
     hover_cloud: bool,
     dragging: bool,
     screenshot: Option<(std::path::PathBuf, f32)>,
+    /// GPU egui-wgpu — do drugiej, podglądowej chmury w preferencjach.
+    render_state: Option<eframe::egui_wgpu::RenderState>,
+    /// Ostatnia klatka reżysera chmury (podgląd w preferencjach rusza się tak samo).
+    cloud_frame: Option<wigner_cloud::CloudFrame>,
 }
 
 impl WidgetApp {
@@ -88,6 +92,8 @@ impl WidgetApp {
             hover_cloud: false,
             dragging: false,
             screenshot,
+            render_state: cc.wgpu_render_state.clone(),
+            cloud_frame: None,
         }
     }
 
@@ -164,6 +170,7 @@ impl WidgetApp {
         let mood = assistant::mood_from(&self.model);
         let audio = assistant::audio_from(&self.model, mood);
         let frame = self.director.step(dt, mood, audio);
+        self.cloud_frame = Some(frame);
         if self.prefs.visible {
             egui_glue::paint(ui, cloud_rect, frame, &cloud_settings(&self.prefs));
         }
@@ -291,8 +298,21 @@ impl WidgetApp {
     /// Kula, imię (edytowane w miejscu) i mikrofon.
     fn hero_ui(&mut self, ui: &mut egui::Ui, orb: f32) {
         let connected = self.model.connected.is_some();
-        let alive = connected && assistant::mood_from(&self.model) != Mood::Dormant;
-        look::orb(ui, orb, self.started.elapsed().as_secs_f32(), alive);
+        // podgląd = prawdziwa chmura z GPU (osobne cząstki, te same ustawienia i nastrój), nie atrapa
+        match (&self.render_state, self.cloud_frame) {
+            (Some(rs), Some(frame)) => {
+                let settings = cloud_settings(&self.prefs);
+                if !egui_glue::has_slot(rs, 1) {
+                    egui_glue::install_slot(rs, 1, &settings);
+                }
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(orb, orb), egui::Sense::hover());
+                egui_glue::paint_slot(ui, rect, frame, &settings, 1);
+            }
+            _ => {
+                let alive = connected && assistant::mood_from(&self.model) != Mood::Dormant;
+                look::orb(ui, orb, self.started.elapsed().as_secs_f32(), alive);
+            }
+        }
         ui.add_space(18.0);
 
         let name = self.model.name.clone();
@@ -405,7 +425,7 @@ impl WidgetApp {
                 });
             }
             if let Some(c) = cmd {
-                let what = format!("{c:?}");
+                let what = human(&c);
                 self.send(c, &what);
             }
         } else {
@@ -430,26 +450,38 @@ impl WidgetApp {
                         }
                     });
                 });
+                // Własna kopia wartości: trzymamy ją, dopóki asystent nie potwierdzi zmiany (albo 4 s),
+                // inaczej suwak w chwili puszczenia myszy wracał do starej wartości i nic nie wysyłał.
                 let id = ui.make_persistent_id("voice_sliders");
-                let (mut speed, mut steps) = ui.data(|d| d.get_temp::<(f32, u32)>(id)).unwrap_or((v.speed, v.steps));
-                if !ui.ctx().input(|i| i.pointer.any_down()) {
+                let now = now_unix();
+                let (mut speed, mut steps, mut at) = ui.data(|d| d.get_temp::<(f32, u32, f64)>(id)).unwrap_or((v.speed, v.steps, 0.0));
+                let confirmed = (speed - v.speed).abs() < 0.001 && steps == v.steps;
+                if now - at > 4.0 || (confirmed && !ui.ctx().input(|i| i.pointer.any_down())) {
                     (speed, steps) = (v.speed, v.steps);
                 }
                 let mut ts = look::lin(speed, 0.7, 2.0);
                 let mut tq = look::lin(steps as f32, 5.0, 12.0);
                 let (r1, r2) = two_cols(ui, wide, |ui| look::slider(ui, "tempo", "tempo", &mut ts, &format!("{speed:.2}×")),
                     |ui| look::slider(ui, "jakosc", "jakość", &mut tq, &format!("{steps}")));
-                speed = (look::unlin(ts, 0.7, 2.0) * 20.0).round() / 20.0;
-                steps = look::unlin(tq, 5.0, 12.0).round() as u32;
-                ui.data_mut(|d| d.insert_temp(id, (speed, steps)));
-                if (r1.drag_stopped() || (r1.clicked() && !r1.dragged())) && (speed - v.speed).abs() > 0.001 {
+                if r1.dragged() || r1.clicked() {
+                    speed = (look::unlin(ts, 0.7, 2.0) * 20.0).round() / 20.0;
+                    at = now;
+                }
+                if r2.dragged() || r2.clicked() {
+                    steps = look::unlin(tq, 5.0, 12.0).round() as u32;
+                    at = now;
+                }
+                if (r1.drag_stopped() || r1.clicked()) && (speed - v.speed).abs() > 0.001 {
                     out.push(Command::SetVoice { voice: None, speed: Some(speed), steps: None });
+                    at = now;
                 }
-                if (r2.drag_stopped() || (r2.clicked() && !r2.dragged())) && steps != v.steps {
+                if (r2.drag_stopped() || r2.clicked()) && steps != v.steps {
                     out.push(Command::SetVoice { voice: None, speed: None, steps: Some(steps) });
+                    at = now;
                 }
+                ui.data_mut(|d| d.insert_temp(id, (speed, steps, at)));
                 for c in out {
-                    let what = format!("{c:?}");
+                    let what = human(&c);
                     self.send(c, &what);
                 }
             }
@@ -561,7 +593,7 @@ impl WidgetApp {
             }
         });
         if let Some(c) = mcp_cmd {
-            let what = format!("{c:?}");
+            let what = human(&c);
             self.send(c, &what);
         }
         ui.add_space(gap);
@@ -731,5 +763,19 @@ ENDHDR
 
     fn on_exit(&mut self) {
         let _ = self.prefs.save();
+    }
+}
+
+/// Komenda po ludzku — do krótkiego statusu pod mikrofonem.
+fn human(c: &Command) -> String {
+    match c {
+        Command::SetBrain { brain, model, thinking: Some(t), .. } => format!("{brain} {} · myślenie {}", model.as_deref().unwrap_or(""), if *t { "wł." } else { "wył." }),
+        Command::SetBrain { brain, model, effort, .. } => format!("{brain} {}{}", model.as_deref().unwrap_or(""), effort.as_deref().map(|e| format!(" · {e}")).unwrap_or_default()),
+        Command::SetVoice { voice: Some(v), .. } => format!("głos {v}"),
+        Command::SetVoice { speed: Some(s), .. } => format!("tempo {s:.2}×"),
+        Command::SetVoice { steps: Some(s), .. } => format!("jakość {s}"),
+        Command::PreviewVoice => "odsłuch".into(),
+        Command::SetMcp { name, enabled } => format!("{name} {}", if *enabled { "włączony" } else { "wyłączony" }),
+        other => format!("{other:?}"),
     }
 }
