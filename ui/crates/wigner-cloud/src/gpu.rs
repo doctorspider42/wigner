@@ -36,7 +36,12 @@ pub struct CloudSettings {
     pub time_scale: f32,
     /// Zatrzymaj symulację (render dalej idzie).
     pub paused: bool,
+    /// Styl animacji: 0 chmura, 1 Knight Rider, 2 orb, 3 halo, 4 fala, 5 galaktyka (patrz [`STYLES`]).
+    pub style: u32,
 }
+
+/// Nazwy stylów (indeks = `CloudSettings::style`).
+pub const STYLES: [&str; 6] = ["chmura", "knight rider", "orb", "halo", "fala", "galaktyka"];
 
 impl Default for CloudSettings {
     fn default() -> Self {
@@ -51,6 +56,7 @@ impl Default for CloudSettings {
             spin: 0.12,
             time_scale: 1.0,
             paused: false,
+            style: 0,
         }
     }
 }
@@ -79,6 +85,7 @@ struct Globals {
     color_a: [f32; 4],
     color_b: [f32; 4],
     viewport: [f32; 4],
+    style: [f32; 4],
 }
 
 #[repr(C)]
@@ -457,8 +464,12 @@ impl CloudRenderer {
 
         // --- kamera krąży powoli wokół chmury
         let aspect = size[0] as f32 / size[1] as f32;
-        let ang = frame.time * s.spin;
-        let el: f32 = 0.28;
+        // płaskie style (skaner, halo, fala) patrzą prosto w kamerę; galaktyka z góry pod kątem
+        let (ang, el): (f32, f32) = match s.style {
+            1 | 3 | 4 => (0.0, 0.0),
+            5 => (frame.time * s.spin * 0.5, 0.62),
+            _ => (frame.time * s.spin, 0.28),
+        };
         let eye = Vec3::new(ang.sin() * el.cos(), el.sin(), ang.cos() * el.cos()) * s.camera_distance;
         let view = Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
         // przy wąskim panelu pilnujemy, żeby chmura mieściła się w poziomie
@@ -486,9 +497,10 @@ impl CloudRenderer {
             weights: l.weights,
             dyn0: [l.energy, l.turbulence, l.swirl, frame.audio],
             dyn1: [frame.pulse, l.brightness * s.brightness * norm, if self.needs_clear { 0.0 } else { trail }, l.spread],
-            color_a: [l.color_a[0], l.color_a[1], l.color_a[2], 1.0],
-            color_b: [l.color_b[0], l.color_b[1], l.color_b[2], 1.0],
+            color_a: if s.style == 1 { [0.95, 0.0, 0.0, 1.0] } else { [l.color_a[0], l.color_a[1], l.color_a[2], 1.0] },
+            color_b: if s.style == 1 { [1.0, 0.1, 0.03, 1.0] } else { [l.color_b[0], l.color_b[1], l.color_b[2], 1.0] },
             viewport: [size[0] as f32, size[1] as f32, 1.0 / size[0] as f32, 1.0 / size[1] as f32],
+            style: [s.style as f32, frame.talk, l.weights[2], 0.0],
         };
         queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
         queue.write_buffer(

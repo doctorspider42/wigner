@@ -107,6 +107,23 @@ Bez ramki, bez paska zadań, z **prawdziwą przezroczystością** (DX12 + Direct
 | Okno debug | odpala `wigner-debug.exe` obok |
 | Zakończ | zapisuje i wychodzi |
 
+### 🎛️ Style animacji
+
+![style](docs/styles.png)
+
+Sześć naprawdę różnych form, a nie przefarbowań. Wszystkie liczą się w tym samym compute shaderze ([sim.wgsl](ui/crates/wigner-cloud/src/shaders/sim.wgsl)) i reagują na nastrój i głos. Wybór: Preferencje → CHMURA → żetony.
+
+| styl | wygląd | co robi przy mowie / myśleniu |
+|---|---|---|
+| **chmura** | dymna kula z curl noise (domyślna) | kształt i kolor zmieniają się z nastrojem |
+| **knight rider** | rząd 12 czerwonych lamp, skaner biega tam i z powrotem z ogonem poświaty | gdy mówi, lampy przelewają się w **„głos” KITT-a**: 3 kolumny od środka w rytm amplitudy |
+| **orb** | wielobarwna kula (cyjan → magenta → fiolet) z falującymi płatami | płaty rosną z głosem |
+| **halo** | pierścienie HUD-a w stylu Jarvisa: przerywane łuki, podziałka, pulsujący rdzeń | przy myśleniu pierścienie kręcą się szybciej |
+| **fala** | 4 nakładające się sinusy w stylu Siri | amplituda = głos |
+| **galaktyka** | dysk z dwoma ramionami spirali i jasnym jądrem, wiruje różnicowo | jądro puchnie z głosem |
+
+Płaskie style (skaner, halo, fala) patrzą prosto w kamerę, a galaktyka jest widoczna pod kątem z góry.
+
 ### ⚙ Preferencje „2099”
 
 ![preferencje](docs/prefs-2099.png)
@@ -516,6 +533,8 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] przypomnienia na godzinę / cykliczne, trwałe, z „przegapionymi” po starcie
 - [x] rozumienie ekranu: „co to za błąd?” → zrzut jako obraz do mózgu
 - [x] własne serwery MCP z pliku, ze stanem i przełącznikiem w UI
+- [x] 6 stylów animacji: chmura, Knight Rider (z głosem KITT-a), orb, halo, fala, galaktyka
+- [x] panel integracji: Hue z parowaniem, Home Assistant, Pamięć, Pliki, własny MCP
 - [x] sterowanie pulpitem: operator na Opusie / sol, ramka „AI steruje”, stop klikiem albo Esc
 - [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)
 - [ ] więcej komend z UI: wycisz, próg bramki

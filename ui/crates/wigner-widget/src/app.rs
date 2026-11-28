@@ -557,6 +557,15 @@ impl WidgetApp {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             let p = &mut self.prefs;
+            for (i, name) in wigner_cloud::STYLES.iter().enumerate() {
+                if look::chip(ui, "", name, p.style == i as u32, look::VIOLET).clicked() {
+                    p.style = i as u32;
+                }
+            }
+        });
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            let p = &mut self.prefs;
             if look::chip(ui, "◉", "widoczna", p.visible, look::ACCENT).clicked() {
                 p.visible = !p.visible;
             }
@@ -714,6 +723,7 @@ fn cloud_settings(p: &Prefs) -> CloudSettings {
         brightness: p.brightness,
         trail: p.trail,
         spin: p.spin,
+        style: p.style,
         ..CloudSettings::default()
     }
 }

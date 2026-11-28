@@ -29,7 +29,23 @@ fn vs_particle(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
     out.uv = c;
 
     let mix_t = clamp(hash11(seed * 3.0) * g.dyn1.w + temp * 0.55, 0.0, 1.0);
-    let base = mix(g.color_a.rgb, g.color_b.rgb, mix_t);
+    var base = mix(g.color_a.rgb, g.color_b.rgb, mix_t);
+    let style = u32(g.style.x + 0.5);
+    if (style == 2u || style == 4u) {
+        // orb i fala: własna paleta cyjan → magenta → fiolet (kąt na kuli / numer linii)
+        var k = 0.0;
+        if (style == 2u) {
+            k = fract(atan2(p.pos.y, p.pos.x) / TAU + p.pos.z * 0.15 + g.tick.x * 0.05);
+        } else {
+            k = floor(hash11(seed * 389.0 * 1.37 + 11.1) * 4.0) / 4.0 + 0.1;
+        }
+        let c1 = vec3<f32>(0.15, 0.85, 1.0);
+        let c2 = vec3<f32>(1.0, 0.22, 0.75);
+        let c3 = vec3<f32>(0.45, 0.3, 1.0);
+        let q = k * 3.0;
+        base = select(select(mix(c3, c1, q - 2.0), mix(c2, c3, q - 1.0), q < 2.0), mix(c1, c2, q), q < 1.0);
+        base = mix(base, g.color_a.rgb, 0.18);
+    }
     let depth_fade = clamp(1.6 - out.clip.w * 0.25, 0.25, 1.0);
     let intensity = g.dyn1.y * (0.3 + temp * 1.4) * (0.55 + 0.45 * hash11(seed * 13.0)) * depth_fade;
     out.color = base * intensity;

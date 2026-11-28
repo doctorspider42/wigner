@@ -67,6 +67,105 @@ fn target_nebula(seed: f32, t: f32) -> vec3<f32> {
     return dir * r + drift;
 }
 
+
+// ======================================================================= style
+// Każdy styl zwraca cel (xyz) i jasność (w, trafia do „temperatury” => intensywność w draw).
+
+// --- Knight Rider: rząd lamp ze skanerem tam i z powrotem; przy mowie „głos” KITT-a (3 kolumny od środka)
+fn style_kitt(seed: f32, t: f32, audio: f32, talk: f32) -> vec4<f32> {
+    let h = hash13(seed * 977.0);
+    // skaner: 12 lamp w rzędzie
+    let segs = 12.0;
+    let k = floor(h.x * segs);
+    let cx = (k + 0.5) / segs * 2.8 - 1.4;
+    let scan_pos = vec3<f32>(cx + (h.y - 0.5) * 0.19, (h.z - 0.5) * 0.11, 0.0);
+    let ph = fract(t * 0.42);
+    let tri = 1.0 - abs(2.0 * ph - 1.0);
+    let ease = tri * tri * (3.0 - 2.0 * tri);
+    let head = mix(-1.4, 1.4, ease);
+    let dir = select(-1.0, 1.0, ph < 0.5);
+    let d = (cx - head) * dir;              // > 0 przed głowicą, < 0 za nią (ogon)
+    let scan_i = select(exp(d * 2.6), exp(-d * d * 60.0), d > 0.0) * 1.9 + 0.035;
+    // głos: 3 kolumny po 15 segmentów, rosną od środka w górę i w dół
+    let col = floor(h.y * 3.0);
+    let rows = 15.0;
+    let r = floor(h.x * rows);
+    let ry = (r + 0.5) / rows * 2.0 - 1.0;
+    let colx = (col - 1.0) * 0.42;
+    let voice_pos = vec3<f32>(colx + (h.z - 0.5) * 0.26, ry * 0.95 + (fract(h.x * 37.0) - 0.5) * 0.06, 0.0);
+    let wob = 0.75 + 0.25 * sin(t * 13.0 + col * 2.1);
+    let level = clamp(audio * 1.7, 0.0, 1.0) * select(0.72, 1.0, col == 1.0) * wob;
+    let voice_i = select(0.035, 1.9, abs(ry) < level + 0.04);
+    return vec4<f32>(mix(scan_pos, voice_pos, talk), mix(scan_i, voice_i, talk));
+}
+
+// --- Orb: kula z falującymi płatami (kolor z kąta liczony w draw)
+fn style_orb(seed: f32, i: f32, n: f32, t: f32, audio: f32, energy: f32) -> vec4<f32> {
+    let y = 1.0 - 2.0 * (i + 0.5) / n;
+    let rr = sqrt(max(0.0, 1.0 - y * y));
+    let phi = i * TAU * GOLDEN;
+    let dir = vec3<f32>(cos(phi) * rr, y, sin(phi) * rr);
+    let amp = 0.07 + audio * 0.55 + energy * 0.08;
+    let lobe = sin(3.0 * dir.x + t * 1.3) * sin(2.0 * dir.y + t * 0.9) + 0.6 * sin(4.0 * dir.z - t * 1.7 + dir.x * 2.0);
+    let inner = hash11(seed * 53.0);
+    let depth = select(1.0, pow(hash11(seed * 71.0), 0.5) * 0.92, inner < 0.25);
+    let r = (0.82 + amp * lobe) * depth;
+    return vec4<f32>(dir * r, 0.55 + max(lobe, 0.0) * (0.5 + audio * 2.0) + select(0.0, 0.25, inner < 0.25));
+}
+
+// --- Halo: pierścienie HUD-a z przerwami, kręcą się w różne strony; w środku pulsujący rdzeń
+fn style_halo(seed: f32, t: f32, audio: f32, think: f32) -> vec4<f32> {
+    let h = hash13(seed * 613.0);
+    if (h.x < 0.1) {
+        let a = TAU * h.y;
+        let r = 0.13 * sqrt(h.z) * (1.0 + audio * 1.4);
+        return vec4<f32>(cos(a) * r, sin(a) * r, 0.0, 1.6 + audio * 2.0);
+    }
+    let ring = floor(h.y * 4.0);
+    let radius = vec4<f32>(0.42, 0.68, 0.98, 1.24)[u32(ring)];
+    let segs = vec4<f32>(3.0, 24.0, 5.0, 72.0)[u32(ring)];
+    let duty = vec4<f32>(0.78, 0.55, 0.62, 0.18)[u32(ring)];
+    let speed = vec4<f32>(0.6, -0.25, 0.35, -0.08)[u32(ring)] * (1.0 + think * 3.0);
+    let s = floor(h.z * segs);
+    let a = (s + fract(h.z * segs) * duty) / segs * TAU + t * speed;
+    let thick = select(0.018, 0.07, ring == 3.0);
+    let rad = radius + (fract(h.x * 91.0) - 0.5) * thick + select(0.0, audio * 0.12, ring == 0.0);
+    return vec4<f32>(cos(a) * rad, sin(a) * rad, 0.0, select(0.7, 1.1, ring == 0.0 || ring == 2.0));
+}
+
+// --- Fala: 4 linie sinusów nakładające się jak w Siri; amplituda z głosu
+fn style_wave(seed: f32, t: f32, audio: f32, energy: f32) -> vec4<f32> {
+    let h = hash13(seed * 389.0);
+    let c = floor(h.x * 4.0);
+    let x = (h.y - 0.5) * 3.0;
+    let e = 1.0 - pow(x / 1.5, 2.0);
+    let env = e * e;
+    let freq = vec4<f32>(2.4, 3.3, 4.1, 1.8)[u32(c)];
+    let spd = vec4<f32>(2.2, -2.9, 3.6, -1.6)[u32(c)];
+    let amp = (0.16 + audio * 0.8 + energy * 0.12) * (0.55 + 0.18 * c);
+    let y = amp * env * sin(x * freq + t * spd + c * 1.7) + (h.z - 0.5) * 0.025;
+    return vec4<f32>(x, y, (c - 1.5) * 0.04, 0.35 + env * 1.2);
+}
+
+// --- Galaktyka: dysk z dwoma ramionami spirali i jasnym jądrem, wiruje różnicowo
+fn style_galaxy(seed: f32, t: f32, audio: f32, energy: f32) -> vec4<f32> {
+    let h = hash13(seed * 251.0);
+    let h2 = hash12(seed * 739.0);
+    if (h.x < 0.16) {
+        let dir = normalize(hash13(seed * 31.0) * 2.0 - 1.0 + vec3<f32>(1e-4));
+        let r = 0.24 * pow(h.y, 0.5) * (1.0 + audio * 0.6);
+        return vec4<f32>(dir * vec3<f32>(r, r * 0.6, r), 1.9);
+    }
+    let r = 0.22 + 1.28 * pow(h.y, 0.8);
+    let arm = floor(h.z * 2.0);
+    // gęsto przy osi ramienia, rzadko dalej (rozkład ~ kwadrat), ramiona rozjeżdżają się na zewnątrz
+    let g0 = h2.x * 2.0 - 1.0;
+    let spread = g0 * abs(g0) * (0.5 + 0.35 * r);
+    let theta = arm * 3.14159 + log(r / 0.22) * 2.1 + spread - t * (0.12 + energy * 0.2) / (r + 0.35);
+    let y = (h2.y - 0.5) * 0.07 * (1.6 - r);
+    return vec4<f32>(cos(theta) * r, y, sin(theta) * r, 0.45 + 0.9 * exp(-abs(spread) * 6.0) * (1.0 - r * 0.4));
+}
+
 @compute @workgroup_size(256)
 fn sim(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = u32(g.tick.z);
@@ -99,21 +198,39 @@ fn sim(@builtin(global_invocation_id) gid: vec3<u32>) {
     let spike = audio * 0.5 * (0.35 + 0.65 * (0.5 + 0.5 * sin(seed * TAU * 9.0 + t * 11.0)));
     goal *= breathe + spike;
 
+    // --- inne style: własny cel i jasność; ostrzejsze przyciąganie, mało dymu
+    let style = u32(g.style.x + 0.5);
+    var shaped = style != 0u;
+    var style_temp = 0.0;
+    if (shaped) {
+        var st = vec4<f32>(0.0);
+        switch (style) {
+            case 1u: { st = style_kitt(seed, t, audio, g.style.y); }
+            case 2u: { st = style_orb(seed, fi, f32(n), t, audio, energy); }
+            case 3u: { st = style_halo(seed, t, audio, g.style.z); }
+            case 4u: { st = style_wave(seed, t, audio, energy); }
+            default: { st = style_galaxy(seed, t, audio, energy); }
+        }
+        goal = st.xyz;
+        style_temp = st.w;
+    }
+
     // --- siły
     let pos = p.pos.xyz;
     var vel = p.vel.xyz;
     let to_target = goal - pos;
-    var acc = to_target * (5.0 + 4.0 * energy);
-    acc += flow(pos * 1.1, t) * turb * 1.3;
-    acc += cross(vec3<f32>(0.0, 1.0, 0.0), pos) * swirl * 2.0;
+    var acc = to_target * select(5.0 + 4.0 * energy, 16.0, shaped);
+    acc += flow(pos * 1.1, t) * turb * select(1.3, 0.08, shaped);
+    acc += cross(vec3<f32>(0.0, 1.0, 0.0), pos) * swirl * select(2.0, 0.0, shaped);
     let rlen = max(length(pos), 1e-3);
     let ring = exp(-pow((rlen - pulse_radius(t)) * 4.0, 2.0));
     acc += (pos / rlen) * pulse * (2.0 + 10.0 * ring);
 
-    vel = vel * exp(-2.4 * dt) + acc * dt;
+    vel = vel * exp(select(-2.4, -9.0, shaped) * dt) + acc * dt;
     let new_pos = pos + vel * dt;
 
-    let temp = mix(p.vel.w, clamp(length(vel) * 0.35 + audio * 0.4, 0.0, 2.0), 1.0 - exp(-6.0 * dt));
+    let want = select(clamp(length(vel) * 0.35 + audio * 0.4, 0.0, 2.0), style_temp, shaped);
+    let temp = mix(p.vel.w, want, 1.0 - exp(select(-6.0, -14.0, shaped) * dt));
     particles[i] = Particle(vec4<f32>(new_pos, seed), vec4<f32>(vel, temp));
 }
 

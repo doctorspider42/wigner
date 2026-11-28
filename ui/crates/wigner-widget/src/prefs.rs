@@ -47,6 +47,8 @@ pub struct Prefs {
     pub spin: f32,
     /// Limit klatek — chmura to tło, nie gra; GPU przyda się Whisperowi i bramce.
     pub fps: u32,
+    /// Styl animacji (wigner_cloud::STYLES).
+    pub style: u32,
     pub addr: String,
 }
 
@@ -65,6 +67,7 @@ impl Default for Prefs {
             trail: 0.6,
             spin: 0.12,
             fps: 30,
+            style: 0,
             addr: wigner_proto::DEFAULT_ADDR.to_owned(),
         }
     }

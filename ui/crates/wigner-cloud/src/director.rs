@@ -176,6 +176,8 @@ pub struct CloudFrame {
     pub audio: f32,
     /// 0..1, zanikający „kopniak” po ważnym zdarzeniu.
     pub pulse: f32,
+    /// 0..1, płynnie: asystent mówi (style zmieniają wtedy formę, np. Knight Rider → „głos” KITT-a).
+    pub talk: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -185,6 +187,7 @@ pub struct Director {
     time: f64,
     audio: f32,
     pulse: f32,
+    talk: f32,
     /// Jak szybko wygląd goni cel (1/s).
     pub morph_rate: f32,
     /// Ile ms trwało ostatnie przejście (do debugowania): czas od zmiany nastroju.
@@ -199,6 +202,7 @@ impl Default for Director {
             time: 0.0,
             audio: 0.0,
             pulse: 0.0,
+            talk: 0.0,
             morph_rate: 2.2,
             since_change: 0.0,
         }
@@ -239,6 +243,8 @@ impl Director {
         let rate = if raw > self.audio { 25.0 } else { 4.0 };
         self.audio += (raw - self.audio) * (1.0 - (-rate * dt).exp());
         self.pulse *= (-2.5 * dt).exp();
+        let talk_to = if mood == Mood::Speaking { 1.0 } else { 0.0 };
+        self.talk += (talk_to - self.talk) * (1.0 - (-3.0 * dt).exp());
 
         CloudFrame {
             time: t,
@@ -246,6 +252,7 @@ impl Director {
             look: self.look,
             audio: self.audio,
             pulse: self.pulse,
+            talk: self.talk,
         }
     }
 }

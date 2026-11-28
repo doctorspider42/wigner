@@ -16,5 +16,5 @@ pub mod assistant;
 pub mod egui_glue;
 
 pub use director::{CloudFrame, Director, Look, Mood};
-pub use gpu::{CloudRenderer, CloudSettings, RenderStats};
+pub use gpu::{CloudRenderer, CloudSettings, RenderStats, STYLES};
 pub use wgpu;
