@@ -145,6 +145,8 @@ pub enum Command {
     HueDiscover,
     HuePair { ip: String },
     HueRemove,
+    /// Zamknij cały stos (asystent + jego procesy, serwer głosu, bramka) — „Zakończ” w trayu.
+    Shutdown,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -804,6 +804,54 @@ class Assistant:
             sess.stop()
             events.bus.emit("operator_end", task=task, secs=round(time.time() - t0, 1), interrupted=bool(self.interrupted))
 
+    def shutdown(self):
+        """„Zakończ” z traya widgetu: ubija cały stos Wignera i kończy asystenta.
+
+        Własne dzieci (mózg Claude/Codex, pc_tools, nakładka sterowania) plus serwer głosu
+        i bramkę basal-serve — te rozpoznajemy po linii poleceń / katalogu, nic obcego.
+        Ollamy nie ruszamy (to ogólna usługa)."""
+        log("👋", "Zakończ z traya — zamykam cały stos")
+        events.bus.emit("status", msg="zamykam")
+        try:
+            import psutil
+            me = psutil.Process()
+            root = str(Path(__file__).resolve().parent).lower()
+            victims = {p.pid: p for p in me.children(recursive=True)}
+
+            def ours(p, key: str) -> bool:
+                cmd = " ".join(p.cmdline()).lower()
+                return key in cmd and (root in cmd or (p.cwd() or "").lower().startswith(root))
+
+            # serwery szukamy po portach (przeglądanie wszystkich procesów w systemie trwa ~7 s),
+            # potem w górę przez launchery venv (basal-serve.exe → python.exe → python3.12)
+            servers = {8000: "basal-serve", int(TTS_URL.rsplit(":", 1)[1]): "tts_server.py"}
+            for c in psutil.net_connections("tcp"):
+                key = servers.get(c.laddr.port) if c.status == psutil.CONN_LISTEN and c.pid else None
+                if not key:
+                    continue
+                try:
+                    p = psutil.Process(c.pid)
+                    if not ours(p, key):
+                        continue
+                    while p is not None and p.pid not in victims and ours(p, key):
+                        victims[p.pid] = p
+                        victims.update({x.pid: x for x in p.children(recursive=True)})
+                        p = p.parent()
+                except (psutil.Error, OSError):
+                    pass
+            victims.pop(me.pid, None)
+            for p in victims.values():
+                try:
+                    p.kill()
+                except psutil.Error:
+                    pass
+            psutil.wait_procs(list(victims.values()), timeout=3)
+            log("👋", f"Ubite: {len(victims)} procesów. Nara.")
+        except Exception as e:  # noqa: BLE001 — i tak wychodzimy
+            log("⚠️", f"sprzątanie przy zamykaniu: {type(e).__name__}: {e}")
+        sys.stdout.flush()
+        os._exit(0)
+
     def stop_takeover(self, why: str):
         """Człowiek kliknął albo wcisnął Esc w trakcie sterowania — stop natychmiast."""
         log("🛑", f"Sterowanie zatrzymane przez człowieka ({why})")
@@ -1094,6 +1142,8 @@ class Assistant:
             self.hue_remove()
         elif c == "stop_takeover":
             self.stop_takeover(str(cmd.get("why") or "?"))
+        elif c == "shutdown":
+            self.shutdown()
         elif c == "add_reminder":
             text = str(cmd.get("text", "")).strip()
             if not text:

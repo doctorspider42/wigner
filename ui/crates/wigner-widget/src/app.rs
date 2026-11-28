@@ -217,6 +217,8 @@ impl State {
                     }
                 }
                 TrayAction::Quit => {
+                    // razem z widgetem kończy się cały Wigner (asystent sprząta resztę stosu)
+                    let _ = self.commander.send(&Command::Shutdown);
                     let _ = self.prefs.save();
                     ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
                 }

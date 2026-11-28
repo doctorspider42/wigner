@@ -105,7 +105,7 @@ Bez ramki, bez paska zadań, z **prawdziwą przezroczystością** (DX12 + Direct
 | Pokaż chmurę | chowa chmurę bez zamykania |
 | Przesuwanie myszą | okno zaczyna łapać mysz: przeciągasz, gdzie chcesz, 2× klik otwiera preferencje; potem wyłącz, żeby kliki znowu przelatywały |
 | Okno debug | odpala `wigner-debug.exe` obok |
-| Zakończ | zapisuje i wychodzi |
+| Zakończ | zapisuje i zamyka **cały Wigner**: widget, asystenta z mózgiem i narzędziami, serwer głosu i bramkę `basal-serve` (szukane po portach 8000 i 47801, ok. 1,5 s). Ollamy nie rusza |
 
 ### 🎛️ Style animacji
 
