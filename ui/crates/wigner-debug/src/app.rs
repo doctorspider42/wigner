@@ -294,6 +294,18 @@ impl DebugApp {
                     let what = format!("{c:?}");
                     self.send(c, &what);
                 }
+                ui.add_space(4.0);
+                let rem = self.model().reminders.clone();
+                for c in reminders_list(ui, rem.as_deref()) {
+                    let what = format!("{c:?}");
+                    self.send(c, &what);
+                }
+                ui.add_space(4.0);
+                let mcp = self.model().mcp.clone();
+                for c in mcp_list(ui, &mcp) {
+                    let what = format!("{c:?}");
+                    self.send(c, &what);
+                }
             });
             if !connected {
                 ui.label(RichText::new("brak połączenia z asystentem").small().color(DIM));
@@ -413,11 +425,22 @@ impl DebugApp {
         });
 
         egui::CollapsingHeader::new("⏲ Minutniki").default_open(true).show(ui, |ui| {
-            if m.timers.is_empty() {
+            let now = now_unix();
+            if let Some(rs) = &m.reminders {
+                // trwałe minutniki z pliku — pasek dla tych, które wybiją w ciągu godziny
+                let soon: Vec<_> = rs.iter().filter(|r| r.due - now < 3600.0).collect();
+                if soon.is_empty() {
+                    ui.label(RichText::new("nic w ciągu godziny").color(DIM));
+                }
+                for r in soon {
+                    let total = (r.due - r.created).max(0.001);
+                    let left = (r.due - now).max(0.0);
+                    bar(ui, (1.0 - left / total) as f32, ORANGE, None, &format!("{} — zostało {}", r.text, fmt_dur(left)));
+                }
+            } else if m.timers.is_empty() {
                 ui.label(RichText::new("brak").color(DIM));
             }
-            let now = now_unix();
-            for t in &m.timers {
+            for t in m.timers.iter().filter(|_| m.reminders.is_none()) {
                 let total = (t.due - t.started).max(0.001);
                 let left = (t.due - now).max(0.0);
                 bar(ui, (1.0 - left / total) as f32, ORANGE, None, &format!("{} — zostało {}", t.what, fmt_dur(left)));
@@ -867,6 +890,77 @@ pub fn voice_picker(ui: &mut egui::Ui, info: Option<&wigner_proto::model::VoiceI
     }
     if (r2.drag_stopped() || (r2.changed() && !r2.dragged())) && steps != v.steps {
         out.push(Command::SetVoice { voice: None, speed: None, steps: Some(steps) });
+    }
+    out
+}
+
+
+/// Przypomnienia i minutniki: co i kiedy, z przyciskiem usunięcia.
+pub fn reminders_list(ui: &mut egui::Ui, items: Option<&[wigner_proto::event::Reminder]>) -> Vec<wigner_proto::Command> {
+    use wigner_proto::Command;
+    let mut out = Vec::new();
+    ui.label(egui::RichText::new("przypomnienia i minutniki").small().weak());
+    let Some(items) = items else {
+        ui.label(egui::RichText::new("czekam na asystenta…").small().weak());
+        return out;
+    };
+    if items.is_empty() {
+        ui.label(egui::RichText::new("brak — powiedz np. „przypomnij mi jutro o dziewiątej o lekach”").small().weak());
+    }
+    let now = wigner_proto::now_unix();
+    for r in items {
+        ui.horizontal(|ui| {
+            if ui.small_button("🗑").on_hover_text("usuń").clicked() {
+                out.push(Command::RemoveReminder { id: r.id.clone() });
+            }
+            let icon = if r.kind == "minutnik" { "⏲" } else if r.repeat != "none" && !r.repeat.is_empty() { "🔁" } else { "⏰" };
+            let left = r.due - now;
+            let when = if left < 3600.0 {
+                format!("za {}:{:02}", (left.max(0.0) / 60.0) as u64, (left.max(0.0) % 60.0) as u64)
+            } else {
+                r.label.split(':').take(2).collect::<Vec<_>>().join(":")
+            };
+            ui.label(egui::RichText::new(when).monospace());
+            ui.label(format!("{icon} {}", r.text));
+        });
+    }
+    out
+}
+
+/// Serwery MCP: stan w sesji mózgu, włącz/wyłącz własne, przeładuj plik.
+pub fn mcp_list(ui: &mut egui::Ui, servers: &[wigner_proto::event::McpServer]) -> Vec<wigner_proto::Command> {
+    use wigner_proto::Command;
+    let mut out = Vec::new();
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("serwery MCP (data/mcp_servers.json)").small().weak());
+        if ui.small_button("🔄").on_hover_text("przeczytaj plik od nowa (nowa sesja mózgu)").clicked() {
+            out.push(Command::ReloadMcp);
+        }
+    });
+    if servers.is_empty() {
+        ui.label(egui::RichText::new("czekam na asystenta…").small().weak());
+    }
+    for s in servers {
+        ui.horizontal(|ui| {
+            let mut on = s.enabled;
+            let r = ui.add_enabled(!s.builtin, egui::Checkbox::without_text(&mut on));
+            if r.changed() {
+                out.push(Command::SetMcp { name: s.name.clone(), enabled: on });
+            }
+            let (dot, col) = match (s.enabled, s.status.as_deref()) {
+                (false, _) => ("○", egui::Color32::GRAY),
+                (true, Some("connected")) => ("●", egui::Color32::from_rgb(110, 220, 140)),
+                (true, Some("failed")) | (true, Some("authenticationrequired")) => ("●", egui::Color32::from_rgb(240, 100, 100)),
+                _ => ("◌", egui::Color32::from_rgb(240, 190, 90)),
+            };
+            ui.colored_label(col, dot).on_hover_text(s.status.clone().unwrap_or_else(|| "jeszcze nie wiadomo".into()));
+            ui.label(egui::RichText::new(&s.name).strong());
+            if s.tools > 0 {
+                ui.label(egui::RichText::new(format!("{} narzędzi", s.tools)).small().weak());
+            }
+        })
+        .response
+        .on_hover_text(&s.description);
     }
     out
 }

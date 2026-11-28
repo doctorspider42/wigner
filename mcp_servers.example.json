@@ -1,0 +1,24 @@
+{
+  "mcpServers": {
+    "pamiec": {
+      "description": "trwała pamięć faktów o domownikach i preferencjach (graf wiedzy)",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-memory"],
+      "disabled": true
+    },
+    "pliki": {
+      "description": "czytanie i pisanie plików w folderze Dokumenty",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:/Users/TWOJ_UZYTKOWNIK/Documents"],
+      "allow": false,
+      "disabled": true
+    },
+    "dom": {
+      "description": "Home Assistant: czujniki, rolety, ogrzewanie",
+      "type": "http",
+      "url": "http://homeassistant.local:8123/api/mcp",
+      "headers": { "Authorization": "Bearer WKLEJ_TOKEN" },
+      "disabled": true
+    }
+  }
+}

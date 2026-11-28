@@ -30,6 +30,43 @@ pub struct AudioDevice {
     pub default: bool,
 }
 
+/// Przypomnienie / minutnik z data/reminders.json (przeżywa restart asystenta).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Reminder {
+    pub id: String,
+    pub text: String,
+    /// Unix timestamp terminu.
+    pub due: f64,
+    /// none / daily / weekdays / weekly
+    #[serde(default)]
+    pub repeat: String,
+    /// "przypomnienie" albo "minutnik"
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub created: f64,
+    /// Gotowy opis po polsku („14:00, codziennie: leki”).
+    #[serde(default)]
+    pub label: String,
+}
+
+/// Serwer MCP podpięty do mózgu: wbudowany „pc” albo własny z data/mcp_servers.json.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct McpServer {
+    pub name: String,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    /// connected / failed / pending / … (`None` = mózg jeszcze nie zgłosił).
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub tools: u32,
+}
+
 /// Komendy UI → asystent (kanał zwrotny, ta sama linia JSON).
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -43,6 +80,12 @@ pub enum Command {
     SetVoice { voice: Option<String>, speed: Option<f32>, steps: Option<u32> },
     /// Powiedz zdanie próbne aktualnym głosem.
     PreviewVoice,
+    /// Usuń przypomnienie (po id).
+    RemoveReminder { id: String },
+    /// Włącz/wyłącz własny serwer MCP (restart sesji mózgu).
+    SetMcp { name: String, enabled: bool },
+    /// Przeczytaj data/mcp_servers.json od nowa (nowa sesja mózgu).
+    ReloadMcp,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -99,6 +142,14 @@ pub enum EventKind {
     TtsEnd,
     Timer { secs: f32, what: String },
     TimerRing { what: String },
+    /// Aktualna lista przypomnień (po każdej zmianie pliku).
+    Reminders { items: Vec<Reminder> },
+    /// Serwery MCP i ich stan w bieżącej sesji mózgu.
+    Mcp {
+        servers: Vec<McpServer>,
+        #[serde(default)]
+        brain: Option<String>,
+    },
     /// Lustro linii z konsoli asystenta.
     Log { icon: String, msg: String },
     Error { msg: String },
@@ -163,6 +214,8 @@ impl EventKind {
             EventKind::TtsEnd => "tts_end",
             EventKind::Timer { .. } => "timer",
             EventKind::TimerRing { .. } => "timer_ring",
+            EventKind::Reminders { .. } => "reminders",
+            EventKind::Mcp { .. } => "mcp",
             EventKind::Log { .. } => "log",
             EventKind::Error { .. } => "error",
             EventKind::Devices { .. } => "devices",
@@ -235,6 +288,12 @@ mod tests {
         assert!(Event::parse("[1,2]").is_err());
         let e = Event::parse(r#"{"t":3,"type":"devices","devices":[{"index":4,"name":"Mikrofon (NVIDIA Broadcast)","default":false}],"current":4,"switchable":true}"#).unwrap();
         assert!(matches!(e.kind, EventKind::Devices { current: Some(4), .. }));
+        let e = Event::parse(r#"{"t":4,"type":"reminders","items":[{"id":"ab12","text":"leki","due":1800000000.0,"repeat":"daily","kind":"przypomnienie","created":1.0,"label":"09:00, codziennie: leki"}]}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::Reminders { items } if items.len() == 1 && items[0].repeat == "daily"));
+        let e = Event::parse(r#"{"t":5,"type":"mcp","servers":[{"name":"pc","builtin":true,"enabled":true,"status":"connected","description":"x","tools":17}],"brain":"claude"}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::Mcp { servers, .. } if servers[0].tools == 17));
+        let e = Event::parse(r#"{"t":6,"type":"timer_ring","what":"makaron","id":"x1","kind":"minutnik","late_s":0}"#).unwrap();
+        assert!(matches!(e.kind, EventKind::TimerRing { .. }));
     }
 
     #[test]
@@ -242,5 +301,9 @@ mod tests {
         assert_eq!(serde_json::to_string(&Command::SetDevice { index: Some(4) }).unwrap(), r#"{"cmd":"set_device","index":4}"#);
         assert_eq!(serde_json::to_string(&Command::SetDevice { index: None }).unwrap(), r#"{"cmd":"set_device","index":null}"#);
         assert_eq!(serde_json::to_string(&Command::ListDevices).unwrap(), r#"{"cmd":"list_devices"}"#);
+        assert_eq!(
+            serde_json::to_string(&Command::SetMcp { name: "github".into(), enabled: false }).unwrap(),
+            r#"{"cmd":"set_mcp","name":"github","enabled":false}"#
+        );
     }
 }

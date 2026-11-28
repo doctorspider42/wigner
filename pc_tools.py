@@ -376,6 +376,85 @@ def note(action: str, list: str = "notatki", text: str | None = None) -> str:
     return f"lista „{list}” ({len(items)}): " + ("; ".join(items) if items else "pusta")
 
 
+# ---------------------------------------------------------------- przypomnienia (data/reminders.json)
+def reminder(action: str, text: str | None = None, at: str | None = None, in_minutes: float | None = None,
+             repeat: str = "none") -> str:
+    """add / list / remove. Odpala je asystent (mówi o czasie) — także po restarcie."""
+    import reminders as R
+    if action == "add":
+        if not text:
+            raise ValueError("brak tekstu przypomnienia")
+        r = R.add(text, R.parse_when(at, in_minutes), repeat)
+        return f"ustawiono przypomnienie (id {r['id']}): {R.describe(r)}"
+    if action == "remove":
+        gone = R.remove(text or "")
+        return ("usunięto: " + "; ".join(R.describe(r) for r in gone)) if gone else f"nie ma przypomnienia pasującego do „{text}”"
+    if action == "list":
+        items = R.load()
+        return ("przypomnienia: " + "; ".join(R.describe(r) for r in items)) if items else "brak przypomnień"
+    raise ValueError("akcja: add / list / remove")
+
+
+# ---------------------------------------------------------------- rozumienie ekranu
+class Image:
+    """Wynik-obrazek: serwer MCP oddaje go jako content typu image, a mózg (Claude/Codex) go ogląda."""
+
+    def __init__(self, data: bytes, mime: str, note: str):
+        self.data, self.mime, self.note = data, mime, note
+
+    def __str__(self):
+        return self.note
+
+
+def _dpi_aware():
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)   # współrzędne okien w prawdziwych pikselach
+    except Exception:
+        pass
+
+
+def look_at_screen(what: str = "window", max_side: int = 1568) -> Image:
+    """Zrzut aktywnego okna / ekranu z oknem / wszystkich monitorów, pomniejszony, jako JPEG dla modelu."""
+    import io
+    from PIL import ImageGrab
+    _dpi_aware()
+    fg = user32.GetForegroundWindow()
+    title = ""
+    if fg:
+        buf = ctypes.create_unicode_buffer(512)
+        user32.GetWindowTextW(fg, buf, 512)
+        title = buf.value
+    if what == "all":
+        img = ImageGrab.grab(all_screens=True)
+    elif what == "screen":
+        mon = user32.MonitorFromWindow(fg, 2)   # MONITOR_DEFAULTTONEAREST
+
+        class MI(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD)]
+        mi = MI(cbSize=ctypes.sizeof(MI))
+        user32.GetMonitorInfoW(mon, ctypes.byref(mi))
+        r = mi.rcMonitor
+        img = ImageGrab.grab(bbox=(r.left, r.top, r.right, r.bottom), all_screens=True)
+    else:
+        rect = wintypes.RECT()
+        # DWMWA_EXTENDED_FRAME_BOUNDS — bez niewidzialnej ramki cienia
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(fg, 9, ctypes.byref(rect), ctypes.sizeof(rect)) != 0:
+            user32.GetWindowRect(fg, ctypes.byref(rect))
+        if rect.right - rect.left < 50 or rect.bottom - rect.top < 50:
+            return look_at_screen("screen", max_side)
+        img = ImageGrab.grab(bbox=(rect.left, rect.top, rect.right, rect.bottom), all_screens=True)
+    w, h = img.size
+    scale = min(1.0, max_side / max(w, h))
+    if scale < 1:
+        img = img.resize((round(w * scale), round(h * scale)))
+    out = io.BytesIO()
+    img.convert("RGB").save(out, "JPEG", quality=80)
+    note = (f"zrzut ({'aktywne okno' if what == 'window' else 'ekran' if what == 'screen' else 'wszystkie monitory'}) "
+            f"{w}x{h} → {img.size[0]}x{img.size[1]}, {len(out.getvalue()) // 1024} KB; aktywne okno: „{title}”")
+    return Image(out.getvalue(), "image/jpeg", note)
+
+
 # ---------------------------------------------------------------- PowerShell — pełna władza
 def powershell(command: str, timeout_s: int = 30) -> str:
     r = ps(command, timeout=max(1, min(int(timeout_s), 300)))
@@ -422,6 +501,16 @@ TOOLS = {
     "note": (note, "Notatki i listy (np. 'zakupy', 'notatki', 'do zrobienia'): add / read / remove / clear.",
              S({"action": {"type": "string", "enum": ["add", "read", "remove", "clear"]}, "list": {"type": "string"},
                 "text": {"type": "string"}}, ["action"])),
+    "reminder": (reminder, "Przypomnienia, które przetrwają restart: add (text + at 'RRRR-MM-DD GG:MM' albo 'GG:MM', "
+                           "albo in_minutes; repeat: none/daily/weekdays/weekly), list, remove (text = fragment albo id). "
+                           "O czasie asystent sam powie je na głos.",
+                 S({"action": {"type": "string", "enum": ["add", "list", "remove"]}, "text": {"type": "string"},
+                    "at": {"type": "string"}, "in_minutes": {"type": "number"},
+                    "repeat": {"type": "string", "enum": ["none", "daily", "weekdays", "weekly"]}}, ["action"])),
+    "look_at_screen": (look_at_screen, "Popatrz na ekran użytkownika: dostajesz obraz. what: window (aktywne okno, domyślnie), "
+                                       "screen (cały monitor z aktywnym oknem), all (wszystkie monitory). Użyj, gdy człowiek "
+                                       "pyta o coś, co ma na ekranie („co to za błąd”, „przeczytaj to”, „co tu widzisz”).",
+                       S({"what": {"type": "string", "enum": ["window", "screen", "all"]}})),
     "powershell": (powershell, "Dowolne polecenie PowerShell na komputerze użytkownika (Windows). Do wszystkiego, czego nie ma "
                                "w innych narzędziach. Zwraca kod wyjścia, stdout i stderr. Niczego nie kasuj ani nie zmieniaj "
                                "w systemie bez wyraźnej zgody człowieka.",
@@ -429,11 +518,14 @@ TOOLS = {
 }
 
 
-def call(name: str, args: dict) -> tuple[bool, str]:
+def call(name: str, args: dict) -> tuple[bool, str, Image | None]:
     t0 = time.perf_counter()
+    img = None
     try:
         fn = TOOLS[name][0]
-        res, ok = str(fn(**(args or {}))), True
+        raw = fn(**(args or {}))
+        img = raw if isinstance(raw, Image) else None
+        res, ok = str(raw), True
     except Exception as e:
         res, ok = f"błąd: {e}", False
     try:
@@ -443,7 +535,7 @@ def call(name: str, args: dict) -> tuple[bool, str]:
                                 "ms": round((time.perf_counter() - t0) * 1000)}, ensure_ascii=False) + "\n")
     except OSError:
         pass
-    return ok, res
+    return ok, res, img
 
 
 def serve():
@@ -472,8 +564,12 @@ def serve():
             elif method == "tools/list":
                 reply(mid, {"tools": [{"name": n, "description": d, "inputSchema": sch} for n, (_, d, sch) in TOOLS.items()]})
             elif method == "tools/call":
-                ok, res = call(params.get("name"), params.get("arguments") or {})
-                reply(mid, {"content": [{"type": "text", "text": res}], "isError": not ok})
+                ok, res, img = call(params.get("name"), params.get("arguments") or {})
+                content = [{"type": "text", "text": res}]
+                if img:
+                    import base64
+                    content.append({"type": "image", "data": base64.b64encode(img.data).decode(), "mimeType": img.mime})
+                reply(mid, {"content": content, "isError": not ok})
             elif method == "ping":
                 reply(mid, {})
             else:
@@ -485,6 +581,11 @@ def serve():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["call"]:
         sys.stdout.reconfigure(encoding="utf-8")
-        print(call(sys.argv[2], json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}))
+        ok, res, img = call(sys.argv[2], json.loads(sys.argv[3]) if len(sys.argv) > 3 else {})
+        if img:
+            out = ROOT / "data" / "look.jpg"
+            out.write_bytes(img.data)
+            res += f"  (podgląd: {out})"
+        print(ok, res)
     else:
         serve()

@@ -23,6 +23,7 @@ import httpx
 import numpy as np
 
 import brain
+import reminders
 import events
 import gate
 from transcript import Transcript
@@ -342,6 +343,7 @@ class Assistant:
         self.asr_lock = threading.Lock()   # Whisper: segmenter i nasłuch przerwań nie naraz
         # trwały proces Claude'a: start CLI (3-6 s) płacimy raz, nie przy każdym pytaniu
         self.codex_models: list[str] = []
+        self.mcp_status: dict | None = None
         self.voice_pref: dict = dict(load_settings().get("voice") or {})   # {"style","speed","steps"}
         # Philips Hue (jeśli sparowane: python hue.py pair) — opis domu trafia do promptu mózgu
         self.hue = None
@@ -752,17 +754,80 @@ class Assistant:
         secs, what = int(m.group(1)), m.group(2).strip()
         log("⏲️", f"Minutnik {secs} s: {what}")
         events.bus.emit("timer", secs=secs, what=what)
+        reminders.add(what, time.time() + secs, kind="minutnik")   # trwały — przeżyje restart
+        self.emit_reminders()
 
-        def ring():
+    # --- przypomnienia (data/reminders.json — piszą też narzędzia mózgu)
+    MISSED_S = 120   # spóźnione bardziej niż o tyle = „przegapione” (asystent był wyłączony)
+
+    def emit_reminders(self):
+        events.bus.emit("reminders", items=[{**r, "label": reminders.describe(r)} for r in reminders.load()])
+
+    def _fire_reminder(self, r: dict, late_s: float):
+        what = r["text"]
+        if late_s > self.MISSED_S:
+            when = time.strftime("%H:%M", time.localtime(r["due"]))
+            if time.localtime(r["due"]).tm_yday != time.localtime().tm_yday:
+                when = time.strftime("%d.%m o %H:%M", time.localtime(r["due"]))
+            msg = f"Przegapione przypomnienie z {when}: {what}."
+        elif r.get("kind") == "minutnik":
             msg = f"Minutnik: {what}. Czas minął."
-            log("⏰", msg)
-            events.bus.emit("timer_ring", what=what)
-            self.store.add(msg, who="asystent")
-            self.say(msg)
+        else:
+            msg = f"Przypomnienie: {what}."
+        log("⏰", msg)
+        events.bus.emit("timer_ring", what=what, id=r["id"], kind=r.get("kind"), late_s=round(late_s))
+        self.store.add(msg, who="asystent")
+        self.say(msg)
 
-        t = threading.Timer(secs, ring)
-        t.daemon = True
-        t.start()
+    def _reminder_loop(self):
+        """Co sekundę: co już wybiło — powiedz i usuń (albo przesuń powtarzane). Zmiany pliku → UI."""
+        mtime = None
+        while True:
+            try:
+                m = reminders.FILE.stat().st_mtime if reminders.FILE.exists() else 0
+                if m != mtime:
+                    mtime = m
+                    self.emit_reminders()
+                now = time.time()
+                due = [r for r in reminders.load() if r["due"] <= now]
+                if due:
+                    ids = {r["id"] for r in due}
+                    keep = [r for r in reminders.load() if r["id"] not in ids]   # świeży odczyt tuż przed zapisem
+                    for r in due:
+                        if (nxt := reminders.next_due(r)) is not None:
+                            keep.append({**r, "due": round(nxt, 1)})
+                    reminders.save(keep)
+                    for r in due:
+                        self._fire_reminder(r, now - r["due"])
+            except Exception as e:
+                log("💥", f"Przypomnienia: {e}")
+            time.sleep(1)
+
+    # --- własne serwery MCP
+    def emit_mcp(self, status: dict | None = None):
+        if status is not None:
+            self.mcp_status = status
+        st = {x["name"]: x.get("status") for x in (self.mcp_status or {}).get("servers") or []}
+        tools = (self.mcp_status or {}).get("tools") or []
+        servers = [{"name": "pc", "builtin": True, "enabled": brain.PC_TOOLS, "status": st.get("pc"),
+                    "description": "narzędzia Wignera (komputer, przypomnienia, ekran)",
+                    "tools": sum(1 for t in tools if t.startswith("mcp__pc__"))}]
+        for n, c in brain.user_mcp_servers().items():
+            if n == "pc" or not isinstance(c, dict):
+                continue
+            servers.append({"name": n, "builtin": False, "enabled": not c.get("disabled"), "status": st.get(n),
+                            "description": c.get("description") or c.get("url") or " ".join([c.get("command", "")] + list(c.get("args") or [])),
+                            "tools": sum(1 for t in tools if t.startswith(f"mcp__{n}__"))})
+        events.bus.emit("mcp", servers=servers, brain=(self.mcp_status or {}).get("brain"))
+
+    def on_brain_event(self, kind: str, data: dict):
+        if kind == "mcp_status":
+            if data == self.mcp_status:   # Claude zgłasza stan przy każdej turze — logujemy tylko zmiany
+                return
+            events.bus.emit(kind, **data)
+            self.emit_mcp(data)
+            return
+        events.bus.emit(kind, **data)
 
     # --- źródła audio
     def _open_mic(self, device: int | None):
@@ -807,7 +872,7 @@ class Assistant:
 
     # --- mózg: Claude albo Codex, przełączany w locie
     def _new_session(self, kind: str, model: str | None, effort: str | None, thinking: bool = False):
-        return brain.make_session(kind, DATA, lambda t, d: events.bus.emit(t, **d), model, effort, thinking)
+        return brain.make_session(kind, DATA, self.on_brain_event, model, effort, thinking)
 
     def brain_label(self) -> str:
         s = self.session
@@ -904,6 +969,23 @@ class Assistant:
         elif c == "preview_voice":
             sample = f"Cześć, jestem {gate.ASSISTANT_NAME}. Tak teraz brzmię — szybko, wyraźnie i po polsku."
             threading.Thread(target=self.say, args=(sample,), daemon=True, name="preview").start()
+        elif c == "remove_reminder":
+            gone = reminders.remove(str(cmd.get("id", "")))
+            log("🗑️", f"Usunięto przypomnienie: {', '.join(r['text'] for r in gone) or 'nic'}")
+            self.emit_reminders()
+        elif c == "set_mcp":
+            name, on = str(cmd.get("name", "")), bool(cmd.get("enabled"))
+            brain.set_user_mcp_enabled(name, on)
+            log("🔌", f"MCP {name}: {'włączony' if on else 'wyłączony'} — nowa sesja mózgu")
+            self.mcp_status = None
+            self.emit_mcp()
+            s = self.session
+            self.set_brain(s.kind, s.model, getattr(s, "effort", None), s.thinking)
+        elif c == "reload_mcp":
+            self.mcp_status = None
+            self.emit_mcp()
+            s = self.session
+            self.set_brain(s.kind, s.model, getattr(s, "effort", None), s.thinking)
         elif c == "set_brain":
             self.set_brain(str(cmd.get("brain") or "claude"), cmd.get("model"), cmd.get("effort"), cmd.get("thinking"))
         elif c == "set_device":
@@ -1005,6 +1087,8 @@ def main():
     events.bus.on_command = a.on_command
     a.emit_brain()
     threading.Thread(target=a._voice_watch, daemon=True, name="voice-watch").start()
+    threading.Thread(target=a._reminder_loop, daemon=True, name="reminders").start()
+    a.emit_mcp()
     try:
         a.run_wav(args.wav) if args.wav else a.run_mic()
     except KeyboardInterrupt:

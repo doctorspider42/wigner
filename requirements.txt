@@ -7,3 +7,6 @@ httpx
 # Whisper na GPU pod Windows:
 nvidia-cublas-cu12
 nvidia-cudnn-cu12==9.*
+pycaw
+psutil
+pillow

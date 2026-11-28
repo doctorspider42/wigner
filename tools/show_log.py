@@ -66,7 +66,11 @@ def fmt(e: dict, full: bool) -> str | None:
         "tts_chunk": lambda: f"🔊   zdanie {g('i')}: synteza {g('synth_s')} s → {g('audio_s')} s audio: {g('text')!r}",
         "tts_end": lambda: "🔊 ■ koniec mówienia",
         "timer": lambda: f"⏲️ minutnik {g('secs')} s: {g('what')}",
-        "timer_ring": lambda: f"⏰ {g('what')}",
+        "timer_ring": lambda: f"⏰ {g('what')}" + (f"  (spóźnione {g('late_s')} s)" if (g("late_s") or 0) > 5 else ""),
+        "reminders": lambda: f"📅 przypomnienia ({len(g('items') or [])}): " + "; ".join(r.get("label", r.get("text", "")) for r in g("items") or []),
+        "mcp_status": lambda: f"🔌 MCP w sesji {g('brain')}: " + ", ".join(f"{s['name']}={s['status']}" for s in g("servers") or [])
+                              + f" ({len(g('tools') or [])} narzędzi)" + (f" BŁĄD: {g('error')}" if g("error") else ""),
+        "mcp": lambda: "🔌 serwery MCP: " + ", ".join(f"{s['name']}{'' if s.get('enabled') else ' (wył.)'}" for s in g("servers") or []),
         "devices": lambda: f"🎙️ mikrofon: {g('current')}",
         "name": lambda: f"🏷️ imię: {g('name')}",
         "error": lambda: f"💥 BŁĄD: {g('msg')}",

@@ -16,6 +16,8 @@
 ![wgpu](https://img.shields.io/badge/GPU-wgpu%2030%20%C2%B7%20compute-5E3AEE)
 ![egui](https://img.shields.io/badge/egui-0.37-1F6FEB)
 ![tts](https://img.shields.io/badge/g%C5%82os-Supertonic%203%20%2F%20SAPI-FF6F3C)
+![mcp](https://img.shields.io/badge/MCP-pc%20%2B%20w%C5%82asne%20serwery-0A7EA4)
+![vision](https://img.shields.io/badge/widzi-ekran-E040FB)
 
 <img src="docs/debug-window.png" alt="Okno debug: Claude myśli, chmura cząsteczek w trybie wiru" width="100%">
 
@@ -219,6 +221,8 @@ Mózg (Claude albo Codex) dostaje **własny serwer narzędzi** [pc_tools.py](pc_
 | `system_action`, `system_info`, `screenshot` | zablokuj / uśpij / **wyłącz (`shutdown /s /hybrid /t 0`)** / restart / wyloguj; CPU, RAM, dysk, co zjada pamięć; zrzut ekranu do Obrazy/Wigner |
 | `clipboard`, `type_text` | schowek (odczyt/wstaw), wpisanie tekstu w aktywne okno |
 | `note`, `open_folder`, `find_files` | listy w `data/notes/` (zakupy, notatki, do zrobienia…), foldery (pobrane, dokumenty…), szukanie plików po nazwie |
+| **`reminder`** | przypomnienia na godzinę / dzień, **cykliczne** (codziennie, w dni robocze, co tydzień), lista, usuwanie. Przeżywają restart |
+| **`look_at_screen`** | **widzi ekran**: zrzut aktywnego okna / monitora / wszystkich monitorów, pomniejszony do 1568 px, JPEG, wraca do mózgu jako obraz MCP |
 | **`powershell`** | **dowolne polecenie**, gdy nie ma gotowego narzędzia |
 
 **Bezpiecznik jest w prompcie, nie w kodzie:** przed rzeczami nieodwracalnymi (wyłączenie / uśpienie / restart, zamknięcie programu, kasowanie, zmiany w systemie) asystent **pyta głosem** („Na pewno wyłączyć komputer?”) i wykonuje dopiero po „tak”. Tryb rozmowy łapie odpowiedź bez imienia. Test: „wyłącz komputer” → pytanie i zero wywołań narzędzi; „nie” → „Spokojnie, nic nie wyłączam.”
@@ -229,6 +233,38 @@ Odpowiedź zaczyna się od krótkiego „Już sprawdzam.” (pierwsze słowo ~0,
 .venv\Scripts\python pc_tools.py call volume "{}"
 .venv\Scripts\python pc_tools.py call note '{"action": "read", "list": "zakupy"}'
 ```
+
+### ⏰ Przypomnienia, które przeżyją restart
+
+„Przypomnij mi jutro o dziewiątej, żeby zadzwonić do mamy” → narzędzie `reminder` → [data/reminders.json](reminders.py). Minutniki z tagu `[MINUTNIK …]` lądują w tym samym pliku, więc wyłączenie asystenta ich nie kasuje. Wątek w asystencie co sekundę sprawdza, co wybiło, i mówi to na głos („Przypomnienie: …”, „Minutnik: makaron. Czas minął.”). Jak asystent był wyłączony, po starcie powie **„Przegapione przypomnienie z 9:00: …”**. Cykliczne przesuwają się na następny termin, a jeśli komputer leżał kilka dni, doganiają teraźniejszość zamiast wystrzelić serią. Lista z odliczaniem i 🗑 jest w preferencjach widgetu i w oknie debug.
+
+### 👀 Co mam na ekranie?
+
+„Co to za błąd?”, „przeczytaj mi to”, „co tu jest?” → `look_at_screen` robi zrzut aktywnego okna (bez niewidzialnej ramki cienia, z prawdziwymi pikselami przy skalowaniu DPI) i oddaje go jako `{"type": "image"}` w wyniku MCP. Claude i Codex widzą obraz, a odpowiedź jest krótka i na głos. Zmierzone: ~3,6 s na całą turę z patrzeniem (Claude Sonnet), ~5 s na Codexie. Zrzut nie zostaje na dysku. `screenshot` jest osobny i zapisuje plik do Obrazy/Wigner.
+
+### 🔌 Własne serwery MCP
+
+Każdy serwer MCP, który działa z Claude Code, podepniesz do Wignera. Skopiuj [mcp_servers.example.json](mcp_servers.example.json) do `data/mcp_servers.json` (plik jest w `.gitignore`, więc tokeny nie pojadą do repo) i dopisz swoje:
+
+```json
+{
+  "mcpServers": {
+    "pamiec": { "description": "trwała pamięć o domownikach", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"] },
+    "dom":    { "description": "Home Assistant", "type": "http", "url": "http://homeassistant.local:8123/api/mcp",
+                "headers": { "Authorization": "Bearer …" } }
+  }
+}
+```
+
+Format jest jak w Claude Code (`command`/`args`/`env` albo `type: http` + `url` + `headers`), plus trzy nasze pola:
+
+| pole | co robi |
+|---|---|
+| `description` | trafia do promptu mózgu: do czego jest ten serwer |
+| `disabled: true` | serwer wyłączony (przełącznik w UI zapisuje dokładnie to) |
+| `allow: false` | nie zezwalaj z góry na jego narzędzia. W trybie `-p` nie ma kogo pytać, więc Claude ich po prostu nie użyje |
+
+Claude dostaje scaloną konfigurację przez `--mcp-config` + `--allowedTools mcp__<serwer>`. Codex dostaje ją w `mcp_servers` wątku, a prośby o zgodę akceptujemy tylko dla serwerów z tej listy. Stan połączenia (🟢 connected / 🔴 failed) i liczba narzędzi przychodzą z mózgu: od Claude'a ze zdarzenia `init`, od Codexa z `mcpServerStatus/list`. Widać je w preferencjach i w oknie debug, a w logu jako `🔌 MCP w sesji …`. Włączenie albo wyłączenie serwera w UI to nowa sesja mózgu z rozgrzewką w tle. Sprawdzone end-to-end na testowym serwerze-kostce: „rzuć kostką dwudziestościenną” → `mcp__kostka__rzuc` → „Wypadło jedenaście.”, na Claudzie i na Codexie.
 
 ## 💡 Philips Hue
 
@@ -321,7 +357,9 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `segment` → `asr` → `gate` | `dur_s` → `text`, `ms` → `p`, `directed`, `threshold`, `signals`, `ms` |
 | `brain_start` → `brain_end` | → `reply`, `silent`, `secs` |
 | `tts_start` → `tts_end` | `text` |
-| `timer` / `timer_ring` | `secs`, `what` |
+| `timer` / `timer_ring` | `secs`, `what` / `what`, `id`, `kind`, `late_s` |
+| `reminders` | `items[{id,text,due,repeat,kind,label}]`, po każdej zmianie pliku (sticky) |
+| `mcp` / `mcp_status` | serwery `[{name,builtin,enabled,status,description,tools}]` (sticky) / surowy stan z mózgu |
 | `log` / `error` | lustro konsoli / `msg` |
 
 | `devices` | `devices[{index,name,default}]`, `current` (`null` = domyślny), `switchable` |
@@ -334,6 +372,8 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `list_devices` | odśwież listę wejść |
 | `set_device` + `index` | przełącz mikrofon w locie: nowy strumień wstaje, zanim stary się zamknie, więc jak się nie uda, nic nie milknie |
 | `set_name` + `name` | zmień imię asystenta (bramka i prompt Claude'a od następnej wypowiedzi) |
+| `remove_reminder` + `id` | usuń przypomnienie |
+| `set_mcp` + `name`, `enabled` / `reload_mcp` | włącz/wyłącz własny serwer MCP / przeczytaj `data/mcp_servers.json` od nowa |
 
 Mikrofon i imię zmienione z UI lądują w `data/settings.json` i przeżywają restart. Jawne `--device` / `--name` z linii poleceń wygrywają, więc jak chcesz, żeby wybór z UI się trzymał, odpalaj bez `-Device`.
 
@@ -381,7 +421,9 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 | [scenarios.py](scenarios.py) · [eval_gate.py](eval_gate.py) | zestaw testowy i ewaluacja |
 | [events.py](events.py) | szyna zdarzeń dla UI (TCP, JSON lines, powtórka po połączeniu) |
 | [tts_server.py](tts_server.py) · [tts_onnx.py](tts_onnx.py) | serwer głosu (osobny venv), HTTP na 127.0.0.1:47801: Supertonic 3 / Chatterbox ONNX Q4 / torch |
-| [pc_tools.py](pc_tools.py) | narzędzia „na kompie” dla mózgu (serwer MCP): media, okna, programy, system, notatki, PowerShell |
+| [pc_tools.py](pc_tools.py) | narzędzia „na kompie” dla mózgu (serwer MCP): media, okna, programy, system, notatki, przypomnienia, ekran, PowerShell |
+| [reminders.py](reminders.py) | przypomnienia i minutniki w `data/reminders.json`: terminy, powtarzanie, zapis atomowy |
+| [mcp_servers.example.json](mcp_servers.example.json) | przykład własnych serwerów MCP → skopiuj do `data/mcp_servers.json` |
 | [hue.py](hue.py) | Philips Hue: wyszukiwanie mostka, parowanie, pokoje/lampy, kolory → tag `[ŚWIATŁO …]` |
 | [tools/show_log.py](tools/show_log.py) | podgląd logu sesji (`data/logs/*.jsonl`) |
 | [ui/](ui) | widget na pulpicie + okno debug, chmura cząsteczek w Rust (wgpu + egui) |
@@ -399,7 +441,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 
 - [ ] tydzień logów z prawdziwego mikrofonu → `basal-calibrate` na własnych danych
 - [ ] rozpoznawanie mówcy (embeddingi ECAPA), żeby reagował tylko na ciebie, a nie na TV
-- [ ] więcej lokalnych akcji (notatki, lista zakupów, sterowanie kompem)
+- [x] więcej lokalnych akcji (notatki, lista zakupów, sterowanie kompem)
 - [ ] streaming odpowiedzi Claude'a → TTS, żeby nie czekać 7 s w ciszy
 - [x] okno debug w Rust z chmurą cząsteczek na GPU
 - [x] chmura jako przezroczysty widget na pulpicie + tray z preferencjami
@@ -414,5 +456,8 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [ ] przerwanie + od razu nowe pytanie w jednym zdaniu („dość, a kto był królem strzelców?”)
 - [x] Philips Hue: zgaś / zapal / kolor / jasność głosem
 - [x] narzędzia na kompie (MCP): media, okna, programy, system, schowek, notatki, pełny PowerShell — z głosowym potwierdzaniem rzeczy nieodwracalnych
+- [x] przypomnienia na godzinę / cykliczne, trwałe, z „przegapionymi” po starcie
+- [x] rozumienie ekranu: „co to za błąd?” → zrzut jako obraz do mózgu
+- [x] własne serwery MCP z pliku, ze stanem i przełącznikiem w UI
 - [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)
 - [ ] więcej komend z UI: wycisz, próg bramki

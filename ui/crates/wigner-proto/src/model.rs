@@ -167,6 +167,9 @@ pub struct AssistantModel {
     pub last_gate: Option<(String, GateInfo)>,
     pub spans: VecDeque<Span>,
     pub timers: Vec<Timer>,
+    /// Przypomnienia i minutniki (trwałe, z pliku asystenta). Gdy przyszła ta lista, `timers` jest zbędne.
+    pub reminders: Option<Vec<crate::event::Reminder>>,
+    pub mcp: Vec<crate::event::McpServer>,
     pub events: VecDeque<Event>,
     pub log: VecDeque<LogLine>,
     pub bad_lines: VecDeque<(String, String)>,
@@ -379,6 +382,8 @@ impl AssistantModel {
                 }
                 self.transcript.push(Line { t, who: Who::System, text: format!("⏰ {what}"), gate: None, asr_ms: None, audio_s: None });
             }
+            EventKind::Reminders { items } => self.reminders = Some(items.clone()),
+            EventKind::Mcp { servers, .. } => self.mcp = servers.clone(),
             EventKind::Log { icon, msg } => {
                 push_capped(&mut self.log, LogLine { t, icon: icon.clone(), msg: msg.clone() }, MAX_LOG);
             }
