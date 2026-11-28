@@ -457,3 +457,218 @@ pub fn centered_small(ui: &mut Ui, text: &str, color: Color32) {
     ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.min.y), g, color);
     let _ = Align2::CENTER_CENTER;
 }
+
+// ---------------------------------------------------------------- integracje
+
+/// Pole formularza: mały podpis nad zaokrąglonym polem.
+pub fn field(ui: &mut Ui, label: &str, text: &mut String, mono: bool, password: bool, hint: &str) -> Response {
+    ui.label(RichText::new(label).size(12.0).color(DIM));
+    let font = if mono { FontId::monospace(13.0) } else { FontId::proportional(14.0) };
+    egui::Frame::new()
+        .fill(FIELD)
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(egui::Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .frame(egui::Frame::new())
+                    .font(font)
+                    .text_color(TEXT)
+                    .desired_width(f32::INFINITY)
+                    .password(password)
+                    .hint_text(RichText::new(hint).color(FAINT))
+                    .margin(egui::Margin::ZERO),
+            )
+        })
+        .inner
+}
+
+fn pill_button(ui: &mut Ui, label: &str, fill: Option<Color32>, stroke: Color32, color: Color32) -> Response {
+    let g = galley(ui, label, FontId::proportional(14.0), color);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 52.0, 44.0), Sense::click());
+    let hov = resp.hovered();
+    if let Some(f) = fill {
+        for (e, k) in [(10.0, 0.05), (5.0, 0.1)] {
+            ui.painter().rect_filled(rect.expand(e), CornerRadius::same(30), a(ACCENT, k));
+        }
+        ui.painter().rect_filled(rect, CornerRadius::same(22), if hov { Color32::WHITE } else { f });
+    } else {
+        ui.painter().rect_stroke(rect, CornerRadius::same(22), Stroke::new(1.0, if hov { a(stroke, 0.9) } else { a(stroke, 0.35) }), StrokeKind::Inside);
+    }
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
+    pointer(resp)
+}
+
+pub fn primary(ui: &mut Ui, label: &str) -> Response {
+    pill_button(ui, label, Some(TEXT), TEXT, BG)
+}
+
+pub fn danger(ui: &mut Ui, label: &str) -> Response {
+    pill_button(ui, label, None, RED, Color32::from_rgb(255, 138, 156))
+}
+
+/// Przełącznik z opisem obok.
+pub fn switch(ui: &mut Ui, on: bool, label: &str) -> Response {
+    let g = galley(ui, label, FontId::proportional(13.0), TEXT2);
+    let (rect, resp) = ui.allocate_exact_size(vec2(42.0 + 12.0 + g.size().x, 30.0), Sense::click());
+    let t = Rect::from_min_size(pos2(rect.min.x, rect.center().y - 12.0), vec2(42.0, 24.0));
+    let p = ui.painter();
+    p.rect_filled(t, CornerRadius::same(12), if on { a(ACCENT, 0.17) } else { Color32::from_rgb(15, 19, 32) });
+    p.rect_stroke(t, CornerRadius::same(12), Stroke::new(1.0, if on { a(ACCENT, 0.55) } else { Color32::from_rgb(42, 48, 69) }), StrokeKind::Inside);
+    let kx = if on { t.max.x - 11.0 } else { t.min.x + 11.0 };
+    p.circle_filled(pos2(kx, t.center().y), 8.0, if on { ACCENT } else { Color32::from_rgb(90, 98, 120) });
+    ui.painter().galley(pos2(t.max.x + 12.0, rect.center().y - g.size().y / 2.0), g, TEXT2);
+    pointer(resp)
+}
+
+/// Cienka ikona wektorowa: hue (żarówka), ha (dom), pc (monitor), mem (iskra), files (folder), reszta = wtyczka.
+pub fn draw_icon(p: &egui::Painter, c: egui::Pos2, size: f32, kind: &str, color: Color32) {
+    let st = Stroke::new((size * 0.075).clamp(1.2, 3.0), color);
+    let pt = |x: f32, y: f32| c + vec2(x, y) * size;
+    match kind {
+        "hue" => {
+            p.circle_stroke(pt(0.0, -0.12), size * 0.28, st);
+            p.line_segment([pt(-0.13, 0.27), pt(0.13, 0.27)], st);
+            p.line_segment([pt(-0.09, 0.39), pt(0.09, 0.39)], st);
+            p.line_segment([pt(-0.08, 0.13), pt(-0.08, 0.2)], st);
+            p.line_segment([pt(0.08, 0.13), pt(0.08, 0.2)], st);
+        }
+        "ha" => {
+            p.add(Shape::line(vec![pt(-0.42, 0.02), pt(0.0, -0.36), pt(0.42, 0.02)], st));
+            p.add(Shape::line(vec![pt(-0.3, -0.08), pt(-0.3, 0.38), pt(0.3, 0.38), pt(0.3, -0.08)], st));
+            p.add(Shape::line(vec![pt(-0.09, 0.38), pt(-0.09, 0.14), pt(0.09, 0.14), pt(0.09, 0.38)], st));
+        }
+        "pc" => {
+            p.rect_stroke(Rect::from_min_max(pt(-0.42, -0.32), pt(0.42, 0.2)), CornerRadius::same((size * 0.06) as u8), st, StrokeKind::Middle);
+            p.line_segment([pt(0.0, 0.2), pt(0.0, 0.36)], st);
+            p.line_segment([pt(-0.2, 0.38), pt(0.2, 0.38)], st);
+        }
+        "mem" => {
+            p.circle_stroke(c, size * 0.13, st);
+            for i in 0..8 {
+                let t = i as f32 * std::f32::consts::FRAC_PI_4;
+                let d = vec2(t.cos(), t.sin());
+                p.line_segment([c + d * size * 0.25, c + d * size * if i % 2 == 0 { 0.42 } else { 0.34 }], st);
+            }
+        }
+        "files" => {
+            p.add(Shape::closed_line(vec![pt(-0.42, -0.28), pt(-0.12, -0.28), pt(-0.03, -0.17), pt(0.42, -0.17), pt(0.42, 0.32), pt(-0.42, 0.32)], st));
+        }
+        _ => {
+            p.line_segment([pt(-0.13, -0.42), pt(-0.13, -0.22)], st);
+            p.line_segment([pt(0.13, -0.42), pt(0.13, -0.22)], st);
+            p.add(Shape::line(vec![pt(-0.28, -0.22), pt(0.28, -0.22), pt(0.28, 0.0), pt(0.0, 0.22), pt(-0.28, 0.0), pt(-0.28, -0.22)], st));
+            p.line_segment([pt(0.0, 0.22), pt(0.0, 0.42)], st);
+        }
+    }
+}
+
+/// Kolorowy kafelek z ikoną.
+pub fn tile(ui: &Ui, rect: Rect, kind: &str, color: Color32) {
+    let r = (rect.width() / 3.2) as u8;
+    ui.painter().rect_filled(rect, CornerRadius::same(r), a(color, 0.09));
+    ui.painter().rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0, a(color, 0.25)), StrokeKind::Inside);
+    draw_icon(ui.painter(), rect.center(), rect.width() * 0.52, kind, color);
+}
+
+/// Wiersz listy integracji.
+pub fn list_row(ui: &mut Ui, glyph: &str, color: Color32, name: &str, sub: &str, dot: Color32, selected: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
+    let p = ui.painter();
+    if selected || resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(16), if selected { SURFACE } else { a(SURFACE, 0.6) });
+    }
+    if selected {
+        p.rect_stroke(rect, CornerRadius::same(16), Stroke::new(1.0, LINE), StrokeKind::Inside);
+    }
+    tile(ui, Rect::from_min_size(pos2(rect.min.x + 10.0, rect.center().y - 18.0), vec2(36.0, 36.0)), glyph, color);
+    let gn = galley(ui, name, FontId::proportional(14.0), TEXT);
+    let max = rect.width() - 86.0;
+    let gs = ui.painter().layout(sub.to_owned(), FontId::proportional(12.0), FAINT, max);
+    let x = rect.min.x + 58.0;
+    ui.painter().galley(pos2(x, rect.center().y - gn.size().y + 1.0), gn, TEXT);
+    ui.painter().galley(pos2(x, rect.center().y + 2.0), gs, FAINT);
+    let c = pos2(rect.max.x - 16.0, rect.center().y);
+    ui.painter().circle_filled(c, 7.0, a(dot, 0.15));
+    ui.painter().circle_filled(c, 3.5, dot);
+    pointer(resp)
+}
+
+/// Kafel w galerii gotowców.
+pub fn gallery_tile(ui: &mut Ui, glyph: &str, color: Color32, name: &str, sub: &str, w: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 128.0), Sense::click());
+    let p = ui.painter();
+    let hov = resp.hovered();
+    p.rect_filled(rect, CornerRadius::same(20), if hov { SURFACE } else { Color32::from_rgb(10, 12, 20) });
+    p.rect_stroke(rect, CornerRadius::same(20), Stroke::new(1.0, if hov { a(color, 0.45) } else { Color32::from_rgb(26, 31, 46) }), StrokeKind::Inside);
+    tile(ui, Rect::from_min_size(rect.min + vec2(20.0, 20.0), vec2(40.0, 40.0)), glyph, color);
+    let gn = galley(ui, name, FontId::proportional(15.0), TEXT);
+    let gs = galley(ui, sub, FontId::proportional(12.0), FAINT);
+    ui.painter().galley(pos2(rect.min.x + 20.0, rect.max.y - 20.0 - gs.size().y - 3.0 - gn.size().y), gn, TEXT);
+    ui.painter().galley(pos2(rect.min.x + 20.0, rect.max.y - 20.0 - gs.size().y), gs, FAINT);
+    pointer(resp)
+}
+
+/// Przycisk "+ dodaj integrację".
+pub fn add_pill(ui: &mut Ui, label: &str, active: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    let hov = resp.hovered() || active;
+    let p = ui.painter();
+    if active {
+        p.rect_filled(rect, CornerRadius::same(22), a(ACCENT, 0.07));
+    }
+    p.rect_stroke(rect, CornerRadius::same(22), Stroke::new(1.0, if hov { a(ACCENT, 0.5) } else { LINE }), StrokeKind::Inside);
+    let col = if hov { TEXT } else { DIM };
+    let g = galley(ui, &format!("+   {label}"), FontId::proportional(13.0), col);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, col);
+    pointer(resp)
+}
+
+/// Duży tytuł (cienki).
+pub fn title(ui: &mut Ui, text: &str, size: f32) {
+    ui.label(RichText::new(text).font(light(size)).color(TEXT));
+}
+
+/// Kula parowania Hue: pulsuje, gdy szuka / czeka na przycisk; świeci, gdy sparowane.
+pub fn hue_orb(ui: &mut Ui, size: f32, state: &str, time: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let p = ui.painter();
+    let c = rect.center();
+    let core = size * 0.32;
+    if matches!(state, "searching" | "waiting") {
+        for k in 0..2 {
+            let ph = ((time * 0.62) + k as f32 * 0.5).fract();
+            p.circle_stroke(c, core * (0.85 + ph * 0.75), Stroke::new(2.0, a(AMBER, 0.9 * (1.0 - ph))));
+        }
+    }
+    if state == "paired" {
+        let br = 1.0 + 0.05 * (time * 2.0).sin();
+        for i in 0..12 {
+            let k = i as f32 / 12.0;
+            p.circle_filled(c, core * br * (1.9 - k * 0.9), a(AMBER, 0.015 + k * 0.03));
+        }
+        for i in 0..18 {
+            let k = i as f32 / 17.0;
+            p.circle_filled(c - vec2(0.1, 0.12) * core * k, core * br * (1.0 - k * 0.85), lerp(AMBER, Color32::from_rgb(255, 238, 214), k));
+        }
+    } else {
+        p.circle_filled(c, core, a(AMBER, if resp.hovered() { 0.16 } else { 0.08 }));
+        p.circle_stroke(c, core, Stroke::new(1.0, a(AMBER, 0.45)));
+    }
+    let col = if state == "paired" { Color32::from_rgb(58, 34, 0) } else { AMBER };
+    draw_icon(ui.painter(), c, core * 0.95, "hue", col);
+    pointer(resp)
+}
+
+/// Strzałka "wstecz".
+pub fn back_button(ui: &mut Ui) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+    let hov = resp.hovered();
+    ui.painter().circle_stroke(rect.center(), 17.5, Stroke::new(1.0, if hov { LINE } else { LINE_SOFT }));
+    let c = rect.center();
+    let col = if hov { TEXT } else { DIM };
+    ui.painter().line_segment([c + vec2(3.0, -6.0), c + vec2(-3.0, 0.0)], Stroke::new(1.8, col));
+    ui.painter().line_segment([c + vec2(-3.0, 0.0), c + vec2(3.0, 6.0)], Stroke::new(1.8, col));
+    pointer(resp)
+}

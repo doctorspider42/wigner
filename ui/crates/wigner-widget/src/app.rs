@@ -37,6 +37,11 @@ pub struct WidgetApp {
     rem_time: String,
     rem_text: String,
     rem_repeat: usize,
+    integ_open: bool,
+    integ_sel: IntegSel,
+    form: IntegForm,
+    form_err_since: f64,
+    confirm_remove: bool,
     /// Napis: tekst + kiedy przestał być mówiony (do wygaszania).
     subtitle: Option<(String, Option<f64>)>,
     started: Instant,
@@ -85,6 +90,11 @@ impl WidgetApp {
             rem_time: "18:00".into(),
             rem_text: String::new(),
             rem_repeat: 0,
+            integ_open: false,
+            integ_sel: IntegSel::Gallery,
+            form: IntegForm::default(),
+            form_err_since: 0.0,
+            confirm_remove: false,
             subtitle: None,
             started: Instant::now(),
             win: Default::default(),
@@ -266,6 +276,10 @@ impl WidgetApp {
     }
 
     fn prefs_ui(&mut self, ui: &mut egui::Ui) {
+        if self.integ_open {
+            self.integrations_ui(ui);
+            return;
+        }
         let wide = ui.available_width() >= 760.0;
         if wide {
             let full = ui.available_rect_before_wrap();
@@ -561,8 +575,11 @@ impl WidgetApp {
 
         // ---------------- MCP
         ui.horizontal(|ui| {
-            look::section(ui, "serwery mcp");
+            look::section(ui, "integracje");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if look::icon_button(ui, look::Icon::Plus, 26.0, false).on_hover_text("dodaj / zarządzaj integracjami").clicked() {
+                    self.open_integrations(IntegSel::Gallery);
+                }
                 if look::icon_button(ui, look::Icon::Refresh, 26.0, false).on_hover_text("przeczytaj data/mcp_servers.json od nowa").clicked() {
                     self.send(Command::ReloadMcp, "przeładuj MCP");
                 }
@@ -570,7 +587,12 @@ impl WidgetApp {
         });
         let servers = self.model.mcp.clone();
         let mut mcp_cmd = None;
+        let mut open_hue = false;
+        let hue_paired = self.model.hue.as_ref().is_some_and(|h| h.paired);
         ui.horizontal_wrapped(|ui| {
+            if hue_paired && look::dot_chip(ui, "hue", true, look::GREEN, true).on_hover_text("Philips Hue — kliknij, żeby zobaczyć").clicked() {
+                open_hue = true;
+            }
             if servers.is_empty() {
                 ui.label(egui::RichText::new("czekam na asystenta").color(look::FAINT));
             }
@@ -592,6 +614,9 @@ impl WidgetApp {
                 }
             }
         });
+        if open_hue {
+            self.open_integrations(IntegSel::Hue);
+        }
         if let Some(c) = mcp_cmd {
             let what = human(&c);
             self.send(c, &what);
@@ -777,5 +802,399 @@ fn human(c: &Command) -> String {
         Command::PreviewVoice => "odsłuch".into(),
         Command::SetMcp { name, enabled } => format!("{name} {}", if *enabled { "włączony" } else { "wyłączony" }),
         other => format!("{other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------- integracje (lista, galeria, formularze)
+
+#[derive(Clone, PartialEq, Default)]
+pub enum IntegSel {
+    #[default]
+    Gallery,
+    Hue,
+    New(String),
+    Edit(String),
+}
+
+#[derive(Clone, Default)]
+pub struct IntegForm {
+    name: String,
+    preset: String,
+    description: String,
+    command: String,
+    env: String,
+    url: String,
+    token: String,
+    folder: String,
+    allow: bool,
+    url_mode: bool,
+}
+
+fn preset_look(preset: &str) -> (&'static str, Color32, &'static str) {
+    match preset {
+        "hue" => ("hue", look::AMBER, "Philips Hue"),
+        "ha" => ("ha", look::GREEN, "Home Assistant"),
+        "pc" => ("pc", look::ACCENT, "Komputer"),
+        "mem" => ("mem", look::VIOLET, "Pamięć"),
+        "files" => ("files", Color32::from_rgb(127, 168, 255), "Pliki"),
+        _ => ("custom", Color32::from_rgb(229, 139, 255), "Własny serwer MCP"),
+    }
+}
+
+fn server_sub(s: &wigner_proto::event::McpServer) -> (String, Color32) {
+    if !s.enabled {
+        return ("wyłączona".into(), Color32::from_rgb(58, 64, 84));
+    }
+    match s.status.as_deref() {
+        Some("connected") => (if s.tools > 0 { format!("{} narzędzi", s.tools) } else { "połączono".into() }, look::GREEN),
+        Some("failed") => ("nie można połączyć".into(), look::RED),
+        Some("authenticationrequired") => ("trzeba się zalogować".into(), look::RED),
+        _ => ("łączy się…".into(), look::AMBER),
+    }
+}
+
+impl WidgetApp {
+    fn open_integrations(&mut self, sel: IntegSel) {
+        self.integ_open = true;
+        self.select(sel);
+    }
+
+    fn select(&mut self, sel: IntegSel) {
+        self.confirm_remove = false;
+        self.form_err_since = now_unix();
+        self.form = IntegForm { allow: true, ..Default::default() };
+        match &sel {
+            IntegSel::New(p) => {
+                self.form.preset = p.clone();
+                let base = match p.as_str() { "mem" => "pamiec", "files" => "pliki", "ha" => "dom", _ => "" };
+                let mut name = base.to_owned();
+                let mut i = 2;
+                while !name.is_empty() && self.model.mcp.iter().any(|s| s.name == name) {
+                    name = format!("{base}{i}");
+                    i += 1;
+                }
+                self.form.name = name;
+                if p == "ha" {
+                    self.form.url = "http://homeassistant.local:8123/api/mcp".into();
+                }
+            }
+            IntegSel::Edit(n) => {
+                if let Some(s) = self.model.mcp.iter().find(|s| &s.name == n) {
+                    self.form = IntegForm {
+                        name: s.name.clone(),
+                        preset: if s.preset.is_empty() { "custom".into() } else { s.preset.clone() },
+                        description: s.description.clone(),
+                        command: s.command.clone(),
+                        env: s.env.clone(),
+                        url: s.url.clone(),
+                        token: String::new(),
+                        folder: s.folder.clone(),
+                        allow: s.allow.unwrap_or(true),
+                        url_mode: !s.url.is_empty(),
+                    };
+                }
+            }
+            _ => {}
+        }
+        self.integ_sel = sel;
+    }
+
+    fn integrations_ui(&mut self, ui: &mut egui::Ui) {
+        let wide = ui.available_width() >= 760.0;
+        if wide {
+            let full = ui.available_rect_before_wrap();
+            let left = egui::Rect::from_min_size(full.min, egui::vec2(330.0, full.height()));
+            let right = egui::Rect::from_min_max(egui::pos2(full.min.x + 330.0, full.min.y), full.max);
+            ui.painter().line_segment([egui::pos2(left.max.x, full.min.y + 30.0), egui::pos2(left.max.x, full.max.y - 30.0)],
+                egui::Stroke::new(1.0, Color32::from_rgb(17, 20, 30)));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+                egui::ScrollArea::vertical().id_salt("integ_list").auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 20, top: 36, bottom: 28 }).show(ui, |ui| self.integ_list(ui));
+                });
+            });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+                egui::ScrollArea::vertical().id_salt("integ_form").auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(egui::Margin { left: 44, right: 48, top: 44, bottom: 36 }).show(ui, |ui| self.integ_detail(ui));
+                });
+            });
+        } else {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(26, 28)).show(ui, |ui| {
+                    self.integ_list(ui);
+                    ui.add_space(26.0);
+                    self.integ_detail(ui);
+                });
+            });
+        }
+    }
+
+    fn integ_list(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if look::back_button(ui).on_hover_text("wróć do ustawień").clicked() {
+                self.integ_open = false;
+            }
+            ui.add_space(6.0);
+            look::title(ui, "Integracje", 30.0);
+        });
+        ui.add_space(18.0);
+        let mut pick = None;
+        if let Some(h) = self.model.hue.clone().filter(|h| h.paired) {
+            let sub = format!("{} lamp · {} pokoi", h.lights, h.rooms.len());
+            if look::list_row(ui, "hue", look::AMBER, "Philips Hue", &sub, look::GREEN, self.integ_sel == IntegSel::Hue).clicked() {
+                pick = Some(IntegSel::Hue);
+            }
+        }
+        for s in self.model.mcp.clone() {
+            let preset = if s.builtin { "pc".to_owned() } else { s.preset.clone() };
+            let (glyph, color, _) = preset_look(&preset);
+            let (mut sub, dot) = server_sub(&s);
+            if s.builtin {
+                sub = format!("wbudowane · {sub}");
+            }
+            let name = if s.builtin { "Komputer".to_owned() } else { s.name.clone() };
+            let sel = IntegSel::Edit(s.name.clone());
+            if look::list_row(ui, glyph, color, &name, &sub, dot, self.integ_sel == sel).on_hover_text(&s.description).clicked() {
+                pick = Some(sel);
+            }
+        }
+        ui.add_space(14.0);
+        if look::add_pill(ui, "dodaj integrację", self.integ_sel == IntegSel::Gallery).clicked() {
+            pick = Some(IntegSel::Gallery);
+        }
+        if let Some(p) = pick {
+            self.select(p);
+        }
+    }
+
+    fn integ_detail(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
+        match self.integ_sel.clone() {
+            IntegSel::Gallery => self.integ_gallery(ui),
+            IntegSel::Hue => self.hue_form(ui),
+            IntegSel::New(_) | IntegSel::Edit(_) => self.server_form(ui),
+        }
+    }
+
+    fn integ_gallery(&mut self, ui: &mut egui::Ui) {
+        look::section(ui, "dodaj");
+        ui.add_space(10.0);
+        let hue_paired = self.model.hue.as_ref().is_some_and(|h| h.paired);
+        let mut presets = vec![];
+        if !hue_paired {
+            presets.push(("hue", "światła · parowanie przyciskiem"));
+        }
+        presets.extend([("ha", "cały dom · adres i token"), ("mem", "fakty o domownikach"), ("files", "wybrany folder"), ("custom", "polecenie albo adres")]);
+        let w = ((ui.available_width() - 14.0) / 2.0).max(160.0);
+        let mut pick = None;
+        for row in presets.chunks(2) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                for (p, sub) in row {
+                    let (glyph, color, name) = preset_look(p);
+                    if look::gallery_tile(ui, glyph, color, name, sub, w).clicked() {
+                        pick = Some(*p);
+                    }
+                }
+            });
+            ui.add_space(6.0);
+        }
+        if let Some(p) = pick {
+            if p == "hue" {
+                self.select(IntegSel::Hue);
+                if !self.model.hue.as_ref().is_some_and(|h| matches!(h.state.as_str(), "found" | "searching" | "waiting")) {
+                    self.send(Command::HueDiscover, "szukam mostka Hue");
+                }
+            } else {
+                self.select(IntegSel::New(p.to_owned()));
+            }
+        }
+    }
+
+    fn form_header(&mut self, ui: &mut egui::Ui, title: &str, status: &str, color: Color32, back: bool) {
+        ui.horizontal(|ui| {
+            if back && look::back_button(ui).on_hover_text("galeria").clicked() {
+                self.select(IntegSel::Gallery);
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(egui::RichText::new(title).size(22.0).color(look::TEXT));
+                ui.label(egui::RichText::new(status).size(12.0).color(color));
+            });
+        });
+        ui.add_space(14.0);
+    }
+
+    fn hue_form(&mut self, ui: &mut egui::Ui) {
+        let h = self.model.hue.clone().unwrap_or_default();
+        let state = if h.paired && !matches!(h.state.as_str(), "searching" | "waiting" | "found") { "paired".to_owned() } else { h.state.clone() };
+        let (status, col) = match state.as_str() {
+            "paired" => (format!("połączono · mostek {}", h.ip.clone().unwrap_or_default()), look::GREEN),
+            "searching" => ("szukam mostka w sieci…".into(), look::FAINT),
+            "found" | "waiting" => (format!("mostek {}", h.found_ip.clone().unwrap_or_default()), look::FAINT),
+            "error" => (h.msg.clone().unwrap_or_else(|| "coś poszło nie tak".into()), look::RED),
+            _ => ("nie sparowano".into(), look::FAINT),
+        };
+        self.form_header(ui, "Philips Hue", &status, col, !h.paired);
+        ui.vertical_centered(|ui| {
+            ui.add_space(10.0);
+            let orb = look::hue_orb(ui, 190.0, &state, self.started.elapsed().as_secs_f32());
+            let text = match state.as_str() {
+                "paired" => "Wigner widzi Twoje światła.".to_owned(),
+                "searching" => "Szukam mostka…".to_owned(),
+                "found" => format!("Znaleziono mostek {}. Dotknij, żeby sparować.", h.found_ip.clone().unwrap_or_default()),
+                "waiting" => "Naciśnij okrągły przycisk na mostku.".to_owned(),
+                "error" => "Dotknij, żeby spróbować jeszcze raz.".to_owned(),
+                _ => "Dotknij, żeby poszukać mostka w sieci.".to_owned(),
+            };
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(text).size(15.0).color(look::TEXT2));
+            if orb.clicked() {
+                match (state.as_str(), h.found_ip.clone()) {
+                    ("found", Some(ip)) | ("error", Some(ip)) => self.send(Command::HuePair { ip }, "parowanie Hue"),
+                    ("idle" | "error" | "", _) => self.send(Command::HueDiscover, "szukam mostka Hue"),
+                    _ => {}
+                }
+            }
+            if state == "paired" {
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    for r in &h.rooms {
+                        look::chip(ui, "", r, true, look::AMBER);
+                    }
+                });
+            }
+        });
+        if h.paired {
+            ui.add_space(30.0);
+            let label = if self.confirm_remove { "na pewno odłączyć?" } else { "odłącz" };
+            if look::danger(ui, label).clicked() {
+                if self.confirm_remove {
+                    self.send(Command::HueRemove, "odłącz Hue");
+                    self.select(IntegSel::Gallery);
+                } else {
+                    self.confirm_remove = true;
+                }
+            }
+        }
+    }
+
+    fn server_form(&mut self, ui: &mut egui::Ui) {
+        let (is_new, key) = match &self.integ_sel {
+            IntegSel::New(p) => (true, p.clone()),
+            IntegSel::Edit(n) => (false, n.clone()),
+            _ => return,
+        };
+        let server = if is_new { None } else { self.model.mcp.iter().find(|s| s.name == key).cloned() };
+        if !is_new && server.is_none() {
+            self.select(IntegSel::Gallery); // usunięta
+            return;
+        }
+        let builtin = server.as_ref().is_some_and(|s| s.builtin);
+        let preset = if builtin { "pc".to_owned() } else { self.form.preset.clone() };
+        let (_, _, pname) = preset_look(&preset);
+        let (status, col) = match &server {
+            Some(s) => server_sub(s),
+            None => ("nowa integracja".into(), look::FAINT),
+        };
+        let title = if is_new || builtin { pname.to_owned() } else { format!("{pname} · {}", key) };
+        self.form_header(ui, &title, &status, col, is_new);
+
+        if builtin {
+            ui.label(egui::RichText::new("Wbudowane narzędzia Wignera: komputer, okna, muzyka, notatki, przypomnienia, ekran i sterowanie pulpitem.")
+                .size(14.0).color(look::TEXT2));
+            return;
+        }
+        let f = &mut self.form;
+        let secret_hint = if server.as_ref().is_some_and(|s| s.has_secret) { "•••• bez zmian" } else { "" };
+        match preset.as_str() {
+            "mem" => {
+                ui.label(egui::RichText::new("Wigner zapamięta, co mu powiesz o sobie i domownikach, i przypomni sobie przy następnej rozmowie.")
+                    .size(15.0).color(look::TEXT2));
+            }
+            "files" => {
+                look::field(ui, "folder", &mut f.folder, true, false, "C:\\Users\\…\\Documents");
+            }
+            "ha" => {
+                look::field(ui, "adres", &mut f.url, true, false, "http://homeassistant.local:8123/api/mcp");
+                ui.add_space(4.0);
+                look::field(ui, "token", &mut f.token, true, true, if secret_hint.is_empty() { "Profil → Tokeny długoterminowe" } else { secret_hint });
+            }
+            _ => {
+                look::field(ui, "nazwa", &mut f.name, false, false, "np. github");
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("rodzaj").size(12.0).color(look::DIM));
+                if let Some(i) = look::segmented(ui, &["program", "adres"], f.url_mode as usize, &[true, true]) {
+                    f.url_mode = i == 1;
+                }
+                ui.add_space(4.0);
+                look::field(ui, "do czego służy (asystent to przeczyta)", &mut f.description, false, false, "np. moje repozytoria i issue");
+                ui.add_space(4.0);
+                if f.url_mode {
+                    look::field(ui, "adres", &mut f.url, true, false, "https://…/mcp");
+                    ui.add_space(4.0);
+                    look::field(ui, "token", &mut f.token, true, true, secret_hint);
+                } else {
+                    look::field(ui, "polecenie", &mut f.command, true, false, "npx -y @modelcontextprotocol/server-github");
+                    ui.add_space(4.0);
+                    look::field(ui, "zmienne środowiskowe", &mut f.env, true, false, "NAZWA=wartość");
+                }
+            }
+        }
+        ui.add_space(8.0);
+        if look::switch(ui, f.allow, "asystent może używać bez pytania").clicked() {
+            f.allow = !f.allow;
+        }
+        // błąd z asystenta (np. zły folder) — pokazany przy formularzu
+        if let Some((t, e)) = &self.model.last_error {
+            if *t > self.form_err_since && now_unix() - t < 10.0 {
+                ui.add_space(6.0);
+                let e = if e.starts_with("komenda ") { e.split_once(": ").map(|x| x.1).unwrap_or(e) } else { e };
+                ui.label(egui::RichText::new(format!("✕ {e}")).size(13.0).color(look::RED));
+            }
+        }
+        ui.add_space(22.0);
+        let mut save = false;
+        let mut remove = false;
+        ui.horizontal(|ui| {
+            if !is_new {
+                let label = if self.confirm_remove { "na pewno usunąć?" } else { "usuń" };
+                if look::danger(ui, label).clicked() {
+                    if self.confirm_remove {
+                        remove = true;
+                    } else {
+                        self.confirm_remove = true;
+                    }
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if look::primary(ui, if is_new { "połącz" } else { "zapisz" }).clicked() {
+                    save = true;
+                }
+            });
+        });
+        if remove {
+            self.send(Command::RemoveIntegration { name: key.clone() }, &format!("usuń {key}"));
+            self.select(IntegSel::Gallery);
+        }
+        if save {
+            let f = self.form.clone();
+            let preset = if preset == "custom" { "custom".to_owned() } else { preset };
+            let cmd = Command::SaveIntegration {
+                name: f.name.trim().to_lowercase(),
+                old_name: if is_new { None } else { Some(key.clone()) },
+                preset,
+                description: f.description.clone(),
+                command: if f.url_mode { String::new() } else { f.command.clone() },
+                env: if f.url_mode { String::new() } else { f.env.clone() },
+                url: if f.url_mode || self.form.preset == "ha" { f.url.clone() } else { String::new() },
+                token: f.token.clone(),
+                folder: f.folder.clone(),
+                allow: f.allow,
+            };
+            let name = f.name.trim().to_lowercase();
+            self.send(cmd, &format!("zapis {name}"));
+            self.form_err_since = now_unix() - 0.5;
+            self.integ_sel = IntegSel::Edit(name);
+        }
     }
 }

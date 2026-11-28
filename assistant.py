@@ -23,6 +23,7 @@ import httpx
 import numpy as np
 
 import brain
+import integrations
 import reminders
 import events
 import gate
@@ -351,12 +352,13 @@ class Assistant:
         self.voice_pref: dict = dict(load_settings().get("voice") or {})   # {"style","speed","steps"}
         # Philips Hue (jeśli sparowane: python hue.py pair) — opis domu trafia do promptu mózgu
         self.hue = None
+        self.hue_state: dict = {"state": "idle"}
+        brain.EXTRA_PROMPTS.append(lambda: self.hue.describe() if self.hue else "")
         try:
             import hue as hue_mod
             self.hue = hue_mod.Hue.from_settings()
             if self.hue:
                 self.hue.refresh()
-                brain.EXTRA_PROMPTS.append(self.hue.describe)
                 log("💡", f"Hue: {len(self.hue.lights)} lamp, {len(self.hue.groups)} pokoi/stref")
         except Exception as e:
             log("💡", f"Hue niedostępne: {e}")
@@ -871,8 +873,61 @@ class Assistant:
                 continue
             servers.append({"name": n, "builtin": False, "enabled": not c.get("disabled"), "status": st.get(n),
                             "description": c.get("description") or c.get("url") or " ".join([c.get("command", "")] + list(c.get("args") or [])),
-                            "tools": sum(1 for t in tools if t.startswith(f"mcp__{n}__"))})
+                            "tools": sum(1 for t in tools if t.startswith(f"mcp__{n}__")), **integrations.to_ui(n, c)})
         events.bus.emit("mcp", servers=servers, brain=(self.mcp_status or {}).get("brain"))
+
+    # --- Philips Hue z okna preferencji: wyszukaj mostek, sparuj przyciskiem, usuń
+    def emit_hue(self, **state):
+        if state:
+            self.hue_state = state
+        h = self.hue
+        info = {"paired": h is not None, "ip": h.ip if h else None,
+                "lights": len(h.lights) if h else 0, "rooms": [g["name"] for g in h.groups.values()] if h else []}
+        events.bus.emit("hue_state", **info, **self.hue_state)
+
+    def hue_discover(self):
+        import hue as hue_mod
+        self.emit_hue(state="searching")
+        try:
+            found = hue_mod.discover()
+        except Exception as e:
+            found, err = [], str(e)
+        else:
+            err = ""
+        if found:
+            ip, c = found[0]
+            self.emit_hue(state="found", found_ip=ip, msg=c.get("name") or "mostek Hue")
+        else:
+            self.emit_hue(state="error", msg=err or "nie znalazłem mostka w tej sieci")
+
+    def hue_pair(self, ip: str):
+        import hue as hue_mod
+        self.emit_hue(state="waiting", found_ip=ip, msg="naciśnij przycisk na mostku")
+        try:
+            user = hue_mod.pair(ip, wait_s=40)
+            c = hue_mod.probe(ip) or {}
+            hue_mod.save_hue({"ip": ip, "user": user, "bridge_id": c.get("bridgeid")})
+            self.hue = hue_mod.Hue(ip, user).refresh()
+            log("💡", f"Hue sparowane z UI: {len(self.hue.lights)} lamp")
+            self.emit_hue(state="paired")
+            threading.Thread(target=self.session._refresh, daemon=True, name="hue-refresh").start()   # nowy opis domu w prompcie
+        except Exception as e:
+            self.emit_hue(state="error", found_ip=ip, msg=str(e))
+
+    def hue_remove(self):
+        st = load_settings()
+        st.pop("hue", None)
+        SETTINGS.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.hue = None
+        log("💡", "Hue odłączone")
+        self.emit_hue(state="idle")
+        threading.Thread(target=self.session._refresh, daemon=True, name="hue-refresh").start()
+
+    def _reload_brain(self):
+        self.mcp_status = None
+        self.emit_mcp()
+        s = self.session
+        self.set_brain(s.kind, s.model, getattr(s, "effort", None), s.thinking)
 
     def on_brain_event(self, kind: str, data: dict):
         if kind == "mcp_status":
@@ -1023,6 +1078,20 @@ class Assistant:
         elif c == "preview_voice":
             sample = f"Cześć, jestem {gate.ASSISTANT_NAME}. Tak teraz brzmię — szybko, wyraźnie i po polsku."
             threading.Thread(target=self.say, args=(sample,), daemon=True, name="preview").start()
+        elif c == "save_integration":
+            name = integrations.save(cmd)
+            log("🔌", f"Integracja zapisana: {name} — nowa sesja mózgu")
+            self._reload_brain()
+        elif c == "remove_integration":
+            integrations.remove(str(cmd.get("name", "")))
+            log("🔌", f"Integracja usunięta: {cmd.get('name')}")
+            self._reload_brain()
+        elif c == "hue_discover":
+            threading.Thread(target=self.hue_discover, daemon=True, name="hue-discover").start()
+        elif c == "hue_pair":
+            threading.Thread(target=self.hue_pair, args=(str(cmd.get("ip", "")),), daemon=True, name="hue-pair").start()
+        elif c == "hue_remove":
+            self.hue_remove()
         elif c == "stop_takeover":
             self.stop_takeover(str(cmd.get("why") or "?"))
         elif c == "add_reminder":
@@ -1152,6 +1221,7 @@ def main():
     threading.Thread(target=a._voice_watch, daemon=True, name="voice-watch").start()
     threading.Thread(target=a._reminder_loop, daemon=True, name="reminders").start()
     a.emit_mcp()
+    a.emit_hue()
     try:
         a.run_wav(args.wav) if args.wav else a.run_mic()
     except KeyboardInterrupt:

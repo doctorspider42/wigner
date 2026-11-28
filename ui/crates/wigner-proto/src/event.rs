@@ -65,6 +65,44 @@ pub struct McpServer {
     pub description: String,
     #[serde(default)]
     pub tools: u32,
+    /// Gotowiec: mem / files / ha / custom (pusty dla wbudowanego).
+    #[serde(default)]
+    pub preset: String,
+    /// Wolno używać bez pytania (`None` = tak).
+    #[serde(default)]
+    pub allow: Option<bool>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub folder: String,
+    /// Polecenie (własny serwer stdio), np. `npx -y @modelcontextprotocol/server-github`.
+    #[serde(default)]
+    pub command: String,
+    /// Zmienne „NAZWA=••••” — wartości nigdy nie przychodzą do UI.
+    #[serde(default)]
+    pub env: String,
+    #[serde(default)]
+    pub has_secret: bool,
+}
+
+/// Stan Philips Hue: sparowanie z UI (wyszukiwanie mostka, czekanie na przycisk).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct HueState {
+    #[serde(default)]
+    pub paired: bool,
+    #[serde(default)]
+    pub ip: Option<String>,
+    #[serde(default)]
+    pub lights: u32,
+    #[serde(default)]
+    pub rooms: Vec<String>,
+    /// idle / searching / found / waiting / paired / error
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub found_ip: Option<String>,
+    #[serde(default)]
+    pub msg: Option<String>,
 }
 
 /// Komendy UI → asystent (kanał zwrotny, ta sama linia JSON).
@@ -89,6 +127,24 @@ pub enum Command {
     SetMcp { name: String, enabled: bool },
     /// Przeczytaj data/mcp_servers.json od nowa (nowa sesja mózgu).
     ReloadMcp,
+    /// Dodaj / zmień integrację (gotowiec albo własny serwer MCP). Puste `token`/`env` = bez zmian.
+    SaveIntegration {
+        name: String,
+        old_name: Option<String>,
+        preset: String,
+        description: String,
+        command: String,
+        env: String,
+        url: String,
+        token: String,
+        folder: String,
+        allow: bool,
+    },
+    RemoveIntegration { name: String },
+    /// Philips Hue: szukaj mostka w sieci / sparuj (czeka na przycisk) / odłącz.
+    HueDiscover,
+    HuePair { ip: String },
+    HueRemove,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -147,6 +203,8 @@ pub enum EventKind {
     TimerRing { what: String },
     /// Aktualna lista przypomnień (po każdej zmianie pliku).
     Reminders { items: Vec<Reminder> },
+    /// Philips Hue: sparowane? i stan parowania z UI.
+    HueState(HueState),
     /// Serwery MCP i ich stan w bieżącej sesji mózgu.
     Mcp {
         servers: Vec<McpServer>,
@@ -219,6 +277,7 @@ impl EventKind {
             EventKind::TimerRing { .. } => "timer_ring",
             EventKind::Reminders { .. } => "reminders",
             EventKind::Mcp { .. } => "mcp",
+            EventKind::HueState(_) => "hue_state",
             EventKind::Log { .. } => "log",
             EventKind::Error { .. } => "error",
             EventKind::Devices { .. } => "devices",
@@ -295,6 +354,8 @@ mod tests {
         assert!(matches!(&e.kind, EventKind::Reminders { items } if items.len() == 1 && items[0].repeat == "daily"));
         let e = Event::parse(r#"{"t":5,"type":"mcp","servers":[{"name":"pc","builtin":true,"enabled":true,"status":"connected","description":"x","tools":17}],"brain":"claude"}"#).unwrap();
         assert!(matches!(&e.kind, EventKind::Mcp { servers, .. } if servers[0].tools == 17));
+        let e = Event::parse(r#"{"t":7,"type":"hue_state","paired":true,"ip":"10.0.0.2","lights":7,"rooms":["Salon"],"state":"paired"}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::HueState(h) if h.lights == 7 && h.paired));
         let e = Event::parse(r#"{"t":6,"type":"timer_ring","what":"makaron","id":"x1","kind":"minutnik","late_s":0}"#).unwrap();
         assert!(matches!(e.kind, EventKind::TimerRing { .. }));
     }

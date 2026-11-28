@@ -280,6 +280,22 @@ Sprawdzone: Opus dostał zadanie „najedź na zegar i powiedz, która godzina�
 
 „Co to za błąd?”, „przeczytaj mi to”, „co tu jest?” → `look_at_screen` robi zrzut aktywnego okna (bez niewidzialnej ramki cienia, z prawdziwymi pikselami przy skalowaniu DPI) i oddaje go jako `{"type": "image"}` w wyniku MCP. Claude i Codex widzą obraz, a odpowiedź jest krótka i na głos. Zmierzone: ~3,6 s na całą turę z patrzeniem (Claude Sonnet), ~5 s na Codexie. Zrzut nie zostaje na dysku. `screenshot` jest osobny i zapisuje plik do Obrazy/Wigner.
 
+### 🧩 Integracje z palca (bez grzebania w JSON-ie)
+
+![integracje](docs/integrations.png)
+
+Preferencje → **INTEGRACJE** → „+”. Po lewej lista tego, co jest podłączone: kafelek z ikoną, stan (np. „9 narzędzi” albo „nie można połączyć”) i kropka. Po prawej galeria gotowców i formularze:
+
+| gotowiec | co wpisujesz |
+|---|---|
+| **Philips Hue** | nic: „szukaj mostka” → „naciśnij przycisk na mostku” (pulsująca kula) → pokoje jako żetony |
+| **Home Assistant** | adres i token |
+| **Pamięć** | nic, jeden klik |
+| **Pliki** | folder |
+| **Własny serwer MCP** | nazwa, opis dla asystenta, *program* (polecenie + zmienne) albo *adres* (URL + token) |
+
+Każdy wpis ma przełącznik „asystent może używać bez pytania”. Klik w integrację otwiera ją do edycji, a „usuń” trzeba kliknąć dwa razy. Sekrety nie wracają do UI (lecą jako `••••`), a puste pole tokenu przy edycji znaczy „zostaw, jak było”. Błędy, np. nieistniejący folder, pokazują się przy formularzu. Zapis to nowa sesja mózgu z rozgrzewką w tle ([integrations.py](integrations.py)).
+
 ### 🔌 Własne serwery MCP
 
 Każdy serwer MCP, który działa z Claude Code, podepniesz do Wignera. Skopiuj [mcp_servers.example.json](mcp_servers.example.json) do `data/mcp_servers.json` (plik jest w `.gitignore`, więc tokeny nie pojadą do repo) i dopisz swoje:
@@ -462,6 +478,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 | [tts_server.py](tts_server.py) · [tts_onnx.py](tts_onnx.py) | serwer głosu (osobny venv), HTTP na 127.0.0.1:47801: Supertonic 3 / Chatterbox ONNX Q4 / torch |
 | [pc_tools.py](pc_tools.py) | narzędzia „na kompie” dla mózgu (serwer MCP): media, okna, programy, system, notatki, przypomnienia, ekran, PowerShell |
 | [takeover.py](takeover.py) | nakładka „Wigner steruje komputerem”: świecąca ramka, stop klikiem albo Esc (hooki niskiego poziomu) |
+| [integrations.py](integrations.py) | integracje z UI: gotowce (Pamięć, Pliki, Home Assistant) i własne serwery MCP → `data/mcp_servers.json`, bez sekretów w UI |
 | [reminders.py](reminders.py) | przypomnienia i minutniki w `data/reminders.json`: terminy, powtarzanie, zapis atomowy |
 | [mcp_servers.example.json](mcp_servers.example.json) | przykład własnych serwerów MCP → skopiuj do `data/mcp_servers.json` |
 | [hue.py](hue.py) | Philips Hue: wyszukiwanie mostka, parowanie, pokoje/lampy, kolory → tag `[ŚWIATŁO …]` |

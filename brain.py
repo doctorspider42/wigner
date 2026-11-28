@@ -108,7 +108,7 @@ Zasady:
 # ({"mcpServers": {"nazwa": {"command", "args", "env"} | {"type": "http", "url", "headers"}}}) plus nasze pola:
 # "disabled": true (wyłączony), "description" (dla mózgu: do czego służy), "allow": false (nie zezwalaj z góry).
 USER_MCP_FILE = Path(__file__).parent / "data" / "mcp_servers.json"
-META_KEYS = ("disabled", "description", "allow")
+META_KEYS = ("disabled", "description", "allow", "preset")
 
 
 def user_mcp_servers() -> dict:
