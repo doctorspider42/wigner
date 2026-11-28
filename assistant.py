@@ -329,6 +329,7 @@ class Assistant:
         self.reset_segmenter = False
         self.heard_at = time.time()   # koniec ostatniej wypowiedzi — do pomiaru „od końca pytania do głosu”
         self.last_spoke_end = 0.0      # kiedy asystent skończył mówić — okno rozmowy
+        self.handoff: list | None = None   # dźwięk z końcówki mówienia, oddawany zwykłemu słuchaniu
         self.last_reply = ""
         # przerywanie: w trakcie mówienia mikrofon zbiera ostatnie ~2,5 s do pierścienia
         self.stop_speaking = threading.Event()
@@ -371,17 +372,22 @@ class Assistant:
         preroll: list[np.ndarray] = []
         cur: list[np.ndarray] | None = None
         lvl: list[np.ndarray] = []
+        handed, quiet = False, 0   # segment zaczęty z dźwięku przekazanego po mówieniu asystenta
         while True:
             chunk = self.audio_q.get()
             if chunk is None:
                 break
             muted = time.time() < self.mute_until
-            if self.reset_segmenter:   # zmieniono mikrofon
+            if self.reset_segmenter:   # zmieniono mikrofon / asystent skończył mówić
                 self.reset_segmenter = False
                 if cur is not None:
                     events.bus.emit("vad", active=False)
                 cur, preroll, lvl = None, [], []
                 self.vad.reset_states()
+                if self.handoff:   # ktoś zaczął mówić pod koniec odpowiedzi — kontynuujemy jego zdanie
+                    cur, self.handoff = list(self.handoff), None
+                    handed, quiet = True, 0
+                    events.bus.emit("vad", active=True)
             lvl.append(chunk)
             if len(lvl) >= 2:  # ~64 ms => ~15 Hz dla UI
                 a = np.concatenate(lvl)
@@ -404,10 +410,17 @@ class Assistant:
                     events.bus.emit("vad", active=True)
             else:
                 cur.append(chunk)
-                if (ev and "end" in ev) or len(cur) * CHUNK / SR > MAX_SEGMENT_S:
+                # przekazany początek (z końcówki mówienia asystenta): VAD nie widział startu mowy,
+                # więc sam nie zgłosi końca — liczymy ciszę ręcznie
+                if handed and not self.vad.triggered:
+                    quiet = quiet + 1 if float(np.sqrt(np.mean(chunk * chunk))) < BARGE_MIN_RMS else 0
+                    handoff_end = quiet * CHUNK / SR * 1000 >= self.args.silence_ms
+                else:
+                    handoff_end = False
+                if (ev and "end" in ev) or handoff_end or len(cur) * CHUNK / SR > MAX_SEGMENT_S:
                     events.bus.emit("vad", active=False)
                     self.on_segment(np.concatenate(cur))
-                    cur, preroll = None, []
+                    cur, preroll, handed = None, [], False
 
     # --- segment -> tekst -> bramka -> (może) Claude
     def in_conversation(self) -> float | None:
@@ -442,7 +455,10 @@ class Assistant:
             wav_name = None
         events.bus.emit("segment", dur_s=round(dur, 2), wav=wav_name, conversation_s=round(conv, 1) if conv is not None else None)
         t0 = time.perf_counter()
-        context = f"{gate.ASSISTANT_NAME}: {self.last_reply}" if conv is not None and self.last_reply else None
+        # kontekst tylko dla dłuższych wypowiedzi: na krótkich/cichych Whisper z podpowiedzią zmyśla
+        # („Wszystkie prawa zastrzeżone.” zamiast „tam.”), na dłuższych pomaga („Uyglar” -> „Wigner”)
+        context = (f"{gate.ASSISTANT_NAME}: {self.last_reply}"
+                   if conv is not None and self.last_reply and dur >= 1.5 else None)
         with self.asr_lock:
             text = transcribe(self.whisper, audio, context)
         asr_ms = (time.perf_counter() - t0) * 1000
@@ -606,7 +622,7 @@ class Assistant:
                 self.last_spoke_end = time.time()   # od teraz okno rozmowy (FOLLOWUP_S)
                 self.last_reply = " ".join(spoken)[-200:]
                 # krótki „ogon”: pogłos ostatniego słowa nie może odpalić nowej wypowiedzi
-                self.mute_until = time.time() + (0.0 if self.interrupted else 0.4)
+                self.mute_until = time.time() + (0.0 if self.interrupted or self.handoff else 0.4)
 
     # --- przerywanie w trakcie mówienia (barge-in)
     def start_barge(self):
@@ -615,8 +631,18 @@ class Assistant:
         threading.Thread(target=self.barge_loop, daemon=True, name="barge-in").start()
 
     def stop_barge(self):
+        """Koniec mówienia. Jeśli w ostatniej chwili ktoś zaczął mówić (np. kontynuację, zanim asystent
+        skończył), oddajemy te ~2 s normalnemu słuchaniu jako początek wypowiedzi — inaczej ginęła."""
         self.barge_active = False
+        chunks = list(self.barge_ring)
         self.barge_ring.clear()
+        self.handoff = None
+        tail = chunks[-int(1.0 * SR / CHUNK):]
+        if tail:
+            rms = float(np.sqrt(np.mean(np.concatenate(tail) ** 2)))
+            if rms >= BARGE_MIN_RMS * 1.5:
+                self.handoff = chunks[-int(2.0 * SR / CHUNK):]
+                events.bus.emit("barge_handoff", secs=round(len(self.handoff) * CHUNK / SR, 2), rms=round(rms, 4))
         self.reset_segmenter = True   # po mówieniu normalne słuchanie od czystej karty
 
     def barge_loop(self):
