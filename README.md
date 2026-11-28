@@ -1,0 +1,391 @@
+<div align="center">
+
+# 👁️ Wigner
+
+**Asystent głosowy, który słucha cały czas i sam czai z kontekstu, kiedy mówisz do niego. Bez „hej Siri”.**
+
+*Nazwany na cześć [przyjaciela Wignera](https://pl.wikipedia.org/wiki/Przyjaciel_Wignera): obserwator obserwuje rozmowę w superpozycji „do mnie / nie do mnie”, a pomiar (bramka basala) kolapsuje ją do jednego stanu. Drugi obserwator (Claude) może jeszcze przegłosować wynik.*
+
+![python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+![basal](https://img.shields.io/badge/bramka-basal--2.0%204.5B-8A2BE2)
+![whisper](https://img.shields.io/badge/ASR-whisper%20large--v3--turbo-00A67E)
+![claude](https://img.shields.io/badge/m%C3%B3zg-Claude-D97757)
+![status](https://img.shields.io/badge/status-POC-orange)
+![gate](https://img.shields.io/badge/trafno%C5%9B%C4%87%20bramki-94%25%20(36%20scen.)-brightgreen)
+![rust](https://img.shields.io/badge/UI-Rust%202024-000000?logo=rust)
+![wgpu](https://img.shields.io/badge/GPU-wgpu%2030%20%C2%B7%20compute-5E3AEE)
+![egui](https://img.shields.io/badge/egui-0.37-1F6FEB)
+![tts](https://img.shields.io/badge/g%C5%82os-Supertonic%203%20%2F%20SAPI-FF6F3C)
+
+<img src="docs/debug-window.png" alt="Okno debug: Claude myśli, chmura cząsteczek w trybie wiru" width="100%">
+
+*Okno debug w trybie demo: bramka właśnie puściła „Wigner, jaka jutro pogoda”, Claude myśli, a chmura kręci pierścienie.*
+
+</div>
+
+---
+
+## 🧠 Jak to działa
+
+```
+🎤 mikrofon ─► Silero VAD ─► Whisper large-v3-turbo ─► 📜 bufor 45 min (SQLite)
+   (ciągle,    (tylko gdy      (GPU, ~0,5 s / wypowiedź)          │
+    ~0% CPU)    ktoś mówi)                                        ▼
+                                          🚦 basal-2.0 (lokalnie, ~0,35 s)
+                                          „czy to było do asystenta?” + weta:
+                                          odpowiedź człowiekowi / rozmowa przez telefon
+                                                     │ p ≥ 0,3
+                                                     ▼
+                                          🤖 Claude / Codex (trwała sesja, strumień) — ostatnia minuta,
+                                          sam doczytuje pełną transkrypcję, jeśli trzeba,
+                                          może jeszcze powiedzieć [CISZA]
+                                                     │
+                                                     ▼
+                                          🔊 TTS (Paulina) + lokalne akcje (⏲️ minutnik)
+```
+
+Do chmury leci **tylko** to, co przejdzie bramkę. Cała reszta zostaje na twoim kompie.
+
+## 📊 Wyniki (zmierzone, nie z sufitu)
+
+**Bramka na 36 ręcznie napisanych scenariuszach** ([scenarios.py](scenarios.py)): rozmowy, telefon, mruczenie pod nosem, TV, dopytki, polecenia bez imienia:
+
+| metoda | trafność | fałszywe budzenia | olane komendy |
+|---|---|---|---|
+| jedno pytanie tak/nie | 89% | 4 | 0 |
+| **4 pytania + weta (`combine()`)** | **94%** | **1** | **1** |
+
+> ⚠️ Uczciwie: próg i weta dobrane na tych samych 36 scenariuszach, więc to optymistyczne. Prawdziwy test to tydzień z mikrofonem i [data/gate_log.jsonl](data/gate_log.jsonl).
+
+**Pełny pipeline na scence audio** (7 wypowiedzi: rozmowa przy kawie → komendy → mruczenie → dopytka): **7/7** dobrych decyzji.
+
+| etap | czas | gdzie |
+|---|---|---|
+| Whisper large-v3-turbo (int8_float16) | ~0,5 s na wypowiedź | RTX 2070 |
+| basal-2.0 4.5B Q5_K_M (4 pytania) | ~0,35 s | RTX 2070 przez Ollamę |
+| mózg: trwała sesja Claude Sonnet 5.5 / Codex, strumień | pierwsze słowo 0,5–1,3 s (pierwsza tura ~2 s) | chmura |
+
+**Zasoby:** VRAM w szczycie ~6,5 GB z 8 GB, razem z tym, co już siedziało na karcie (~2,9 GB). GPU ma krótkie skoki przy mowie, w ciszy praktycznie stoi.
+
+## 🚀 Start
+
+```powershell
+# 1. środowisko (ścieżka do venva musi być krótka — Windows ma limit 260 znaków)
+python -m uv venv .venv; python -m uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+
+# 2. model bramki
+.venv\Scripts\hf.exe download Remek/basal-2.0-4.5B-GGUF basal-2.0-4.5B-Q5_K_M.gguf Modelfile.Q5_K_M CALIBRATION.json CALIBRATION.ollama.json basal.json chat_template.jinja generation_config.json tokenizer.json tokenizer_config.json --local-dir models\basal-2.0-4.5B-GGUF
+cd models\basal-2.0-4.5B-GGUF; ollama create basal-2.0-4.5b:q5_k_m -f Modelfile.Q5_K_M; cd ..\..
+
+# 3. jazda
+.venv\Scripts\python assistant.py --list-devices
+.\start.ps1 -Device 4
+```
+
+Wymaga zalogowanego [Claude Code](https://claude.com/claude-code) (albo [Codexa](https://github.com/openai/codex), jeśli wybierzesz go jako mózg). Leci na subskrypcji, bez klucza API.
+
+## 🌫️ Chmura prosto na pulpicie (widget + tray)
+
+![moods](docs/moods.png)
+<sub>👂 nasłuch · 🧠 Claude myśli · 🔊 mówi. Te same cząsteczki, tylko inny cel, kolor i siły.</sub>
+
+```powershell
+cd ui; cargo run --release -p wigner-widget       # albo: ..\start.ps1 -Widget
+```
+
+Bez ramki, bez paska zadań, z **prawdziwą przezroczystością** (DX12 + DirectComposition): widać tapetę między iskrami, a kliki przelatują do pulpitu. Domyślnie siedzi w prawym dolnym rogu, **pod wszystkimi oknami**, jak naklejka na tapecie.
+
+**Tray** (fioletowa kulka obok zegara): podwójny klik albo prawy klik → menu:
+
+| | |
+|---|---|
+| ⚙ Preferencje… | warstwa (na pulpicie / zwykłe okno / zawsze na wierzchu), rozmiar, liczba cząsteczek, jasność, iskry, smugi, obrót, napisy, „wróć do rogu”, **imię asystenta, mikrofon** |
+| Pokaż chmurę | chowa chmurę bez zamykania |
+| Przesuwanie myszą | okno zaczyna łapać mysz: przeciągasz, gdzie chcesz, 2× klik otwiera preferencje; potem wyłącz, żeby kliki znowu przelatywały |
+| Okno debug | odpala `wigner-debug.exe` obok |
+| Zakończ | zapisuje i wychodzi |
+
+Kiedy asystent mówi, pod chmurą lecą **napisy**, a chmura pulsuje w rytm **prawdziwej amplitudy głosu** z Chatterboxa (przy SAPI rytm jest syntetyczny). Preferencje zapisują się w `%APPDATA%\Wigner\widget.json`.
+
+> ⚠️ Win+D („pokaż pulpit”) chowa też widget, bo to dalej okno, a nie część tapety. Wraca po kliknięciu czegokolwiek.
+
+## 🗣️ Głos: Supertonic 3 (domyślnie)
+
+[Supertonic 3](https://huggingface.co/Supertone/supertonic-3) od Supertone: 99M parametrów, ONNX, 31 języków, w tym polski. Chodzi w osobnym procesie ([tts_server.py](tts_server.py), venv `.venv-tts`), a asystent gada z nim po HTTP (`127.0.0.1:47801`). Jak serwer nie stoi, mówi Paulina z SAPI.
+
+```powershell
+python -m uv pip install --python .venv-tts\Scripts\python.exe --no-deps supertonic==1.3.1   # bez deps: nie dociągaj CPU-owego onnxruntime obok GPU-owego
+.\start.ps1 -Widget -Tts                                       # model (385 MB) ściąga się sam do models\supertonic3
+.venv-tts\Scripts\python tts_server.py --style F3              # głos: M1–M5, F1–F5 (próbki: data\supertonic\*.wav)
+```
+
+**Zmierzone na RTX 2070 (karta dzielona z Whisperem, Ollamą, OBS-em):**
+
+| | Supertonic 3 | Chatterbox ONNX Q4 | Chatterbox torch fp16 |
+|---|---|---|---|
+| start serwera | **~6 s** | ~3 min | ~50 s |
+| 10 s mowy | **~0,3–0,6 s** (RTF ~0,05) | ~14 s | ~45 s |
+| pierwsze słowo odpowiedzi | **~0,5 s** | ~3,7 s | ~10 s |
+| pauzy między zdaniami | **brak** | 2–3,5 s | duże |
+| polski (Whisper na wygenerowanym audio) | co do słowa | prawie co do słowa | |
+| klonowanie głosu | ❌ (10 gotowych głosów) | ✅ | ✅ |
+
+Na CPU Supertonic robi RTF ~0,55, czyli też szybciej niż mowa. Głos zmienisz w locie: `POST /voice {"style": "F3"}`.
+
+**Licencja (przeczytaj, zanim coś z tym zrobisz publicznie):**
+- kod SDK: **MIT**;
+- wagi modelu: **BigScience OpenRAIL-M**. Użytek komercyjny jest dozwolony, ale z **ograniczeniami użycia** (Attachment A), m.in.:
+  - nie wolno podszywać się pod inne osoby bez ich zgody (deepfake);
+  - nie wolno rozpowszechniać generowanych treści, udając, że nie są generowane maszynowo;
+  - zakazane są też porady medyczne, nękanie, dyskryminacja i w pełni automatyczne decyzje wpływające na czyjeś prawa;
+- przy dystrybucji modelu (także zmienionego) trzeba przekazać dalej te same ograniczenia i kopię licencji;
+- Supertone **zarchiwizował projekt 9.09.2026**: żadnych aktualizacji ani poprawek. Wagi dalej leżą na HF, a SDK przypina konkretną rewizję.
+
+Dla prywatnego asystenta na własnym kompie te ograniczenia praktycznie nie przeszkadzają.
+
+## 🗣️ Głos alternatywny: Chatterbox Q4 w ONNX (`--engine onnx`)
+
+[Chatterbox Multilingual](https://github.com/resemble-ai/chatterbox) (500M, polski), ale **bez torcha w inferencji**: ONNX Runtime na CUDA, z modelem językowym skwantyzowanym przez nas do **Q4**. Siedzi w osobnym procesie z osobnym venvem ([tts_server.py](tts_server.py) + [tts_onnx.py](tts_onnx.py)). Asystent gada z nim po HTTP (`127.0.0.1:47801`), a jak serwer nie stoi, mówi Paulina z SAPI.
+
+**Dlaczego nie gotowe Q4 z Hugging Face:** wszystkie, które znalazłem (np. `Vocabook/chatterbox-multilingual-ONNX-q4`), są zrobione z eksportu `onnx-community`, który [ma zepsuty polski](https://huggingface.co/Folx/chatterbox-ONNX-polish): zły checkpoint (`t3_23lang` zamiast `t3_mtl23ls_v2`), ucięta tablica embeddingów, brak `lower()`+NFKD. Bierzemy więc naprawione wagi od Folx i kwantyzujemy je sami (`MatMulNBitsQuantizer`, 4 bity, blok 32): **2 GB → 320 MB w 18 s**.
+
+```powershell
+python -m uv venv .venv-tts --python 3.12
+python -m uv pip install --python .venv-tts\Scripts\python.exe torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+python -m uv pip install --python .venv-tts\Scripts\python.exe chatterbox-tts "onnxruntime-gpu==1.22.0" onnx onnx-ir
+.venv-tts\Scripts\hf.exe download Folx/chatterbox-ONNX-polish --local-dir models\chatterbox-onnx-pl
+.venv-tts\Scripts\python tts_onnx.py quantize       # language_model.onnx -> language_model_q4.onnx
+.\start.ps1 -Widget -Tts                             # albo: .venv-tts\Scripts\python tts_server.py
+```
+
+- `onnxruntime-gpu` **1.22**, nie najnowsze: 1.32 chce CUDA 13, a torch cu124 przynosi DLL-e CUDA 12 i cuDNN 9, których ORT używa.
+- KV cache modelu językowego siedzi **na GPU przez IOBinding**. Bez tego każdy krok kopiował 60 rosnących tensorów tam i z powrotem, a GPU było tak samo wolne jak CPU.
+- Głos (speech encoder) liczony jest raz przy starcie, a nie co zdanie.
+- Odpowiedź jest cięta na zdania. **Pierwszy kawałek zostaje krótki**, żeby szybko padło pierwsze słowo, a kolejne generują się w trakcie grania.
+- W trakcie mówienia leci **amplituda głosu** (zdarzenie `voice`, ~30 Hz), więc chmura pulsuje w rytm słów.
+- `--engine torch` w serwerze = stary Chatterbox w torchu. `--tts sapi` w asystencie = zawsze Paulina.
+
+**Zmierzone na RTX 2070 8 GB, dzielonym z Whisperem, basalem w Ollamie, OBS-em itd.:**
+
+| wariant | pamięć | 5 s mowy | uwagi |
+|---|---|---|---|
+| torch, fp32 | ~3 GB VRAM → karta pełna | ~2 s **na token** | nie do użytku |
+| torch, CPU | 0 VRAM | 124 s (RTF ~22) | |
+| torch, T3 w fp16 | 2,1 GB VRAM (szczyt 3,1) | ~24 s (RTF ~4,5) | dusi resztę: Whisper 0,5 → 5 s, bramka timeoutuje |
+| ONNX Q4, CPU | 0 VRAM | ~36 s (RTF 7,2) | 70% czasu to dekoder |
+| **ONNX Q4, CUDA + IOBinding** (domyślnie) | **~1,2 GB VRAM** | **~7 s (RTF ~1,4)** | start serwera ~3 min |
+
+Na prawdziwej odpowiedzi („Jasne, już sprawdzam. Jutro w Krakowie… Wieczorem może popadać…”) **pierwsze słowo pada po 3,7 s**, a między zdaniami zostają pauzy po 2–3,5 s, bo synteza jest jeszcze trochę wolniejsza od mówienia. Polski sprawdzony Whisperem: transkrypcja wygenerowanego audio zgadza się z tekstem niemal słowo w słowo.
+
+> ⚠️ Start serwera ONNX na CUDA trwa ~3 minuty (samo wczytanie grafu dekodera). Do tego czasu mówi Paulina, a asystent przełącza się sam, jak serwer wstanie. Chatterbox jest od sierpnia 2026 „retired” i nikt go już nie rozwija, a wagi od Folx to praca społeczności.
+
+## 🧠 Mózg: Claude albo Codex, strumieniem i z przerywaniem
+
+Mózg to **jeden proces, który chodzi cały czas**, a nie nowy `claude -p` przy każdym pytaniu. Start CLI kosztował 3–6 s. Odpowiedź przychodzi **strumieniem**: pierwsze zdanie leci do Supertonica, zanim model skończy pisać resztę. `[CISZA]` i tagi `[MINUTNIK …]` są wycinane w locie.
+
+| mózg | jak | pierwsze słowo (kolejne pytania) | pierwsza tura |
+|---|---|---|---|
+| **Claude** Sonnet 5.5 (domyślnie) | `claude -p --input-format stream-json` | **0,5–0,75 s** | ~2 s |
+| **Codex** gpt-6-luna, effort low | `codex app-server` (JSON-RPC, ten sam co w aplikacji) | 0,8–1,2 s | ~2 s |
+| Codex gpt-5.6-luna / gpt-6.1-sol | jw. | 0,9–1,3 s | 2,3–2,4 s |
+| *dla porównania: `claude -p` / `codex exec` per pytanie* | *proces na pytanie, bez strumienia* | *5–7,5 s / 4,2–5,3 s* | |
+
+**Wybór:** preferencje widgetu albo okno debug (mózg, model, effort), w locie, z zapisem do `data/settings.json`. Z linii poleceń: `--brain codex --model gpt-6-luna --effort low`. Lista modeli Codexa pochodzi z twojego konta (`model/list`), np. `gpt-6.2-*` na koncie ChatGPT nie działa i nie jest pokazywany.
+
+**Myślenie (thinking)** jest domyślnie **wyłączone** (checkbox w UI, `--thinking`). Claude dostaje wtedy `MAX_THINKING_TOKENS=0` i `--effort low`, a Codex effort `low`. Przy pytaniach asystenta Sonnet i tak prawie nie myśli (0 bloków thinking w testach), więc różnica jest głównie w zwięzłości: „Stolicą Australii jest Canberra.” zamiast wykładu o Sydney.
+
+**Twoje globalne instrukcje nie przeciekają:** Claude dostaje `--setting-sources project` (bez `~/.claude/CLAUDE.md`). Codex nie da się zmusić do pominięcia `~/.codex/AGENTS.md`, więc jego prompt bazowy jest zastąpiony głosowym, a instrukcje dewelopera wprost nadpisują styl („bez przekleństw”).
+
+### ✋ Przerywanie: „dobra, dość”
+
+Kiedy asystent mówi, mikrofon **dalej słucha**. Co ~0,7 s Whisper sprawdza ostatnie ~2,5 s:
+- słowa, które asystent właśnie mówi, to **echo z głośników** i są odrzucane;
+- **słowo-stop** („dość”, „stop”, „przestań”, „wystarczy”, „starczy”, „cisza”, „zamknij się”, „nieważne”…), **jego imię** albo krótkie „dobra” / „okej, dzięki” → cisza w głośniku w ~10 ms, reszta zdań przepada, a model dostaje `interrupt` (Claude kończy turę w 0,05 s, Codex natychmiast);
+- do transkrypcji trafia to, co zdążył powiedzieć, plus „[przerwane przez człowieka]”, żeby przy następnym pytaniu nie wracał do wykładu.
+
+`--no-barge-in` wraca do starego trybu (mikrofon wyciszony na czas mówienia).
+
+## 💡 Philips Hue
+
+Sterowanie światłem głosem przez **lokalne API mostka** (po LAN, bez chmury Philipsa):
+
+```powershell
+.venv\Scripts\python hue.py pair                  # znajdzie mostek w sieci; wtedy wciśnij przycisk na mostku
+.venv\Scripts\python hue.py list                  # pokoje, strefy, lampy i ich stan
+.venv\Scripts\python hue.py do salon "kolor #ff6a00 jasność 40"
+```
+
+Po sparowaniu (klucz ląduje w `data/settings.json`) asystent przy starcie czyta pokoje i lampy i dopisuje je do promptu mózgu. Mówisz „Wigner, zgaś światło w salonie”, a model dopisuje do odpowiedzi tag, który asystent wyłapuje ze strumienia i wykonuje w tle:
+
+| tag | co robi |
+|---|---|
+| `[ŚWIATŁO salon \| wyłącz]` / `włącz` | gasi / zapala pokój, strefę albo pojedynczą lampę |
+| `[ŚWIATŁO sypialnia \| kolor #ff2a00 jasność 30]` | kolor z HEX (przeliczany na CIE xy wzorem Philipsa) + jasność w % |
+| `[ŚWIATŁO wszystkie \| ciepłe]` | biel: `ciepłe` / `neutralne` / `zimne` albo `temperatura 4000` (K) |
+
+Kolor model wybiera sam („daj coś romantycznego” → ciepła czerwień). Nazwy pokoi dopasowuję bez polskich znaków i po fragmencie, a pokój wygrywa z lampą o podobnej nazwie. Jak coś nie wyjdzie (zła nazwa, mostek offline), asystent mówi to na głos.
+
+## 🔬 Okno debug
+
+Cały stan asystenta na jednym ekranie, plus ta sama chmura w podglądzie.
+
+```powershell
+cd ui
+cargo run --release -p wigner-debug              # łączy się z asystentem na 127.0.0.1:47800
+cargo run --release -p wigner-debug -- --demo    # udawany asystent, bez Pythona, Ollamy i mikrofonu
+..\start.ps1 -Device 4 -Ui                        # cały stos + okno
+```
+
+**Co widać w oknie:**
+
+| panel | co pokazuje |
+|---|---|
+| 🛠 Ustawienia | **imię asystenta** i **wybór mikrofonu** z listy, zmiana w locie, bez restartu |
+| 🚥 Stan | połączenie, gotowość, VAD, Whisper, bramka, Claude, TTS, wyciszenie mikrofonu |
+| 🎤 Mikrofon | RMS w dBFS, peak, wykres z ostatnich 20 s |
+| 🚦 Bramka | ostatni werdykt: `p` z progiem i wszystkie sygnały basala (`directed`, `to_assistant`, `reply_to_human`, `phone`) |
+| ⏱ Latencje | Whisper / bramka / Claude: ostatnia, średnia, p95 |
+| 🕒 Oś czasu | tor na każdy etap pipeline'u (mowa → Whisper → bramka → Claude → TTS), 30 s–5 min, tooltip z treścią |
+| 📜 / ⚡ / 🗒 | transkrypcja z werdyktami, surowe zdarzenia JSON z filtrem, log konsoli asystenta, złe linie protokołu |
+| ☁ Chmura | ręczne wymuszenie nastroju i dźwięku, „kopnij”, suwaki (liczba cząsteczek do 1M, smugi, ekspozycja, kamera, tempo czasu) |
+| 🖥 GPU | karta, backend, sterownik, rozmiar HDR, pamięć, czas klatki |
+
+### Jak to jest poskładane
+
+```
+assistant.py ──► events.py ── TCP 127.0.0.1:47800, JSON lines ──► wigner-proto ──► AssistantModel
+                 (hello + powtórka                                (klient z auto-     │
+                  500 ostatnich zdarzeń)                           reconnectem)       ▼
+                                                                         Mood (uśpiony / nasłuch / słyszy /
+                                                                         rozważa / myśli / mówi / błąd)
+                                                                                     │
+                                                       wigner-cloud::Director ◄──────┘  płynny morf parametrów
+                                                                 │
+                         ┌───────────── GPU (wgpu 30, jeden encoder na klatkę) ─────────────┐
+                         │ compute `sim`  → fizyka 64k+ cząsteczek w storage bufferze       │
+                         │ render → HDR   → wygaszanie (smugi) + addytywne billboardy       │
+                         │ composite      → tonemap + glow, premultiplied alpha             │
+                         └──────────────────────────────────────────────────────────────────┘
+```
+
+| crate | rola |
+|---|---|
+| [`wigner-proto`](ui/crates/wigner-proto) | typy zdarzeń (serde), klient TCP w wątku, `AssistantModel` składany ze strumienia |
+| [`wigner-cloud`](ui/crates/wigner-cloud) | `Director` (CPU: nastrój → parametry) + `CloudRenderer` (wgpu). **Zero zależności od egui/okien** |
+| [`wigner-debug`](ui/crates/wigner-debug) | okno debug (eframe) |
+| [`wigner-widget`](ui/crates/wigner-widget) | przezroczysta chmura na pulpicie + tray + preferencje |
+
+`wigner-cloud` ma dwa opcjonalne featury: `egui` (klej `egui_wgpu::CallbackTrait`) i `assistant` (stan asystenta → nastrój i dźwięk). Dzięki temu debug i widget reagują identycznie, a rdzeń renderera dalej nie wie nic o oknach.
+
+**Dlaczego tak, a nie prościej:**
+- Chmura renderuje się do **własnej tekstury HDR**, a do okna trafia przez kompozyt z premultiplied alpha. W egui siedzi na ciemnym tle, a w przyszłym widgecie siądzie tak samo na przezroczystym oknie bez przepisywania czegokolwiek.
+- Kształty (kula, torus, pierścienie, mgławica) to **cele, do których cząsteczki ciągną sprężyną**, a nie geometria. Zmiana nastroju to płynna zmiana wag, a curl noise (pole bez dywergencji, liczone analitycznie) robi z tego dym zamiast galarety.
+- Jasność jest normalizowana do liczby cząsteczek i długości smug, więc suwakiem od 1k do 1M zmieniasz gęstość, a nie prześwietlenie.
+- SAPI nie oddaje amplitudy głosu, więc kiedy asystent mówi, `Director` sam syntetyzuje obwiednię mowy (sylaby ~4–6 Hz, frazy ~0,5 Hz).
+
+### Protokół zdarzeń
+
+Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i działa tak samo bez UI (`--events-port 0` wyłącza szynę).
+
+| `type` | pola |
+|---|---|
+| `hello` | `pid`, `version`, `config`, `state{ready,vad,thinking,speaking,muted}` |
+| `status` / `ready` | etap startu / wszystko wstało |
+| `level` | `rms`, `peak`, `muted`, ~15 Hz (nie idzie do powtórki) |
+| `vad` | `active` |
+| `segment` → `asr` → `gate` | `dur_s` → `text`, `ms` → `p`, `directed`, `threshold`, `signals`, `ms` |
+| `brain_start` → `brain_end` | → `reply`, `silent`, `secs` |
+| `tts_start` → `tts_end` | `text` |
+| `timer` / `timer_ring` | `secs`, `what` |
+| `log` / `error` | lustro konsoli / `msg` |
+
+| `devices` | `devices[{index,name,default}]`, `current` (`null` = domyślny), `switchable` |
+| `name` | `name`: imię, na które reaguje bramka i którym przedstawia się Claude |
+
+**Kanał zwrotny (UI → asystent)** to ta sama linia JSON, tylko z kluczem `cmd`:
+
+| `cmd` | co robi |
+|---|---|
+| `list_devices` | odśwież listę wejść |
+| `set_device` + `index` | przełącz mikrofon w locie: nowy strumień wstaje, zanim stary się zamknie, więc jak się nie uda, nic nie milknie |
+| `set_name` + `name` | zmień imię asystenta (bramka i prompt Claude'a od następnej wypowiedzi) |
+
+Mikrofon i imię zmienione z UI lądują w `data/settings.json` i przeżywają restart. Jawne `--device` / `--name` z linii poleceń wygrywają, więc jak chcesz, żeby wybór z UI się trzymał, odpalaj bez `-Device`.
+
+Nieznane typy UI łyka jako `Unknown` i pokazuje w logu zdarzeń, więc protokół można rozszerzać bez synchronizacji wersji.
+
+## 🐞 Debugowanie: log sesji
+
+Każde uruchomienie asystenta pisze **pełny log sesji** do `data/logs/<data>-<pid>.jsonl`, linijka po linijce, więc przeżyje nawet crash. Lecą tam wszystkie zdarzenia z szyny, plus to, czego UI nie pokazuje:
+
+| zdarzenie | co |
+|---|---|
+| `session` | PID, argumenty, ustawienia, konfiguracja |
+| `segment_dropped` / `asr_dropped` | odrzucone wypowiedzi z powodem (za krótkie, „cisza” wg Whispera, typowa halucynacja) |
+| `respond_queued` | wypowiedź „do mnie” w trakcie myślenia/mówienia, czyli odpowiedź poszła do kolejki |
+| `brain_debug` | **pełny prompt do Claude'a, surowa odpowiedź, stderr, kod wyjścia**, numer rundy |
+| `tts_engine` / `tts_chunk` | którym silnikiem mówi (i czemu nie Supertonic), synteza zdanie po zdaniu z czasami |
+| `crash` | nieobsłużony wyjątek z pełnym tracebackiem, też z wątków |
+
+```powershell
+python tools\show_log.py            # ostatnia sesja, po ludzku
+python tools\show_log.py --full     # z pełnymi promptami Claude'a
+python tools\show_log.py -f         # na żywo
+python tools\show_log.py --last 10  # ostatnie 10 minut
+```
+
+**Jedna instancja:** asystent trzyma blokadę `data/assistant.lock`, a szyna zdarzeń i serwer TTS biorą porty na wyłączność. Widget ma nazwany mutex. Drugi egzemplarz od razu mówi „już działa” i wychodzi. Wcześniej dwa asystenty potrafiły słuchać jednego mikrofonu i odpowiadać jeden przez drugiego.
+
+## 🧪 Testy
+
+```powershell
+.venv\Scripts\python eval_gate.py                          # bramka na scenariuszach + tabela progów
+.venv\Scripts\python assistant.py --wav data\scena.wav --no-tts   # cały pipeline z pliku zamiast mikrofonu
+cd ui; cargo test                                           # protokół, model stanu, walidacja WGSL nagą
+cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6   # zrzut okna i wyjście
+```
+
+## 📁 Pliki
+
+| plik | co robi |
+|---|---|
+| [assistant.py](assistant.py) | pętla główna: audio → VAD → Whisper → bramka → Claude → TTS + akcje |
+| [gate.py](gate.py) | bramka basala: stan rozmowy, 4 pytania, `combine()` |
+| [brain.py](brain.py) | mózg: trwała sesja Claude Code albo `codex app-server`, strumień, przerywanie, cięcie odpowiedzi na zdania |
+| [transcript.py](transcript.py) | bufor transkrypcji w SQLite, retencja 45 min |
+| [scenarios.py](scenarios.py) · [eval_gate.py](eval_gate.py) | zestaw testowy i ewaluacja |
+| [events.py](events.py) | szyna zdarzeń dla UI (TCP, JSON lines, powtórka po połączeniu) |
+| [tts_server.py](tts_server.py) · [tts_onnx.py](tts_onnx.py) | serwer głosu (osobny venv), HTTP na 127.0.0.1:47801: Supertonic 3 / Chatterbox ONNX Q4 / torch |
+| [hue.py](hue.py) | Philips Hue: wyszukiwanie mostka, parowanie, pokoje/lampy, kolory → tag `[ŚWIATŁO …]` |
+| [tools/show_log.py](tools/show_log.py) | podgląd logu sesji (`data/logs/*.jsonl`) |
+| [ui/](ui) | widget na pulpicie + okno debug, chmura cząsteczek w Rust (wgpu + egui) |
+
+## 🪤 Miny, na które już wdepnąłem (żebyś ty nie musiał)
+
+- **`claude -p` wisi** na „ustaw minutnik”: Claude Code odpala sobie `sleep` w tle i czeka. Rozwiązanie: `--tools Read,WebSearch` plus własne lokalne akcje przez tagi `[MINUTNIK …]`.
+- **`claude -p` wisi bez `stdin=DEVNULL`.**
+- **`hotwords=imię` w Whisperze** sprawia, że Whisper wstawia imię wszędzie. Nie używać.
+- **SAPI `PromptBuilder` bez `pl-PL`** czyta polski tekst angielską fonetyką („Kurta GJA Polozylum Teokulary”).
+- **Whisper na CPU** (Threadripper 1920X): ~18 s na 3 s audio. Na GPU ~0,5 s. Pod Windowsem trzeba dociągnąć `nvidia-cublas-cu12` i `nvidia-cudnn-cu12`.
+- **Asystent słyszy sam siebie**, więc mikrofon jest wyciszany na czas TTS.
+
+## 🗺️ Co dalej
+
+- [ ] tydzień logów z prawdziwego mikrofonu → `basal-calibrate` na własnych danych
+- [ ] rozpoznawanie mówcy (embeddingi ECAPA), żeby reagował tylko na ciebie, a nie na TV
+- [ ] więcej lokalnych akcji (notatki, lista zakupów, sterowanie kompem)
+- [ ] streaming odpowiedzi Claude'a → TTS, żeby nie czekać 7 s w ciszy
+- [x] okno debug w Rust z chmurą cząsteczek na GPU
+- [x] chmura jako przezroczysty widget na pulpicie + tray z preferencjami
+- [x] prawdziwa amplituda głosu asystenta (Chatterbox) → chmura mówi w rytm słów
+- [x] Chatterbox Q4 w ONNX: 1,2 GB VRAM, RTF ~1,4
+- [ ] TTS szybciej niż realtime: fp16 w KV cache, CUDA graphs albo streaming tokenów z T3 do dekodera
+- [x] Supertonic 3 jako domyślny głos: pierwsze słowo po ~0,5 s
+- [ ] wybór głosu Supertonica w preferencjach widgetu
+- [ ] chmura wpięta w tapetę (WorkerW), żeby przeżyła Win+D
+- [x] kanał zwrotny UI → asystent: wybór mikrofonu, imię
+- [x] przerywanie głosem („dobra, dość”) i wybór mózgu Claude / Codex z UI
+- [ ] przerwanie + od razu nowe pytanie w jednym zdaniu („dość, a kto był królem strzelców?”)
+- [x] Philips Hue: zgaś / zapal / kolor / jasność głosem
+- [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)
+- [ ] więcej komend z UI: wycisz, próg bramki

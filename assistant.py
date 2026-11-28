@@ -1,0 +1,888 @@
+"""Zawsze-słuchający asystent: mikrofon -> Silero VAD -> Whisper -> bufor 45 min -> basal (bramka) -> Claude -> głos.
+
+  python assistant.py --list-devices
+  python assistant.py --device 4
+  python assistant.py --wav test.wav --no-tts      # test z pliku zamiast mikrofonu
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import wave
+from pathlib import Path
+
+import httpx
+import numpy as np
+
+import brain
+import events
+import gate
+from transcript import Transcript
+
+SR = 16000
+CHUNK = 512                     # 32 ms — rozmiar ramki Silero VAD przy 16 kHz
+MAX_SEGMENT_S = 25
+DATA = Path(__file__).parent / "data"
+
+# Whisper lubi zmyślać w ciszy / szumie — to są jego klasyki po polsku
+HALLUCINATIONS = ("amara.org", "napisy", "dziękuję za obejrzenie", "za oglądanie", "subskryb", "zapraszam na kolejny",
+                  "do zobaczenia w następnym", "transkrypcja", "tłumaczenie")
+
+sys.stdout.reconfigure(encoding="utf-8")
+
+
+def log(icon: str, msg: str):
+    print(f"{time.strftime('%H:%M:%S')} {icon} {msg}", flush=True)
+    events.bus.emit("log", icon=icon.strip(), msg=msg)
+
+
+# ---------------------------------------------------------------- ASR
+def _add_cuda_dlls():
+    """cuBLAS/cuDNN z pip-owych paczek nvidia-* — na Windows CTranslate2 sam ich nie znajdzie."""
+    import site
+    for sp in site.getsitepackages():
+        for sub in ("cublas", "cudnn", "cuda_nvrtc"):
+            d = Path(sp) / "nvidia" / sub / "bin"
+            if d.is_dir():
+                os.add_dll_directory(str(d))
+                os.environ["PATH"] = str(d) + os.pathsep + os.environ["PATH"]
+
+
+def load_whisper(name: str, device: str):
+    _add_cuda_dlls()
+    from faster_whisper import WhisperModel
+    tries = [("cuda", "int8_float16"), ("cpu", "int8")] if device == "auto" else \
+            [(device, "int8_float16" if device == "cuda" else "int8")]
+    for dev, ct in tries:
+        try:
+            t0 = time.perf_counter()
+            m = WhisperModel(name, device=dev, compute_type=ct, cpu_threads=8)
+            list(m.transcribe(np.zeros(SR, dtype=np.float32), language="pl")[0])  # sprawdź, czy naprawdę działa
+            log("🧠", f"Whisper {name} na {dev}/{ct} (załadowany w {time.perf_counter() - t0:.1f} s)")
+            return m
+        except Exception as e:  # np. brak cuBLAS/cuDNN na Windows
+            log("⚠️", f"Whisper na {dev} nie wstał: {str(e)[:120]}")
+    raise SystemExit("Whisper nie wstał nigdzie")
+
+
+def transcribe(model, audio: np.ndarray) -> str:
+    segs, _ = model.transcribe(audio, language="pl", beam_size=1, condition_on_previous_text=False,
+                               no_speech_threshold=0.6)  # hotwords=imię -> Whisper wstawia je wszędzie, nie używać
+    segs = list(segs)
+    text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.8).strip()
+    raw = " ".join(s.text.strip() for s in segs).strip()
+    why = None
+    if not raw:
+        why = "pusto"
+    elif not text:
+        why = "cisza wg Whispera (no_speech_prob)"
+    elif any(h in text.lower() for h in HALLUCINATIONS):
+        why = "typowa halucynacja Whispera"
+    if why:
+        events.bus.emit("asr_dropped", raw=raw, why=why,
+                        no_speech=[round(s.no_speech_prob, 2) for s in segs])
+        return ""
+    return text
+
+
+# ---------------------------------------------------------------- jedna instancja + wyjątki do logu
+def single_instance():
+    """Dwa asystenty naraz = oba słuchają, oba odpowiadają (tak powstała „pętla”). Blokujemy plikiem."""
+    DATA.mkdir(exist_ok=True)
+    f = open(DATA / "assistant.lock", "a+")
+    f.seek(0)
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.seek(0)
+        pid = f.read().strip() or "?"
+        raise SystemExit(f"Asystent już działa (PID {pid}). Zamknij tamten, zanim odpalisz drugi.")
+    f.seek(0)
+    f.truncate()
+    f.write(str(os.getpid()))
+    f.flush()
+    return f
+
+
+def install_crash_logging():
+    """Nieobsłużone wyjątki (też z wątków) lądują w logu sesji z pełnym tracebackiem."""
+    import traceback
+
+    def hook(exc_type, exc, tb, thread=None):
+        events.bus.emit("crash", thread=thread or "main", error=repr(exc),
+                        traceback="".join(traceback.format_exception(exc_type, exc, tb)))
+
+    old = sys.excepthook
+
+    def sys_hook(t, e, tb):
+        hook(t, e, tb)
+        old(t, e, tb)
+
+    sys.excepthook = sys_hook
+    old_th = threading.excepthook
+
+    def th_hook(a):
+        hook(a.exc_type, a.exc_value, a.exc_traceback, a.thread.name if a.thread else None)
+        old_th(a)
+
+    threading.excepthook = th_hook
+
+
+# ---------------------------------------------------------------- ustawienia + urządzenia
+SETTINGS = DATA / "settings.json"
+
+
+def load_settings() -> dict:
+    try:
+        return json.loads(SETTINGS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(**changes):
+    st = load_settings()
+    st.update(changes)
+    SETTINGS.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def input_devices() -> list[dict]:
+    """Wejścia z MME (hostapi 0) — MME samo przepróbkowuje do 16 kHz, WASAPI shared już nie."""
+    import sounddevice as sd
+    try:
+        default = sd.query_devices(kind="input")["index"]
+    except Exception:
+        default = None
+    return [{"index": i, "name": d["name"], "default": i == default}
+            for i, d in enumerate(sd.query_devices())
+            if d["max_input_channels"] > 0 and d["hostapi"] == 0]
+
+
+# ---------------------------------------------------------------- przerywanie (barge-in)
+def norm_words(text: str) -> list[str]:
+    """Małe litery, bez polskich znaków i interpunkcji — żeby „Dość!” == „dosc” i echo się zgadzało."""
+    import unicodedata
+    t = unicodedata.normalize("NFKD", text.lower().replace("ł", "l"))
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return re.findall(r"[a-z0-9]+", t)
+
+
+GREETINGS = {"hej", "ej", "okej", "ok", "halo", "sluchaj", "no", "a", "dobra"}
+
+
+def addressed_by_name(text: str, threshold: float = 0.66) -> str | None:
+    """Czy wypowiedź zaczyna się od imienia asystenta (do 2 pierwszych słów, po „hej”/„okej”).
+    Rozmyte, bo Whisper przekręca: „Wigran”, „Wignerze”, „Vigner”. Zwraca usłyszane słowo albo None."""
+    import difflib
+    name = norm_words(gate.ASSISTANT_NAME)
+    if not name:
+        return None
+    words = [w for w in norm_words(text) if w not in GREETINGS][:2]
+    for w in words:
+        if len(w) >= 4 and difflib.SequenceMatcher(None, w, name[0]).ratio() >= threshold:
+            return w
+    return None
+
+
+# słowa, które zawsze przerywają (po normalizacji)
+STOP_WORDS = {"dosc", "stop", "stopp", "przestan", "wystarczy", "starczy", "cisza", "zamknij", "zatkaj",
+              "basta", "niewazne", "spokoj", "koniec", "halt"}
+# przerywają tylko, gdy to krótka wypowiedź (≤3 słowa własne): „dobra”, „okej dzięki”
+SOFT_STOP_WORDS = {"dobra", "dobrze", "okej", "ok", "dzieki", "dziekuje", "jasne", "rozumiem"}
+BARGE_MIN_RMS = 0.006   # poniżej — cisza w pokoju, nie ma czego słuchać
+
+
+# ---------------------------------------------------------------- TTS
+TTS_URL = "http://127.0.0.1:47801"   # tts_server.py (Chatterbox, osobny venv)
+
+
+def split_sentences(text: str) -> list[str]:
+    """Na zdania, żeby pierwsze zagrało, zanim reszta się wygeneruje. Krótkie skleja z następnym."""
+    parts = [p.strip() for p in re.split(r"(?<=[.!?…])\s+", text) if p.strip()]
+    out: list[str] = []
+    for p in parts:
+        if len(out) > 1 and len(out[-1]) < 25:   # pierwszy kawałek zostaje krótki — od niego zależy, kiedy padnie pierwsze słowo
+            out[-1] += " " + p
+        else:
+            out.append(p)
+    return out or [text]
+
+
+def chatterbox_ok(http: httpx.Client) -> dict | None:
+    try:
+        r = http.get(f"{TTS_URL}/health", timeout=1.0)
+        return r.json() if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
+def queue_iter(q: queue.Queue):
+    """Zdania z kolejki aż do None — tak strumień od Claude'a zasila mowę."""
+    while (s := q.get()) is not None:
+        yield s
+
+
+def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop: threading.Event | None = None):
+    """Synteza zdanie po zdaniu w tle + odtwarzanie z amplitudą dla chmury (zdarzenia `voice`).
+    `sentences` może być generatorem, który dopiero się zapełnia (strumień od Claude'a)."""
+    import sounddevice as sd
+    q: queue.Queue = queue.Queue(maxsize=2)
+
+    def producer():
+        try:
+            for i, s in enumerate(sentences):
+                if stop is not None and stop.is_set():
+                    break
+                t0 = time.perf_counter()
+                # pierwsze zdanie: mniej kroków syntezy => szybciej pierwszy dźwięk; resztę i tak
+                # generujemy w trakcie mówienia, więc dostaje pełną jakość
+                r = http.post(f"{TTS_URL}/tts", json={"text": s, "steps": 5 if i == 0 else None}, timeout=180)
+                r.raise_for_status()
+                events.bus.emit("tts_chunk", i=i, text=s, engine="serwer", synth_s=round(time.perf_counter() - t0, 2),
+                                audio_s=round(len(r.content) / 4 / int(r.headers["X-Sample-Rate"]), 2))
+                q.put((int(r.headers["X-Sample-Rate"]), np.frombuffer(r.content, dtype=np.float32), s))
+        except Exception as e:
+            q.put(e)
+        q.put(None)
+
+    threading.Thread(target=producer, daemon=True).start()
+    stream = None
+    try:
+        cut = False
+        while not cut and (item := q.get()) is not None:
+            if isinstance(item, Exception):
+                raise item
+            if stop is not None and stop.is_set():
+                break
+            sr, pcm, sentence = item
+            on_play(sentence)
+            if stream is None or stream.samplerate != sr:
+                if stream is not None:
+                    stream.close()
+                stream = sd.OutputStream(samplerate=sr, channels=1, dtype="float32")
+                stream.start()
+            block = max(1, sr // 30)  # ~30 Hz dla chmury; też tak często sprawdzamy „przerwij”
+            for i in range(0, len(pcm), block):
+                if stop is not None and stop.is_set():
+                    cut = True
+                    break
+                b = pcm[i:i + block]
+                events.bus.emit("voice", rms=round(float(np.sqrt(np.mean(b * b))), 5))
+                stream.write(b.reshape(-1, 1))   # blokuje w tempie odtwarzania
+    finally:
+        if stream is not None:
+            if stop is not None and stop.is_set():
+                stream.abort()   # wyrzuć bufor — cisza natychmiast, a nie po dograniu reszty
+            else:
+                stream.stop()
+            stream.close()
+
+
+def speak_sapi(text: str, stop: threading.Event | None = None):
+    """Paulina z SAPI. Na `stop` ubijamy PowerShella — milknie od razu."""
+    ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+          "try { $s.SelectVoice('Microsoft Paulina Desktop') } catch {}; $s.Rate = 1; "
+          "$s.Speak([Console]::In.ReadToEnd())")
+    p = subprocess.Popen(["powershell", "-NoProfile", "-Command", ps], stdin=subprocess.PIPE, text=True,
+                         encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    p.stdin.write(text)
+    p.stdin.close()
+    while p.poll() is None:
+        if stop is not None and stop.wait(0.05):
+            p.kill()
+            return
+
+
+# ---------------------------------------------------------------- główna pętla
+class Assistant:
+    def __init__(self, args):
+        self.args = args
+        self.store = Transcript(DATA / "transcript.db")
+        self.http = httpx.Client(timeout=120)
+        self.gate_http = httpx.Client(timeout=20)   # werdykt po 20 s i tak jest bez sensu
+        self.audio_q: queue.Queue[np.ndarray] = queue.Queue()
+        self.mute_until = 0.0           # nie słuchamy, gdy asystent mówi (inaczej gada sam ze sobą)
+        self.busy = threading.Lock()    # jedna odpowiedź Claude'a naraz
+        self.pending = False
+        self.tts_lock = threading.Lock()
+        self.mic_lock = threading.Lock()
+        self.stream = None
+        self.device: int | None = args.device
+        self.reset_segmenter = False
+        self.heard_at = time.time()   # koniec ostatniej wypowiedzi — do pomiaru „od końca pytania do głosu”
+        # przerywanie: w trakcie mówienia mikrofon zbiera ostatnie ~2,5 s do pierścienia
+        self.stop_speaking = threading.Event()
+        self.interrupted: str | None = None
+        self.played: list[str] = []
+        self.reply_sentences: list[str] = []
+        self.barge_active = False
+        self.barge_ring: collections.deque = collections.deque(maxlen=int(2.5 * SR / CHUNK))
+        self.asr_lock = threading.Lock()   # Whisper: segmenter i nasłuch przerwań nie naraz
+        # trwały proces Claude'a: start CLI (3-6 s) płacimy raz, nie przy każdym pytaniu
+        self.codex_models: list[str] = []
+        # Philips Hue (jeśli sparowane: python hue.py pair) — opis domu trafia do promptu mózgu
+        self.hue = None
+        try:
+            import hue as hue_mod
+            self.hue = hue_mod.Hue.from_settings()
+            if self.hue:
+                self.hue.refresh()
+                brain.EXTRA_PROMPTS.append(self.hue.describe)
+                log("💡", f"Hue: {len(self.hue.lights)} lamp, {len(self.hue.groups)} pokoi/stref")
+        except Exception as e:
+            log("💡", f"Hue niedostępne: {e}")
+            self.hue = None
+        self.session = self._new_session(args.brain, args.model, args.effort, args.thinking)
+        self.session.warm()
+        threading.Thread(target=self._fetch_codex_models, daemon=True, name="codex-models").start()
+        events.bus.emit("status", msg="ładuję Silero VAD")
+        from silero_vad import VADIterator, load_silero_vad
+        self.vad = VADIterator(load_silero_vad(onnx=True), threshold=0.5, sampling_rate=SR,
+                               min_silence_duration_ms=args.silence_ms, speech_pad_ms=200)
+        events.bus.emit("status", msg=f"ładuję Whispera {args.whisper}")
+        self.whisper = load_whisper(args.whisper, args.whisper_device)
+        events.bus.emit("status", msg="rozgrzewam basala")
+        gate.judge([], gate.Line(t=time.time(), text="test"), client=self.http)  # rozgrzej basala
+        events.bus.emit("ready")
+        log("🟢", f"Gotowy. Bramka: basal, próg {gate.THRESHOLD}. Mózg: {self.brain_label()} (trwała sesja, strumień)")
+
+    # --- audio -> segmenty mowy
+    def segmenter(self):
+        preroll: list[np.ndarray] = []
+        cur: list[np.ndarray] | None = None
+        lvl: list[np.ndarray] = []
+        while True:
+            chunk = self.audio_q.get()
+            if chunk is None:
+                break
+            muted = time.time() < self.mute_until
+            if self.reset_segmenter:   # zmieniono mikrofon
+                self.reset_segmenter = False
+                if cur is not None:
+                    events.bus.emit("vad", active=False)
+                cur, preroll, lvl = None, [], []
+                self.vad.reset_states()
+            lvl.append(chunk)
+            if len(lvl) >= 2:  # ~64 ms => ~15 Hz dla UI
+                a = np.concatenate(lvl)
+                lvl = []
+                events.bus.emit("level", rms=round(float(np.sqrt(np.mean(a * a))), 5),
+                                peak=round(float(np.max(np.abs(a))), 4), muted=muted)
+            if muted or self.barge_active:
+                if cur is not None:
+                    events.bus.emit("vad", active=False)
+                cur, preroll = None, []
+                self.vad.reset_states()
+                if self.barge_active and not muted:
+                    self.barge_ring.append(chunk)   # asystent mówi — zbieramy do nasłuchu przerwań
+                continue
+            ev = self.vad(chunk)
+            if cur is None:
+                preroll = (preroll + [chunk])[-10:]
+                if ev and "start" in ev:
+                    cur = preroll[:]
+                    events.bus.emit("vad", active=True)
+            else:
+                cur.append(chunk)
+                if (ev and "end" in ev) or len(cur) * CHUNK / SR > MAX_SEGMENT_S:
+                    events.bus.emit("vad", active=False)
+                    self.on_segment(np.concatenate(cur))
+                    cur, preroll = None, []
+
+    # --- segment -> tekst -> bramka -> (może) Claude
+    def on_segment(self, audio: np.ndarray):
+        self.heard_at = time.time()
+        dur = len(audio) / SR
+        if dur < 0.4:
+            events.bus.emit("segment_dropped", dur_s=round(dur, 2), why="za krótki (<0,4 s)")
+            return
+        events.bus.emit("segment", dur_s=round(dur, 2))
+        t0 = time.perf_counter()
+        with self.asr_lock:
+            text = transcribe(self.whisper, audio)
+        asr_ms = (time.perf_counter() - t0) * 1000
+        events.bus.emit("asr", text=text, dur_s=round(dur, 2), ms=round(asr_ms, 1))
+        if not text:
+            return
+        history = self.store.since(gate.CONTEXT_SECONDS)
+        line = self.store.add(text)
+        # Skrót: „Wigner, …” (też przekręcone przez Whispera) => bez bramki, od razu do mózgu.
+        # Bramka na zapchanym GPU potrafi liczyć 4-11 s; jeśli to jednak nie do nas, mózg odpowie [CISZA].
+        if named := addressed_by_name(text):
+            log("🎤", text)
+            log("  ", f"🟩 PO IMIENIU („{named}”) — bez bramki  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms]")
+            events.bus.emit("gate", text=text, p=1.0, directed=True, threshold=gate.THRESHOLD,
+                            signals={"po_imieniu": 1.0}, ms=0.0)
+            threading.Thread(target=self.respond, daemon=True).start()
+            return
+        try:
+            v = gate.judge(history, line, client=self.gate_http)
+        except httpx.HTTPError as e:
+            # bramka zamuliła (np. VRAM zapchany przez inne programy) — awaryjnie po imieniu:
+            # „Wigner, …” to praktycznie pewne „do mnie”, reszty nie zgadujemy.
+            named = gate.ASSISTANT_NAME.lower() in text.lower()
+            log("💥", f"Bramka nie odpowiedziała ({type(e).__name__}) — "
+                      f"{'jest imię, odpowiadam awaryjnie' if named else 'brak imienia, pomijam'}: {text}")
+            events.bus.emit("gate", text=text, p=1.0 if named else 0.0, directed=named, threshold=gate.THRESHOLD,
+                            signals={"awaryjnie_po_imieniu": 1.0 if named else 0.0}, ms=0.0)
+            events.bus.emit("error", msg=f"bramka (basal): {type(e).__name__}")
+            if named:
+                threading.Thread(target=self.respond, daemon=True).start()
+            return
+        s = v.signals
+        events.bus.emit("gate", text=text, p=round(v.p, 4), directed=v.directed, threshold=gate.THRESHOLD,
+                        signals={k: round(float(x), 4) for k, x in (s or {}).items()}, ms=round(v.latency_ms, 1))
+        mark = "🟩 DO MNIE" if v.directed else "⬜ nie do mnie"
+        log("🎤", f"{text}")
+        log("  ", f"{mark}  p={v.p:.2f} (dir {s['directed']:.2f} ast {s['to_assistant']:.2f} "
+                  f"odp {s['reply_to_human']:.2f} tel {s['phone']:.2f})  "
+                  f"[audio {dur:.1f}s, whisper {asr_ms:.0f} ms, basal {v.latency_ms:.0f} ms]")
+        with open(DATA / "gate_log.jsonl", "a", encoding="utf-8") as f:   # materiał do późniejszej kalibracji
+            f.write(json.dumps({"t": line.t, "text": text, "p": v.p, "signals": s,
+                                "context": [(round(line.t - h.t), h.who, h.text) for h in history]},
+                               ensure_ascii=False) + "\n")
+        if v.directed:
+            threading.Thread(target=self.respond, daemon=True).start()
+
+    def respond(self):
+        if not self.busy.acquire(blocking=False):
+            self.pending = True  # już myśli — odpowie na to zaraz po skończeniu poprzedniego
+            events.bus.emit("respond_queued", why="Claude już myśli albo asystent mówi — odpowie po skończeniu")
+            return
+        try:
+            self.pending = True
+            rounds = 0
+            while self.pending:
+                self.pending = False
+                rounds += 1
+                time.sleep(0.1)  # daj szansę dokończyć zdanie, jeśli było rozbite na dwa segmenty
+                self.answer_streaming(rounds)
+        finally:
+            self.busy.release()
+
+    def answer_streaming(self, rounds: int):
+        """Claude pisze -> ReplyStream tnie na zdania -> kolejka -> mowa. Pierwsze zdanie leci
+        do syntezy, zanim Claude skończy pisać resztę."""
+        events.bus.emit("brain_start", round=rounds)
+        self.t_brain = time.perf_counter()
+        prompt = brain.build_prompt(self.store, DATA)
+        sentences: queue.Queue = queue.Queue()
+        stream = brain.ReplyStream(on_sentence=sentences.put, on_tag=self.handle_tag)
+        self.interrupted = None
+        self.reply_sentences = stream.spoken   # cała odpowiedź (też niewypowiedziana) — do filtra echa
+        speaker = threading.Thread(target=self.say_stream, args=(queue_iter(sentences),), daemon=True, name="speaker")
+        speaker.start()
+        info: dict
+        try:
+            sess = self.active_session = self.session
+            info = sess.ask_stream(prompt, stream.feed)
+            info["mode"] = "sesja"
+            if info["is_error"] and not stream.spoken and not self.interrupted:
+                raise RuntimeError(f"Claude zwrócił błąd ({info['subtype']}): {info['text'][:200]}")
+        except Exception as e:
+            log("💥", f"Sesja Claude'a: {e}")
+            events.bus.emit("error", msg=f"sesja Claude'a: {e}")
+            if stream.spoken or stream.silent:
+                info = {"text": " ".join(stream.spoken), "error": repr(e), "mode": "sesja (przerwana)", "secs": None}
+            else:   # zapas: stary, jednorazowy claude -p
+                dbg: dict = {}
+                try:
+                    reply, dt = brain.ask(self.store, DATA, debug=dbg)
+                except Exception as e2:
+                    reply, dt, dbg = "", 0.0, {"error": repr(e2)}
+                stream.feed(reply)
+                info = {**dbg, "text": reply, "secs": round(dt, 2), "mode": "jednorazowy (zapas)", "error": repr(e)}
+        stream.close()
+        sentences.put(None)
+        events.bus.emit("brain_debug", round=rounds, prompt=prompt, stdout=info.get("text", ""),
+                        returncode=0 if not info.get("error") else 1, name=gate.ASSISTANT_NAME,
+                        **{k: v for k, v in info.items() if k not in ("text", "streamed", "stdout", "prompt", "name")})
+        if self.interrupted:
+            speaker.join()
+        spoken = " ".join(self.played) if self.interrupted else " ".join(stream.spoken)
+        secs = info.get("secs") or round(time.perf_counter() - self.t_brain, 2)
+        events.bus.emit("brain_end", reply="" if stream.silent else spoken, silent=stream.silent, secs=secs)
+        if self.interrupted:
+            # Claude ma wiedzieć, że go uciszono — inaczej przy następnym pytaniu dokończy wykład
+            log("🤖", f"{spoken} [przerwane]   (Claude: pierwsze słowo {info.get('ttft_s')} s)")
+            self.store.add(f"{spoken} [przerwane przez człowieka]".strip(), who="asystent")
+        elif stream.silent:
+            log("🤐", f"Claude uznał, że to nie do niego ({secs} s)")
+        elif spoken:
+            log("🤖", f"{spoken}   (Claude: pierwsze słowo {info.get('ttft_s')} s, całość {secs} s, {info.get('mode')})")
+            self.store.add(spoken, who="asystent")
+        speaker.join()
+
+    def say_stream(self, sentences):
+        """Mówi zdania z iteratora (może się jeszcze zapełniać). Nic nie robi, jeśli nic nie przyjdzie."""
+        it = iter(sentences)
+        first = next(it, None)
+        if first is None:
+            return
+        if self.args.no_tts:
+            for _ in it:
+                pass
+            return
+
+        def chain():
+            yield first
+            yield from it
+
+        barge = not self.args.no_barge_in
+        with self.tts_lock:
+            self.stop_speaking.clear()
+            self.interrupted = None
+            self.played = []
+            spoken = self.played
+            if barge:
+                self.start_barge()   # mikrofon dalej słucha — „dobra, dość” przerywa
+            else:
+                self.mute_until = time.time() + 600   # stary tryb: głuchy na czas mówienia
+            events.bus.emit("tts_start", text=first)
+
+            def on_play(s: str):
+                spoken.append(s)
+                events.bus.emit("tts_text", text=" ".join(spoken))   # napisy rosną zdanie po zdaniu
+                if len(spoken) == 1:
+                    now = time.perf_counter()
+                    events.bus.emit("tts_first_audio",
+                                    since_brain_start_s=round(now - getattr(self, "t_brain", now), 2),
+                                    since_speech_end_s=round(time.time() - getattr(self, "heard_at", time.time()), 2))
+            try:
+                self.speak(chain(), on_play)
+            finally:
+                if barge:
+                    self.stop_barge()
+                events.bus.emit("tts_end")
+                # krótki „ogon”: pogłos ostatniego słowa nie może odpalić nowej wypowiedzi
+                self.mute_until = time.time() + (0.0 if self.interrupted else 0.4)
+
+    # --- przerywanie w trakcie mówienia (barge-in)
+    def start_barge(self):
+        self.barge_ring.clear()
+        self.barge_active = True
+        threading.Thread(target=self.barge_loop, daemon=True, name="barge-in").start()
+
+    def stop_barge(self):
+        self.barge_active = False
+        self.barge_ring.clear()
+        self.reset_segmenter = True   # po mówieniu normalne słuchanie od czystej karty
+
+    def barge_loop(self):
+        """Co ~0,7 s Whisper słucha ostatnich ~2,5 s. Słowa, które asystent właśnie mówi, to echo
+        z głośników — odrzucamy. Jeśli w reszcie jest słowo-stop albo imię asystenta: przerywamy."""
+        while self.barge_active and not self.stop_speaking.is_set():
+            time.sleep(0.7)
+            chunks = list(self.barge_ring)
+            if len(chunks) < 25 or not self.barge_active:
+                continue
+            audio = np.concatenate(chunks)
+            rms = float(np.sqrt(np.mean(audio[-SR:] ** 2)))
+            if rms < BARGE_MIN_RMS:
+                continue   # cisza — szkoda GPU
+            t0 = time.perf_counter()
+            with self.asr_lock:
+                segs, _ = self.whisper.transcribe(audio, language="pl", beam_size=1, condition_on_previous_text=False)
+                heard = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.7).strip()
+            if not heard or not self.barge_active:
+                continue
+            echo = set(norm_words(" ".join(self.played + list(self.reply_sentences))))
+            own = [w for w in norm_words(heard) if w not in echo]
+            name = norm_words(gate.ASSISTANT_NAME)
+            hit = next((w for w in own if w in STOP_WORDS), None)
+            if hit is None and name and name[0] in own:
+                hit = name[0]
+            if hit is None and own and len(own) <= 3 and own[0] in SOFT_STOP_WORDS:
+                hit = own[0]   # krótkie „dobra”, „okej” — samo, bez dalszego ciągu
+            events.bus.emit("barge_check", heard=heard, own=own, hit=hit, rms=round(rms, 4),
+                            ms=round((time.perf_counter() - t0) * 1000))
+            if hit:
+                self.interrupt(f"usłyszałem „{heard}” (słowo: {hit})")
+                return
+
+    def interrupt(self, why: str):
+        """Natychmiast: cisza w głośniku, porzucamy resztę zdań, przerywamy Claude'a."""
+        if self.stop_speaking.is_set():
+            return
+        self.interrupted = why
+        self.stop_speaking.set()
+        getattr(self, "active_session", self.session).interrupt()
+        log("✋", f"Przerwane: {why}")
+        events.bus.emit("interrupted", why=why, played=" ".join(self.played))
+
+    def say(self, text: str):
+        """Cały tekst naraz (np. dzwonek minutnika) — tnie na zdania i mówi jak strumień."""
+        self.say_stream(split_sentences(text))
+
+    def speak(self, sentences, on_play=lambda s: None):
+        """Serwer TTS (Supertonic/Chatterbox), jeśli stoi (i nie wybrano --tts sapi); inaczej Paulina z SAPI.
+        Jak serwer padnie w trakcie, resztę zdań mówi SAPI."""
+        it = iter(sentences)
+        health = chatterbox_ok(self.http) if self.args.tts != "sapi" else None
+        if health:
+            events.bus.emit("tts_engine", engine=health.get("engine", "serwer TTS"), health=health)
+            try:
+                speak_chatterbox(it, self.http, on_play, self.stop_speaking)
+                return
+            except Exception as e:
+                log("⚠️", f"Serwer TTS padł ({e}) — resztę mówię SAPI")
+                events.bus.emit("error", msg=f"serwer TTS: {e}")
+        elif self.args.tts == "chatterbox":
+            log("⚠️", "Serwer TTS nie odpowiada (tts_server.py) — mówię SAPI")
+        events.bus.emit("tts_engine", engine="sapi", why="wybrane --tts sapi" if self.args.tts == "sapi" else "serwer TTS nie odpowiada / padł")
+        for s in it:
+            if self.stop_speaking.is_set():
+                break
+            on_play(s)
+            speak_sapi(s, self.stop_speaking)
+
+    # --- lokalne narzędzia, które Claude woła tagami w odpowiedzi
+    def light(self, target: str, command: str):
+        """[ŚWIATŁO cel | polecenie] — Philips Hue po LAN. Błąd mówimy na głos, żeby nie było ciszy."""
+        if self.hue is None:
+            log("💡", f"Hue niesparowane — pomijam: {target} | {command} (python hue.py pair)")
+            events.bus.emit("hue", target=target, command=command, ok=False, error="niesparowane")
+            return
+        t0 = time.perf_counter()
+        try:
+            r = self.hue.apply(target, command)
+            log("💡", f"{r['target']}: {command}  ({(time.perf_counter() - t0) * 1000:.0f} ms)")
+            events.bus.emit("hue", target=r["target"], command=command, state=r["state"], ok=True,
+                            ms=round((time.perf_counter() - t0) * 1000))
+        except Exception as e:
+            log("💥", f"Hue: {target} | {command}: {e}")
+            events.bus.emit("hue", target=target, command=command, ok=False, error=str(e))
+            self.say(f"Ze światłem nie wyszło: {str(e)[:120]}")
+
+    def handle_tag(self, tag: str):
+        """Tag z odpowiedzi Claude'a, wyłapany w locie ze strumienia (do mowy nie trafia)."""
+        events.bus.emit("brain_tag", tag=tag)
+        if h := re.fullmatch(r"\[\s*(?:ŚWIATŁO|SWIATLO|ŚWIATLO|SWIATŁO)\s+([^|\]]+)\|([^\]]+)\]", tag.strip(), re.I):
+            threading.Thread(target=self.light, args=(h.group(1).strip(), h.group(2).strip()), daemon=True,
+                             name="hue").start()
+            return
+        m = re.fullmatch(r"\[MINUTNIK\s+(\d+)\s*\|\s*([^\]]*)\]", tag.strip())
+        if not m:
+            log("❓", f"Nieznany tag od Claude'a: {tag}")
+            return
+        secs, what = int(m.group(1)), m.group(2).strip()
+        log("⏲️", f"Minutnik {secs} s: {what}")
+        events.bus.emit("timer", secs=secs, what=what)
+
+        def ring():
+            msg = f"Minutnik: {what}. Czas minął."
+            log("⏰", msg)
+            events.bus.emit("timer_ring", what=what)
+            self.store.add(msg, who="asystent")
+            self.say(msg)
+
+        t = threading.Timer(secs, ring)
+        t.daemon = True
+        t.start()
+
+    # --- źródła audio
+    def _open_mic(self, device: int | None):
+        """Otwiera nowy strumień, a dopiero potem zamyka stary — jak nowy nie wstanie, stary dalej gra."""
+        import sounddevice as sd
+
+        def cb(indata, frames, t, status):
+            self.audio_q.put(indata[:, 0].copy())
+
+        with self.mic_lock:
+            new = sd.InputStream(device=device, channels=1, samplerate=SR, blocksize=CHUNK,
+                                 dtype="float32", callback=cb)
+            new.start()
+            old, self.stream = self.stream, new
+            self.device = device
+            self.reset_segmenter = True   # nie sklejaj mowy z dwóch mikrofonów w jeden segment
+        if old is not None:
+            old.stop()
+            old.close()
+
+    def emit_devices(self):
+        events.bus.emit("devices", devices=input_devices(), current=self.device, switchable=not self.args.wav)
+
+    def set_device(self, device: int | None):
+        if self.args.wav:
+            raise RuntimeError("tryb --wav: nie ma mikrofonu do przełączenia")
+        self._open_mic(device)
+        name = next((d["name"] for d in input_devices() if d["index"] == device), "domyślny systemowy")
+        log("🎙️", f"Mikrofon: [{device}] {name}")
+        save_settings(device=device)
+        self.emit_devices()
+
+    def run_mic(self):
+        self._open_mic(self.device)
+        self.emit_devices()
+        log("👂", "Słucham... (Ctrl+C kończy)")
+        try:
+            self.segmenter()
+        finally:
+            if self.stream is not None:
+                self.stream.close()
+
+    # --- mózg: Claude albo Codex, przełączany w locie
+    def _new_session(self, kind: str, model: str | None, effort: str | None, thinking: bool = False):
+        return brain.make_session(kind, DATA, lambda t, d: events.bus.emit(t, **d), model, effort, thinking)
+
+    def brain_label(self) -> str:
+        s = self.session
+        return (f"{s.kind} / {s.model}" + (f" / {s.effort}" if getattr(s, "effort", None) else "")
+                + (" / myślenie" if s.thinking else " / bez myślenia"))
+
+    def emit_brain(self):
+        s = self.session
+        events.bus.emit("brain_config", brain=s.kind, model=s.model, effort=getattr(s, "effort", None), thinking=s.thinking,
+                        options={"claude": brain.CLAUDE_MODELS, "codex": self.codex_models or ["gpt-6-luna"]},
+                        efforts={"claude": [], "codex": brain.CODEX_EFFORTS})
+
+    def _fetch_codex_models(self):
+        try:
+            self.codex_models = brain.codex_models()
+        except Exception as e:   # brak Codexa / niezalogowany — wybór i tak zostaje Claude
+            events.bus.emit("log", icon="ℹ️", msg=f"Codex niedostępny: {e}")
+        self.emit_brain()
+
+    def set_brain(self, kind: str, model: str | None, effort: str | None, thinking: bool | None = None):
+        if kind not in ("claude", "codex"):
+            raise ValueError(f"nieznany mózg: {kind}")
+        options = brain.CLAUDE_MODELS if kind == "claude" else (self.codex_models or [model or "gpt-6-luna"])
+        if model and model not in options:
+            raise ValueError(f"model {model} niedostępny dla {kind}; są: {', '.join(options)}")
+        if kind == "codex" and effort and effort not in brain.CODEX_EFFORTS:
+            raise ValueError(f"effort {effort}? są: {', '.join(brain.CODEX_EFFORTS)}")
+        if thinking is None:
+            thinking = self.session.thinking
+        new = self._new_session(kind, model, effort, thinking)
+        old, self.session = self.session, new
+        new.warm()   # rozgrzewka w tle; trwająca odpowiedź dokończy się na starym mózgu
+        threading.Thread(target=lambda: (self.busy.acquire(), self.busy.release(), old.stop()), daemon=True).start()
+        save_settings(brain=kind, model=new.model, effort=getattr(new, "effort", None), thinking=thinking)
+        log("🧠", f"Mózg: {self.brain_label()}")
+        self.emit_brain()
+
+    # --- komendy z UI (wątek szyny zdarzeń)
+    def on_command(self, cmd: dict):
+        c = cmd.get("cmd")
+        if c == "list_devices":
+            self.emit_devices()
+        elif c == "set_brain":
+            self.set_brain(str(cmd.get("brain") or "claude"), cmd.get("model"), cmd.get("effort"), cmd.get("thinking"))
+        elif c == "set_device":
+            try:
+                self.set_device(cmd.get("index"))
+            except Exception as e:
+                log("💥", f"Nie przełączyłem mikrofonu: {e}")
+                events.bus.emit("error", msg=f"mikrofon: {e}")
+                self.emit_devices()   # UI wraca do faktycznego stanu
+        elif c == "set_name":
+            name = str(cmd.get("name", "")).strip()
+            if not name or len(name) > 40:
+                raise ValueError("imię musi mieć 1–40 znaków")
+            gate.ASSISTANT_NAME = name
+            save_settings(name=name)
+            log("🏷️", f"Od teraz mam na imię {name}")
+            events.bus.emit("name", name=name)
+            # imię siedzi w prompcie systemowym sesji — nowa sesja + rozgrzewka w tle
+            threading.Thread(target=self.session._refresh, daemon=True, name="claude-rename").start()
+        else:
+            raise ValueError(f"nieznana komenda: {c}")
+
+    def run_wav(self, path: str):
+        with wave.open(path) as w:
+            assert w.getframerate() == SR and w.getnchannels() == 1 and w.getsampwidth() == 2, "WAV: 16 kHz mono 16-bit"
+            pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768
+        pcm = np.concatenate([pcm, np.zeros(SR * 2, dtype=np.float32)])
+        log("📼", f"Odtwarzam {path} ({len(pcm) / SR:.0f} s) w czasie rzeczywistym")
+
+        def feeder():
+            for i in range(0, len(pcm) - CHUNK, CHUNK):
+                self.audio_q.put(pcm[i:i + CHUNK])
+                time.sleep(CHUNK / SR)
+            self.audio_q.put(None)
+
+        threading.Thread(target=feeder, daemon=True).start()
+        self.segmenter()
+        while self.busy.locked():   # poczekaj na ostatnią odpowiedź
+            time.sleep(0.2)
+        time.sleep(1)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--list-devices", action="store_true")
+    ap.add_argument("--device", type=int, default=None, help="indeks mikrofonu z --list-devices")
+    ap.add_argument("--wav", help="zamiast mikrofonu: plik WAV 16 kHz mono")
+    ap.add_argument("--no-tts", action="store_true")
+    ap.add_argument("--whisper", default="large-v3-turbo")
+    ap.add_argument("--whisper-device", default="auto", choices=["auto", "cuda", "cpu"])
+    ap.add_argument("--silence-ms", type=int, default=700, help="ile ciszy kończy wypowiedź")
+    ap.add_argument("--brain", choices=["claude", "codex"], help="mózg (domyślnie z data/settings.json albo claude)")
+    ap.add_argument("--model", help="model mózgu: claude — sonnet/haiku/opus; codex — np. gpt-6-luna")
+    ap.add_argument("--effort", help="codex: low/medium/high — używany, gdy myślenie włączone")
+    ap.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=None,
+                    help="myślenie modelu (domyślnie wyłączone: szybciej i zwięźlej)")
+    ap.add_argument("--events-port", type=int, default=47800, help="port szyny zdarzeń dla UI (0 = wyłącz)")
+    ap.add_argument("--no-barge-in", action="store_true",
+                    help="nie słuchaj w trakcie mówienia (bez przerywania „dobra, dość”)")
+    ap.add_argument("--tts", default="auto", choices=["auto", "chatterbox", "sapi"],
+                    help="auto = Chatterbox, jeśli tts_server.py stoi, inaczej SAPI")
+    ap.add_argument("--name", help="imię asystenta (domyślnie z data/settings.json albo Wigner)")
+    args = ap.parse_args()
+    if args.list_devices:
+        for d in input_devices():
+            print(d["index"], d["name"], "(domyślny)" if d["default"] else "")
+        return
+    DATA.mkdir(exist_ok=True)
+    # ustawienia zmieniane z UI przeżywają restart; jawne argumenty z CLI wygrywają
+    st = load_settings()
+    if args.brain is None:
+        args.brain = st.get("brain") or "claude"
+        args.model = args.model or (st.get("model") if st.get("brain", "claude") == args.brain else None)
+        args.effort = args.effort or st.get("effort")
+    if args.thinking is None:
+        args.thinking = bool(st.get("thinking", False))
+    if args.brain == "claude" and args.model:
+        brain.MODEL = args.model
+    gate.ASSISTANT_NAME = args.name or st.get("name") or gate.ASSISTANT_NAME
+    if args.device is None and "device" in st:
+        args.device = st["device"]
+    lock = single_instance()  # noqa: F841 — trzymamy uchwyt do końca procesu
+    config = {"whisper": args.whisper, "whisper_device": args.whisper_device, "brain": args.brain, "model": args.model,
+              "threshold": gate.THRESHOLD, "wav": args.wav, "tts": "wyłączony" if args.no_tts else args.tts,
+              "silence_ms": args.silence_ms, "device": args.device}
+    log_path = DATA / "logs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.jsonl"
+    try:
+        events.start(args.events_port, config, log_path)
+    except OSError as e:
+        raise SystemExit(f"Port szyny zdarzeń {args.events_port} zajęty ({e}). Chodzi już inny asystent?")
+    install_crash_logging()
+    events.bus.emit("session", pid=os.getpid(), argv=sys.argv, cwd=os.getcwd(), python=sys.version.split()[0],
+                    settings=st, config=config)
+    events.bus.emit("name", name=gate.ASSISTANT_NAME)
+    log("📝", f"Log sesji: {log_path}")
+    if args.events_port:
+        log("📡", f"Szyna zdarzeń dla UI: 127.0.0.1:{args.events_port}")
+    a = Assistant(args)
+    events.bus.on_command = a.on_command
+    a.emit_brain()
+    try:
+        a.run_wav(args.wav) if args.wav else a.run_mic()
+    except KeyboardInterrupt:
+        log("👋", "Nara.")
+
+
+if __name__ == "__main__":
+    main()

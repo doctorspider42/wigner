@@ -1,0 +1,22 @@
+[package]
+name = "wigner-cloud"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+# klej do egui (CallbackTrait) — rdzeń crate'a nie wie nic o egui
+egui = ["dep:eframe"]
+# stan asystenta -> nastrój i dźwięk chmury
+assistant = ["dep:wigner-proto"]
+
+[dependencies]
+wgpu = { version = "30", default-features = false, features = ["wgsl"] }
+bytemuck.workspace = true
+glam.workspace = true
+log.workspace = true
+eframe = { workspace = true, optional = true }
+wigner-proto = { workspace = true, optional = true }
+
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }

@@ -1,0 +1,19 @@
+[package]
+name = "wigner-widget"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe.workspace = true
+wigner-cloud = { workspace = true, features = ["egui", "assistant"] }
+wigner-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+env_logger.workspace = true
+tray-icon = "0.27"
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_Security"] }

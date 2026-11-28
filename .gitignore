@@ -1,0 +1,7 @@
+.venv/
+.venv-tts/
+__pycache__/
+models/
+data/*
+!data/scena.wav
+ui/target/

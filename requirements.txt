@@ -1,0 +1,9 @@
+basal @ https://github.com/rkinas/basal/archive/refs/tags/v2.8.1.tar.gz
+faster-whisper
+silero-vad
+sounddevice
+numpy
+httpx
+# Whisper na GPU pod Windows:
+nvidia-cublas-cu12
+nvidia-cudnn-cu12==9.*

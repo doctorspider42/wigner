@@ -1,0 +1,226 @@
+//! Protokół: asystent (Python) wystawia serwer TCP na 127.0.0.1 i pluje JSON-em,
+//! jedna linia = jedno zdarzenie. Każde ma `t` (unix, sekundy) i `type`.
+//! Po połączeniu leci `hello` ze stanem + powtórka ostatnich zdarzeń z `"replay": true`.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_ADDR: &str = "127.0.0.1:47800";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct HelloState {
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub vad: bool,
+    #[serde(default)]
+    pub thinking: bool,
+    #[serde(default)]
+    pub speaking: bool,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AudioDevice {
+    pub index: i64,
+    pub name: String,
+    #[serde(default)]
+    pub default: bool,
+}
+
+/// Komendy UI → asystent (kanał zwrotny, ta sama linia JSON).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Command {
+    ListDevices,
+    SetDevice { index: Option<i64> },
+    SetName { name: String },
+    /// Mózg: "claude" albo "codex", model z listy, effort (tylko Codex).
+    SetBrain { brain: String, model: Option<String>, effort: Option<String>, thinking: Option<bool> },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EventKind {
+    Hello {
+        pid: u32,
+        #[serde(default)]
+        version: String,
+        #[serde(default)]
+        config: serde_json::Value,
+        #[serde(default)]
+        state: HelloState,
+    },
+    /// Etap startu („ładuję Whispera…”).
+    Status { msg: String },
+    /// Wszystko wstało, słuchamy.
+    Ready,
+    /// Poziom mikrofonu, ~15 razy na sekundę.
+    Level {
+        rms: f32,
+        peak: f32,
+        #[serde(default)]
+        muted: bool,
+    },
+    /// Silero VAD: początek / koniec mowy.
+    Vad { active: bool },
+    /// Wycięty segment mowy idzie do Whispera.
+    Segment { dur_s: f32 },
+    /// Whisper skończył.
+    Asr { text: String, dur_s: f32, ms: f32 },
+    /// Werdykt bramki basala.
+    Gate {
+        text: String,
+        p: f32,
+        directed: bool,
+        #[serde(default)]
+        threshold: f32,
+        #[serde(default)]
+        signals: BTreeMap<String, f32>,
+        ms: f32,
+    },
+    /// Amplituda głosu asystenta podczas mówienia (~30 Hz), gdy syntezator ją zna.
+    Voice { rms: f32 },
+    BrainStart,
+    BrainEnd {
+        reply: String,
+        silent: bool,
+        secs: f32,
+    },
+    TtsStart { text: String },
+    /// Odpowiedź strumieniem: to, co asystent już powiedział (rośnie zdanie po zdaniu).
+    TtsText { text: String },
+    TtsEnd,
+    Timer { secs: f32, what: String },
+    TimerRing { what: String },
+    /// Lustro linii z konsoli asystenta.
+    Log { icon: String, msg: String },
+    Error { msg: String },
+    /// Lista wejść audio + aktualnie używane (`None` = domyślne systemowe).
+    Devices {
+        devices: Vec<AudioDevice>,
+        current: Option<i64>,
+        #[serde(default)]
+        switchable: bool,
+    },
+    /// Imię asystenta (to, na które reaguje bramka i którym przedstawia się Claude).
+    Name { name: String },
+    /// Aktualny mózg + co można wybrać (modele Codexa pochodzą z konta użytkownika).
+    BrainConfig {
+        brain: String,
+        model: String,
+        #[serde(default)]
+        effort: Option<String>,
+        /// Myślenie modelu (wyłączone = szybciej i zwięźlej).
+        #[serde(default)]
+        thinking: bool,
+        #[serde(default)]
+        options: BTreeMap<String, Vec<String>>,
+        #[serde(default)]
+        efforts: BTreeMap<String, Vec<String>>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+impl EventKind {
+    pub fn name(&self) -> &'static str {
+        match self {
+            EventKind::Hello { .. } => "hello",
+            EventKind::Status { .. } => "status",
+            EventKind::Ready => "ready",
+            EventKind::Level { .. } => "level",
+            EventKind::Vad { .. } => "vad",
+            EventKind::Segment { .. } => "segment",
+            EventKind::Asr { .. } => "asr",
+            EventKind::Gate { .. } => "gate",
+            EventKind::Voice { .. } => "voice",
+            EventKind::BrainStart => "brain_start",
+            EventKind::BrainEnd { .. } => "brain_end",
+            EventKind::TtsStart { .. } => "tts_start",
+            EventKind::TtsText { .. } => "tts_text",
+            EventKind::TtsEnd => "tts_end",
+            EventKind::Timer { .. } => "timer",
+            EventKind::TimerRing { .. } => "timer_ring",
+            EventKind::Log { .. } => "log",
+            EventKind::Error { .. } => "error",
+            EventKind::Devices { .. } => "devices",
+            EventKind::Name { .. } => "name",
+            EventKind::BrainConfig { .. } => "brain_config",
+            EventKind::Unknown => "?",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Event {
+    /// Unix timestamp po stronie asystenta [s].
+    pub t: f64,
+    /// Zdarzenie z powtórki po połączeniu (historia, nie „teraz”).
+    pub replay: bool,
+    pub kind: EventKind,
+    /// Surowa linia — do podglądu w oknie debug.
+    pub raw: String,
+}
+
+#[derive(Debug)]
+pub enum ParseError {
+    Json(serde_json::Error),
+    NotObject,
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ParseError::Json(e) => write!(f, "{e}"),
+            ParseError::NotObject => write!(f, "linia nie jest obiektem JSON"),
+        }
+    }
+}
+
+impl Event {
+    pub fn parse(line: &str) -> Result<Event, ParseError> {
+        let v: serde_json::Value = serde_json::from_str(line).map_err(ParseError::Json)?;
+        let obj = v.as_object().ok_or(ParseError::NotObject)?;
+        let t = obj.get("t").and_then(|x| x.as_f64()).unwrap_or_else(now_unix);
+        let replay = obj.get("replay").and_then(|x| x.as_bool()).unwrap_or(false);
+        let kind = serde_json::from_value::<EventKind>(v).map_err(ParseError::Json)?;
+        Ok(Event { t, replay, kind, raw: line.to_owned() })
+    }
+}
+
+pub fn now_unix() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_known_and_unknown() {
+        let e = Event::parse(r#"{"t":1.5,"type":"gate","text":"hej","p":0.8,"directed":true,"signals":{"phone":0.1},"ms":340}"#).unwrap();
+        assert!(matches!(e.kind, EventKind::Gate { directed: true, .. }));
+        assert_eq!(e.t, 1.5);
+        let e = Event::parse(r#"{"t":2,"type":"brain_start","replay":true}"#).unwrap();
+        assert_eq!(e.kind, EventKind::BrainStart);
+        assert!(e.replay);
+        let e = Event::parse(r#"{"t":2,"type":"cos_z_przyszlosci","x":1}"#).unwrap();
+        assert_eq!(e.kind, EventKind::Unknown);
+        assert!(Event::parse("[1,2]").is_err());
+        let e = Event::parse(r#"{"t":3,"type":"devices","devices":[{"index":4,"name":"Mikrofon (NVIDIA Broadcast)","default":false}],"current":4,"switchable":true}"#).unwrap();
+        assert!(matches!(e.kind, EventKind::Devices { current: Some(4), .. }));
+    }
+
+    #[test]
+    fn commands_serialize() {
+        assert_eq!(serde_json::to_string(&Command::SetDevice { index: Some(4) }).unwrap(), r#"{"cmd":"set_device","index":4}"#);
+        assert_eq!(serde_json::to_string(&Command::SetDevice { index: None }).unwrap(), r#"{"cmd":"set_device","index":null}"#);
+        assert_eq!(serde_json::to_string(&Command::ListDevices).unwrap(), r#"{"cmd":"list_devices"}"#);
+    }
+}
