@@ -8,6 +8,8 @@
 
 mod app;
 mod prof;
+#[cfg(feature = "prof")]
+mod prof_scopes;
 mod look;
 mod prefs;
 mod tray;
@@ -70,6 +72,8 @@ fn main() -> eframe::Result {
         setup.power_preference = wgpu::PowerPreference::HighPerformance;
     }
 
+    #[cfg(feature = "prof")]
+    prof_scopes::install();
     let size = prefs.window_size();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

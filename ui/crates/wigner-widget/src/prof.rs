@@ -61,6 +61,8 @@ pub fn frame(cpu: Option<f32>) {
                 line += &format!("  {k} {:.2}ms", v.as_secs_f32() * 1000.0 / n);
             }
             eprintln!("{line}");
+            #[cfg(feature = "prof")]
+            eprint!("{}", crate::prof_scopes::report(n, 25));
             a.frames = 0;
             a.spans.clear();
             a.since = Instant::now();

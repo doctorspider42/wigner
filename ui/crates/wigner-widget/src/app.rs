@@ -1,4 +1,5 @@
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, ViewportCommand, ViewportId};
@@ -11,10 +12,21 @@ use crate::prefs::{Layer, Prefs};
 use crate::tray::{Tray, TrayAction};
 
 const PREFS_VIEWPORT: &str = "wigner-prefs";
+/// Rytm panelu preferencji (podgląd chmury); wejście (mysz, klawisze) i tak przerysowuje od razu.
+const PREFS_FRAME_MS: u64 = 33;
 /// Promień „chwytliwej” części chmury jako ułamek boku kwadratu.
 const CLOUD_GRAB_RADIUS: f32 = 0.34;
 
+/// Okno widgetu (chmura) + panel preferencji jako osobny, odroczony viewport z własnym rytmem.
+/// Stan jest współdzielony (`Arc<Mutex>`), bo panel rysuje się w swoim callbacku, niezależnie
+/// od chmury — dzięki temu 120 FPS chmury nie każe przerysowywać całego panelu 120×/s.
+/// Tray (nie `Send`) zostaje tutaj.
 pub struct WidgetApp {
+    st: Arc<Mutex<State>>,
+    tray: Option<Tray>,
+}
+
+pub struct State {
     prefs: Prefs,
     saved: Prefs,
     changed_at: Instant,
@@ -27,7 +39,6 @@ pub struct WidgetApp {
     model: AssistantModel,
     director: Director,
     last_frame: Instant,
-    tray: Option<Tray>,
     tray_error: Option<String>,
 
     prefs_open: bool,
@@ -64,10 +75,46 @@ pub struct WidgetApp {
     /// Chmurę w całości zasłania inne okno — nie rysujemy.
     occluded: bool,
     last_occlusion_check: Instant,
+    /// Ostatnie malowanie chmury na pulpicie / podglądu — każdy renderer liczy własne dt.
+    root_painted: Instant,
+    preview_painted: Instant,
 }
 
 impl WidgetApp {
     pub fn new(cc: &eframe::CreationContext<'_>, prefs: Prefs, open_prefs: bool, screenshot: Option<(std::path::PathBuf, f32)>) -> Self {
+        let (tray, tray_error) = match Tray::new(&cc.egui_ctx, prefs.visible, prefs.locked) {
+            Ok(t) => (Some(t), None),
+            Err(e) => (None, Some(e)),
+        };
+        let st = State::new(cc, prefs, open_prefs, screenshot, tray_error);
+        Self { st: Arc::new(Mutex::new(st)), tray }
+    }
+
+    /// Panel preferencji: odroczony viewport — rysuje się sam, gdy trzeba (wejście, zmiana)
+    /// i ~30×/s dla podglądu chmury, niezależnie od FPS chmury na pulpicie.
+    fn prefs_window(&self, ctx: &egui::Context) {
+        let builder = egui::ViewportBuilder::default()
+            .with_title("Wigner")
+            .with_inner_size([960.0, 760.0])
+            .with_min_inner_size([380.0, 480.0]);
+        let st = self.st.clone();
+        ctx.show_viewport_deferred(ViewportId::from_hash_of(PREFS_VIEWPORT), builder, move |ui, _class| {
+            let Ok(mut s) = st.lock() else { return };
+            if ui.ctx().input(|i| i.viewport().close_requested()) {
+                s.prefs_open = false;
+                ui.ctx().request_repaint_of(ViewportId::ROOT);
+            }
+            s.tick();
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(look::BG))
+                .show(ui, |ui| s.prefs_ui(ui));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(PREFS_FRAME_MS));
+        });
+    }
+}
+
+impl State {
+    fn new(cc: &eframe::CreationContext<'_>, prefs: Prefs, open_prefs: bool, screenshot: Option<(std::path::PathBuf, f32)>, tray_error: Option<String>) -> Self {
         let ctx = cc.egui_ctx.clone();
         let frame_ms = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(33));
         let fm = frame_ms.clone();
@@ -82,10 +129,6 @@ impl WidgetApp {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         look::install_fonts(&cc.egui_ctx);
         look::install_style(&cc.egui_ctx);
-        let (tray, tray_error) = match Tray::new(&cc.egui_ctx, prefs.visible, prefs.locked) {
-            Ok(t) => (Some(t), None),
-            Err(e) => (None, Some(e)),
-        };
         Self {
             saved: prefs.clone(),
             prefs,
@@ -97,7 +140,6 @@ impl WidgetApp {
             model: AssistantModel::default(),
             director: Director::default(),
             last_frame: Instant::now(),
-            tray,
             tray_error,
             prefs_open: open_prefs,
             name_edit: String::new(),
@@ -125,6 +167,8 @@ impl WidgetApp {
             frame_ms,
             occluded: false,
             last_occlusion_check: Instant::now(),
+            root_painted: Instant::now(),
+            preview_painted: Instant::now(),
         }
     }
 
@@ -154,8 +198,8 @@ impl WidgetApp {
         self.applied = Some(p.clone());
     }
 
-    fn handle_tray(&mut self, ctx: &egui::Context) {
-        let Some(tray) = &self.tray else { return };
+    fn handle_tray(&mut self, ctx: &egui::Context, tray: Option<&Tray>) {
+        let Some(tray) = tray else { return };
         for a in tray.poll() {
             match a {
                 TrayAction::Prefs => self.prefs_open = true,
@@ -197,17 +241,31 @@ impl WidgetApp {
 
     // ------------------------------------------------------------------ chmura
 
-    fn cloud(&mut self, ui: &mut egui::Ui) {
+    /// Wiadomości od asystenta + krok reżysera. Wołane z obu okien (chmura i panel) — czas się
+    /// nie dubluje, bo dt liczymy od ostatniego wywołania.
+    fn tick(&mut self) -> wigner_cloud::CloudFrame {
+        while let Ok(msg) = self.rx.try_recv() {
+            self.model.apply(msg);
+        }
+        let fresh = self.model.take_fresh();
+        assistant::react(&mut self.director, &fresh);
         let dt = self.last_frame.elapsed().as_secs_f32();
         self.last_frame = Instant::now();
-        let full = ui.max_rect();
-        let side = full.width();
-        let cloud_rect = egui::Rect::from_min_size(full.min, egui::vec2(side, side));
-
         let mood = assistant::mood_from(&self.model);
         let audio = assistant::audio_from(&self.model, mood);
         let frame = self.director.step(dt, mood, audio);
         self.cloud_frame = Some(frame);
+        frame
+    }
+
+    fn cloud(&mut self, ui: &mut egui::Ui) {
+        let full = ui.max_rect();
+        let side = full.width();
+        let cloud_rect = egui::Rect::from_min_size(full.min, egui::vec2(side, side));
+
+        let mut frame = self.tick();
+        frame.dt = self.root_painted.elapsed().as_secs_f32();
+        self.root_painted = Instant::now();
         if self.prefs.visible && !self.occluded {
             egui_glue::paint(ui, cloud_rect, frame, &cloud_settings(&self.prefs));
         }
@@ -282,24 +340,6 @@ impl WidgetApp {
 
     // ------------------------------------------------------------------ preferencje („2099”)
 
-    fn prefs_window(&mut self, ctx: &egui::Context) {
-        if !self.prefs_open {
-            return;
-        }
-        let builder = egui::ViewportBuilder::default()
-            .with_title("Wigner")
-            .with_inner_size([960.0, 760.0])
-            .with_min_inner_size([380.0, 480.0]);
-        ctx.show_viewport_immediate(ViewportId::from_hash_of(PREFS_VIEWPORT), builder, |ui, _class| {
-            if ui.ctx().input(|i| i.viewport().close_requested()) {
-                self.prefs_open = false;
-            }
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(look::BG))
-                .show(ui, |ui| self.prefs_ui(ui));
-        });
-    }
-
     fn prefs_ui(&mut self, ui: &mut egui::Ui) {
         let _p = crate::prof::span("prefs_ui");
         if self.integ_open {
@@ -347,6 +387,9 @@ impl WidgetApp {
                     egui_glue::install_slot(rs, 1, &settings);
                 }
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(orb, orb), egui::Sense::hover());
+                let mut frame = frame;
+                frame.dt = self.preview_painted.elapsed().as_secs_f32();
+                self.preview_painted = Instant::now();
                 egui_glue::paint_slot(ui, rect, frame, &settings, 1);
             }
             _ => {
@@ -807,8 +850,8 @@ fn cloud_settings(p: &Prefs) -> CloudSettings {
     }
 }
 
-impl eframe::App for WidgetApp {
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+impl State {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame, tray: Option<&Tray>) {
         let _p = crate::prof::span("logic");
         crate::prof::frame(frame.info().cpu_usage);
         // „gdy działa”: na wierzch, kiedy myśli/mówi; chwilę po skończeniu wraca na pulpit (bez migania)
@@ -838,27 +881,20 @@ impl eframe::App for WidgetApp {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::MousePassthrough(through));
         }
         self.applied_through = Some(through);
-        while let Ok(msg) = self.rx.try_recv() {
-            self.model.apply(msg);
-        }
-        let fresh = self.model.take_fresh();
-        assistant::react(&mut self.director, &fresh);
-        self.handle_tray(ctx);
+        self.handle_tray(ctx, tray);
         self.place_initially(ctx);
         self.apply_window(ctx);
         self.autosave();
-        if let Some(t) = &self.tray {
+        if let Some(t) = tray {
             let name = self.model.name.as_deref().unwrap_or("Wigner");
             let mood = if self.model.connected.is_some() { assistant::mood_from(&self.model) } else { Mood::Dormant };
             t.set_tooltip(&format!("{name} — {}", mood.label()));
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let _p = crate::prof::span("ui_total");
+    fn ui(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::no_frame().show(ui, |ui| { let _p = crate::prof::span("cloud"); self.cloud(ui) });
         let ctx = ui.ctx().clone();
-        self.prefs_window(&ctx);
         if let Some((path, after)) = &self.screenshot {
             if self.started.elapsed().as_secs_f32() > *after {
                 let path = path.clone();
@@ -883,14 +919,35 @@ ENDHDR
         }
         // nie co vsync, tylko z limitem — przy 60+ FPS sama chmura brała ~14% GPU.
         // Niewidoczna albo zasłonięta chmura: 2 klatki/s, tylko żeby zauważyć, że znów ją widać.
-        let idle = !self.prefs_open && (!self.prefs.visible || self.occluded);
-        let mut ms = if idle { 500 } else { (1000 / self.prefs.fps.clamp(5, 240)).max(1) };
-        if self.prefs_open {
-            // przy otwartym panelu całe UI przerysowuje się z chmurą — powyżej 60 FPS to tylko mielenie CPU
-            ms = ms.max(16);
-        }
+        // panel ma własny rytm (odroczony viewport), więc tu liczy się tylko chmura
+        let idle = !self.prefs.visible || self.occluded;
+        let ms = if idle { 500 } else { (1000 / self.prefs.fps.clamp(5, 240)).max(1) };
         self.frame_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
         ctx.request_repaint_after(std::time::Duration::from_millis(ms as u64));
+    }
+
+}
+
+impl eframe::App for WidgetApp {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Ok(mut s) = self.st.lock() {
+            s.logic(ctx, frame, self.tray.as_ref());
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let _p = crate::prof::span("ui_total");
+        let open = match self.st.lock() {
+            Ok(mut s) => {
+                s.ui(ui);
+                s.prefs_open
+            }
+            Err(_) => false,
+        };
+        // poza blokadą: przy osadzonych viewportach egui wołałoby callback od razu
+        if open {
+            self.prefs_window(ui.ctx());
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -898,7 +955,9 @@ ENDHDR
     }
 
     fn on_exit(&mut self) {
-        let _ = self.prefs.save();
+        if let Ok(s) = self.st.lock() {
+            let _ = s.prefs.save();
+        }
     }
 }
 
@@ -964,7 +1023,7 @@ fn server_sub(s: &wigner_proto::event::McpServer) -> (String, Color32) {
     }
 }
 
-impl WidgetApp {
+impl State {
     fn open_integrations(&mut self, sel: IntegSel) {
         self.integ_open = true;
         self.select(sel);
