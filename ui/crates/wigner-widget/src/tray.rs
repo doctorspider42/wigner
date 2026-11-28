@@ -21,6 +21,9 @@ pub struct Tray {
     pub visible: CheckMenuItem,
     pub locked: CheckMenuItem,
     rx: Receiver<TrayAction>,
+    /// Ostatnio ustawione: Shell_NotifyIcon kosztuje ~1 ms, więc wołamy tylko przy zmianie.
+    tooltip: std::cell::RefCell<String>,
+    checks: std::cell::Cell<Option<(bool, bool)>>,
 }
 
 /// Ikona rysowana w kodzie: świecąca fioletowo-niebieska kulka.
@@ -96,7 +99,7 @@ impl Tray {
             .with_icon(icon())
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Self { _icon: icon, visible: vis, locked: mov, rx })
+        Ok(Self { _icon: icon, visible: vis, locked: mov, rx, tooltip: Default::default(), checks: Default::default() })
     }
 
     pub fn poll(&self) -> Vec<TrayAction> {
@@ -104,6 +107,18 @@ impl Tray {
     }
 
     pub fn set_tooltip(&self, s: &str) {
-        let _ = self._icon.set_tooltip(Some(s));
+        if *self.tooltip.borrow() != s {
+            let _ = self._icon.set_tooltip(Some(s));
+            *self.tooltip.borrow_mut() = s.to_owned();
+        }
+    }
+
+    /// Ptaszki w menu — też tylko przy zmianie.
+    pub fn set_checks(&self, visible: bool, locked: bool) {
+        if self.checks.get() != Some((visible, locked)) {
+            self.visible.set_checked(visible);
+            self.locked.set_checked(locked);
+            self.checks.set(Some((visible, locked)));
+        }
     }
 }

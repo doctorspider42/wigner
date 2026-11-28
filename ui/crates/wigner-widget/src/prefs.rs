@@ -78,7 +78,7 @@ impl Default for Prefs {
             point_size: 0.012,
             trail: 0.6,
             spin: 0.12,
-            fps: 30,
+            fps: 60,
             style: 0,
             addr: wigner_proto::DEFAULT_ADDR.to_owned(),
         }

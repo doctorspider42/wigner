@@ -179,8 +179,7 @@ impl WidgetApp {
             }
         }
         // checkboxy w menu mają odzwierciedlać stan (mógł się zmienić w preferencjach)
-        tray.visible.set_checked(self.prefs.visible);
-        tray.locked.set_checked(self.prefs.locked);
+        tray.set_checks(self.prefs.visible, self.prefs.locked);
     }
 
     fn autosave(&mut self) {
@@ -302,6 +301,7 @@ impl WidgetApp {
     }
 
     fn prefs_ui(&mut self, ui: &mut egui::Ui) {
+        let _p = crate::prof::span("prefs_ui");
         if self.integ_open {
             self.integrations_ui(ui);
             return;
@@ -313,13 +313,14 @@ impl WidgetApp {
             let right = egui::Rect::from_min_max(egui::pos2(full.min.x + 380.0, full.min.y), full.max);
             ui.scope_builder(egui::UiBuilder::new().max_rect(left).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
                 ui.add_space(((full.height() - 470.0) / 2.0).max(24.0));
+                let _p = crate::prof::span("hero");
                 self.hero_ui(ui, 280.0);
             });
             ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     egui::Frame::new()
                         .inner_margin(egui::Margin { left: 8, right: 48, top: 44, bottom: 40 })
-                        .show(ui, |ui| self.controls_ui(ui, true));
+                        .show(ui, |ui| { let _p = crate::prof::span("controls"); self.controls_ui(ui, true) });
                 });
             });
         } else {
@@ -647,6 +648,17 @@ impl WidgetApp {
                 self.prefs.layer = opts[i];
             }
         });
+        ui.add_space(6.0);
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new("płynność").size(13.0).color(look::DIM))
+                .on_hover_text("klatki na sekundę chmury: więcej = gładziej, ale więcej CPU");
+            ui.add_space(8.0);
+            let opts = [30u32, 60, 120, 240];
+            let cur = opts.iter().position(|&f| f >= self.prefs.fps).unwrap_or(3);
+            if let Some(i) = look::segmented(ui, &["30", "60", "120", "240"], cur, &[true; 4]) {
+                self.prefs.fps = opts[i];
+            }
+        });
         ui.add_space(gap);
 
         // ---------------- MCP
@@ -797,6 +809,8 @@ fn cloud_settings(p: &Prefs) -> CloudSettings {
 
 impl eframe::App for WidgetApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let _p = crate::prof::span("logic");
+        crate::prof::frame(frame.info().cpu_usage);
         // „gdy działa”: na wierzch, kiedy myśli/mówi; chwilę po skończeniu wraca na pulpit (bez migania)
         if self.model.connected.is_some()
             && matches!(assistant::mood_from(&self.model), Mood::Pondering | Mood::Thinking | Mood::Speaking)
@@ -841,7 +855,8 @@ impl eframe::App for WidgetApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::no_frame().show(ui, |ui| self.cloud(ui));
+        let _p = crate::prof::span("ui_total");
+        egui::CentralPanel::no_frame().show(ui, |ui| { let _p = crate::prof::span("cloud"); self.cloud(ui) });
         let ctx = ui.ctx().clone();
         self.prefs_window(&ctx);
         if let Some((path, after)) = &self.screenshot {
@@ -869,7 +884,11 @@ ENDHDR
         // nie co vsync, tylko z limitem — przy 60+ FPS sama chmura brała ~14% GPU.
         // Niewidoczna albo zasłonięta chmura: 2 klatki/s, tylko żeby zauważyć, że znów ją widać.
         let idle = !self.prefs_open && (!self.prefs.visible || self.occluded);
-        let ms = if idle { 500 } else { (1000 / self.prefs.fps.clamp(5, 144)).max(1) };
+        let mut ms = if idle { 500 } else { (1000 / self.prefs.fps.clamp(5, 240)).max(1) };
+        if self.prefs_open {
+            // przy otwartym panelu całe UI przerysowuje się z chmurą — powyżej 60 FPS to tylko mielenie CPU
+            ms = ms.max(16);
+        }
         self.frame_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
         ctx.request_repaint_after(std::time::Duration::from_millis(ms as u64));
     }

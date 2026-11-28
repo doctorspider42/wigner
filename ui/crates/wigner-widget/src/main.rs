@@ -1,12 +1,13 @@
-//! Widget „myślącej chmury” prosto na pulpicie + ikonka w trayu z preferencjami.
+//! Widget â€žmyĹ›lÄ…cej chmuryâ€ť prosto na pulpicie + ikonka w trayu z preferencjami.
 //!
-//!   wigner-widget                 # łączy się z asystentem na 127.0.0.1:47800
-//!   wigner-widget --prefs         # od razu otwórz preferencje
+//!   wigner-widget                 # Ĺ‚Ä…czy siÄ™ z asystentem na 127.0.0.1:47800
+//!   wigner-widget --prefs         # od razu otwĂłrz preferencje
 //!   wigner-widget --addr H:P
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod prof;
 mod look;
 mod prefs;
 mod tray;
@@ -16,14 +17,14 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, WgpuSetup};
 use wigner_cloud::wgpu;
 
-/// Jeden widget na sesję Windows — drugi by dał drugą chmurę i drugą ikonkę w trayu.
-/// Uchwyt mutexa żyje do końca procesu (system go zwolni przy wyjściu).
+/// Jeden widget na sesjÄ™ Windows â€” drugi by daĹ‚ drugÄ… chmurÄ™ i drugÄ… ikonkÄ™ w trayu.
+/// Uchwyt mutexa ĹĽyje do koĹ„ca procesu (system go zwolni przy wyjĹ›ciu).
 #[cfg(windows)]
 fn already_running() -> bool {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
     let name: Vec<u16> = "Local\\WignerWidget\0".encode_utf16().collect();
-    // SAFETY: nazwa zakończona zerem, domyślne atrybuty bezpieczeństwa.
+    // SAFETY: nazwa zakoĹ„czona zerem, domyĹ›lne atrybuty bezpieczeĹ„stwa.
     unsafe {
         let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS
@@ -38,7 +39,7 @@ fn already_running() -> bool {
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     if already_running() {
-        eprintln!("Widget Wigner już chodzi (ikonka w trayu) — nie odpalam drugiego.");
+        eprintln!("Widget Wigner juĹĽ chodzi (ikonka w trayu) â€” nie odpalam drugiego.");
         return Ok(());
     }
 
@@ -48,10 +49,10 @@ fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--addr" => prefs.addr = args.next().expect("--addr wymaga wartości"),
+            "--addr" => prefs.addr = args.next().expect("--addr wymaga wartoĹ›ci"),
             "--prefs" => open_prefs = true,
-            // test: zrzut własnego bufora (z kanałem alfa) po N s i wyjście
-            "--screenshot" => shot = Some((args.next().expect("ścieżka").into(), 5.0)),
+            // test: zrzut wĹ‚asnego bufora (z kanaĹ‚em alfa) po N s i wyjĹ›cie
+            "--screenshot" => shot = Some((args.next().expect("Ĺ›cieĹĽka").into(), 5.0)),
             "-h" | "--help" => {
                 println!("wigner-widget [--addr HOST:PORT] [--prefs]");
                 return Ok(());
@@ -60,8 +61,8 @@ fn main() -> eframe::Result {
         }
     }
 
-    // Przezroczystość na Windows: DX12 + DirectComposition (swapchain z „visuala”).
-    // Zwykły swapchain z HWND (i Vulkan) daje tylko nieprzezroczyste okno.
+    // PrzezroczystoĹ›Ä‡ na Windows: DX12 + DirectComposition (swapchain z â€žvisualaâ€ť).
+    // ZwykĹ‚y swapchain z HWND (i Vulkan) daje tylko nieprzezroczyste okno.
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     if let WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
         setup.instance_descriptor.backends = wgpu::Backends::DX12;
@@ -81,8 +82,8 @@ fn main() -> eframe::Result {
             .with_taskbar(false)
             .with_active(false) // nie kradnij fokusa przy starcie
             .with_window_level(prefs.layer.level())
-            // zawsze startujemy z passthrough: tylko wtedy winit robi okno WS_EX_LAYERED (bez białego tła);
-            // tryb przesuwania włącza potem WinTweaks::set_click_through
+            // zawsze startujemy z passthrough: tylko wtedy winit robi okno WS_EX_LAYERED (bez biaĹ‚ego tĹ‚a);
+            // tryb przesuwania wĹ‚Ä…cza potem WinTweaks::set_click_through
             .with_mouse_passthrough(true),
         renderer: eframe::Renderer::Wgpu,
         multisampling: 0,

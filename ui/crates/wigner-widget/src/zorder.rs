@@ -41,6 +41,22 @@ impl WinTweaks {
             use windows_sys::Win32::UI::WindowsAndMessaging::*;
             // SAFETY: HWND naszego własnego, żywego okna; flagi nie zmieniają pozycji ani fokusa.
             unsafe {
+                // już na spodzie (pod nami tylko niewidoczne okna)? SetWindowPos kosztuje kilka ms — nie wołamy
+                let mut below = GetWindow(h as _, GW_HWNDNEXT);
+                let mut n = 0;
+                while !below.is_null() && IsWindowVisible(below) == 0 && n < 4000 {
+                    below = GetWindow(below, GW_HWNDNEXT);
+                    n += 1;
+                }
+                let desktop = below.is_null() || {
+                    let mut cls = [0u16; 16];
+                    let len = GetClassNameW(below, cls.as_mut_ptr(), cls.len() as i32) as usize;
+                    let c = String::from_utf16_lossy(&cls[..len]);
+                    c == "Progman" || c == "WorkerW"
+                };
+                if desktop {
+                    return;
+                }
                 SetWindowPos(h as _, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             }
         }
