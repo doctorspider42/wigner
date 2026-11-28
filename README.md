@@ -18,6 +18,8 @@
 ![tts](https://img.shields.io/badge/g%C5%82os-Supertonic%203%20%2F%20SAPI-FF6F3C)
 ![mcp](https://img.shields.io/badge/MCP-pc%20%2B%20w%C5%82asne%20serwery-0A7EA4)
 ![vision](https://img.shields.io/badge/widzi-ekran-E040FB)
+![updates](https://img.shields.io/badge/aktualizacje-automatyczne-2EA043)
+![license](https://img.shields.io/badge/licencja-MIT-blue)
 
 <img src="docs/debug-window.png" alt="Okno debug: Claude myśli, chmura cząsteczek w trybie wiru" width="100%">
 
@@ -77,8 +79,11 @@ Do chmury leci **tylko** to, co przejdzie bramkę. Cała reszta zostaje na twoim
 <sub>Powitanie z imieniem do edycji · test mikrofonu · instalacja, w której pył skleja się w kulę · gotowe.</sub>
 
 ```powershell
+git clone https://github.com/doctorspider42/wigner; cd wigner
 cargo build --release --manifest-path ui\Cargo.toml -p wigner-setup; ui\target\release\wigner-setup.exe
 ```
+
+Potrzebujesz Gita, [Rusta](https://rustup.rs) i Pythona 3.12. Resztę instalator dociąga sam.
 
 Zamiast paska postępu jest chmura cząstek: na starcie to rozsypany pył, a z każdym pobranym modułem kolejne drobiny lecą na swoje miejsce. Pięć ekranów:
 1. **Powitanie**: imię asystenta (to, na które będzie reagował) i folder.
@@ -88,6 +93,24 @@ Zamiast paska postępu jest chmura cząstek: na starcie to rozsypany pył, a z k
 5. **Gotowe**: z Windows (skrót w Autostarcie), chmura na pulpicie, na wierzchu, gdy mówi. Do tego skrót **Wigner** w menu Start (`start.ps1 -Widget [-Tts]`).
 
 Bez okna: `wigner-setup --check` wypisuje, co jest, a `--auto` instaluje z obecnymi ustawieniami. Zrzuty bez klikania: `--screen 0..4 [--progress 0.6] --shot plik.pam`. Potrzebny jest Python 3.12 (`py -3.12`), resztę (uv, Ollamę przez winget) instalator dociąga sam.
+
+### 🔄 Aktualizacje same z siebie
+
+Instalacja to zwykły klon tego repo, więc aktualizacja to `git pull` plus przebudowa tylko tego, co się zmieniło:
+
+1. **Widget sprawdza** co 6 godzin (pierwszy raz 90 s po starcie), czy na `origin/main` jest coś nowego (`git fetch` w tle).
+2. **Czeka na ciszę**: aktualizacja rusza dopiero, gdy od 2 minut nikt nie mówi i asystent nie myśli. Nie przerwie ci rozmowy restartem.
+3. **`wigner-setup --update`** kopiuje się do `%TEMP%` (bo `cargo` musi nadpisać jego exe), zamyka stos jak „Zakończ” w trayu i robi `git merge --ff-only`. Potem doinstalowuje zależności, jeśli zmienił się `requirements.txt`, i przebudowuje UI, jeśli zmieniło się coś w `ui/`. Na koniec stawia z powrotem to, co chodziło (z głosem albo bez).
+
+| Sytuacja | Co robi |
+|---|---|
+| już aktualna | nic, kończy w sekundę |
+| lokalne zmiany w plikach repo | **nie rusza**, pisze w logu, co jest zmienione |
+| twoje commity, których nie ma na GitHubie | **nie rusza** (ktoś tu programuje) |
+| asystent rozmawiał w ostatnich 2 min | odkłada (chyba że `--force` albo „aktualizuj teraz”) |
+| błąd budowania | i tak stawia stos ze starym widgetem, błąd ląduje w logu |
+
+W preferencjach, w sekcji **aktualizacje**, widać wersję (hash i data), stan („aktualna” / „jest nowa wersja (3 zmiany)”) oraz przełącznik **automatycznie** i przycisk „aktualizuj teraz”. Log zapisuje się w `data\update.log`, a wynik ostatniej aktualizacji w `data\update.json`. Ręcznie: `ui\target\release\wigner-setup.exe --update [--force]`.
 
 ### Ręcznie
 
@@ -427,7 +450,7 @@ assistant.py ──► events.py ── TCP 127.0.0.1:47800, JSON lines ──�
 | [`wigner-cloud`](ui/crates/wigner-cloud) | `Director` (CPU: nastrój → parametry) + `CloudRenderer` (wgpu). **Zero zależności od egui/okien** |
 | [`wigner-debug`](ui/crates/wigner-debug) | okno debug (eframe) |
 | [`wigner-widget`](ui/crates/wigner-widget) | przezroczysta chmura na pulpicie + tray + preferencje |
-| [`wigner-setup`](ui/crates/wigner-setup) | instalator: 5 ekranów, chmura z pyłu jako postęp, idempotentne kroki (uv, hf, ollama, cargo) |
+| [`wigner-setup`](ui/crates/wigner-setup) | instalator: 5 ekranów, chmura z pyłu jako postęp, idempotentne kroki (uv, hf, ollama, cargo); `--update` robi pull, przebudowę i restart |
 
 `wigner-cloud` ma dwa opcjonalne featury: `egui` (klej `egui_wgpu::CallbackTrait`) i `assistant` (stan asystenta → nastrój i dźwięk). Dzięki temu debug i widget reagują identycznie, a rdzeń renderera dalej nie wie nic o oknach.
 
@@ -558,5 +581,10 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] 6 stylów animacji: chmura, Knight Rider (z głosem KITT-a), orb, halo, fala, galaktyka
 - [x] panel integracji: Hue z parowaniem, Home Assistant, Pamięć, Pliki, własny MCP
 - [x] sterowanie pulpitem: operator na Opusie / sol, ramka „AI steruje”, stop klikiem albo Esc
+- [x] instalator z chmurą z pyłu i automatyczne aktualizacje z GitHuba
 - [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)
 - [ ] więcej komend z UI: wycisz, próg bramki
+
+## 📜 Licencja
+
+[MIT](LICENSE). Bierz, zmieniaj, buduj swojego Wignera.
