@@ -294,7 +294,7 @@ fn hf_hub() -> PathBuf {
     }
 }
 
-fn hidden(c: &mut Command) -> &mut Command {
+pub fn hidden(c: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -581,13 +581,18 @@ impl Worker {
     }
 
     fn cloud(&mut self, root: &Path) -> R {
+        self.build(root, &["wigner-widget", "wigner-debug"])
+    }
+
+    fn build(&mut self, root: &Path, crates: &[&str]) -> R {
         let cargo = which("cargo").ok_or("brak widgetu i brak Rusta (cargo) do zbudowania go")?;
         let tick = Self::watch(Module::Cloud, root.join("ui/target"), 1.0, 0.0, 0.99);
-        self.run_cmd(
-            "cargo build",
-            Command::new(cargo).args(["build", "--release", "-p", "wigner-widget", "-p", "wigner-debug"]).current_dir(root.join("ui")),
-            tick,
-        )
+        let mut c = Command::new(cargo);
+        c.args(["build", "--release"]).current_dir(root.join("ui"));
+        for k in crates {
+            c.args(["-p", k]);
+        }
+        self.run_cmd("cargo build", &mut c, tick)
     }
 
     /// Ustawienia asystenta i widgetu + skróty (menu Start, autostart osobno w `finish`).
@@ -612,6 +617,22 @@ impl Worker {
         self.say("konfiguracja zapisana");
         Ok(())
     }
+}
+
+/// Po `git pull`: doinstaluj zależności Pythona i/lub przebuduj UI (razem z instalatorem —
+/// aktualizacja działa z kopii w %TEMP%, więc exe nie jest zablokowany). Log do data/update.log.
+pub fn refresh(root: &Path, python: bool, ui: bool) -> R {
+    let progress = Arc::new(Mutex::new(Progress::default()));
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(root.join("data/update.log")).ok();
+    let c = Choices { root: root.to_path_buf(), name: String::new(), voice: false, brain: String::new(), mic: None };
+    let mut w = Worker { c, progress, cancel: Arc::new(AtomicBool::new(false)), child: Arc::new(AtomicU32::new(0)), log };
+    if python {
+        w.core(root)?;
+    }
+    if ui {
+        w.build(root, &["wigner-widget", "wigner-debug", "wigner-setup"])?;
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------------------------------ po instalacji

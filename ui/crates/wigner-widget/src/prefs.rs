@@ -62,6 +62,8 @@ pub struct Prefs {
     /// Styl animacji (wigner_cloud::STYLES).
     pub style: u32,
     pub addr: String,
+    /// Sam pobiera i instaluje nowe wersje z GitHuba (gdy asystent nic nie robi).
+    pub auto_update: bool,
 }
 
 impl Default for Prefs {
@@ -81,6 +83,7 @@ impl Default for Prefs {
             fps: 60,
             style: 0,
             addr: wigner_proto::DEFAULT_ADDR.to_owned(),
+            auto_update: true,
         }
     }
 }

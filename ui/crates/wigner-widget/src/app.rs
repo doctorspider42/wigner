@@ -78,6 +78,7 @@ pub struct State {
     /// Ostatnie malowanie chmury na pulpicie / podglądu — każdy renderer liczy własne dt.
     root_painted: Instant,
     preview_painted: Instant,
+    updater: crate::update::Updater,
 }
 
 impl WidgetApp {
@@ -169,6 +170,7 @@ impl State {
             last_occlusion_check: Instant::now(),
             root_painted: Instant::now(),
             preview_painted: Instant::now(),
+            updater: crate::update::Updater::new(),
         }
     }
 
@@ -814,6 +816,51 @@ impl State {
                 _ => {}
             }
         }
+        ui.add_space(gap);
+
+        // ---------------- aktualizacje
+        let st = self.updater.status.lock().map(|s| s.clone()).unwrap_or_default();
+        ui.horizontal(|ui| {
+            look::section(ui, "aktualizacje");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if look::icon_button(ui, look::Icon::Refresh, 26.0, false).on_hover_text("sprawdź teraz").clicked() {
+                    self.updater.check_now();
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            let (dot, text) = if st.updating {
+                (look::ACCENT, "aktualizuję — za chwilę wstanę od nowa".to_owned())
+            } else if st.checking {
+                (look::AMBER, "sprawdzam…".to_owned())
+            } else if let Some(e) = &st.error {
+                (look::RED, e.clone())
+            } else if st.behind > 0 {
+                (look::ACCENT, format!("jest nowa wersja ({} {})", st.behind, if st.behind == 1 { "zmiana" } else { "zmian" }))
+            } else if st.checked.is_some() {
+                (look::GREEN, "aktualna".to_owned())
+            } else {
+                (look::FAINT, "sprawdzę za chwilę".to_owned())
+            };
+            look::dot_chip(ui, &text, true, dot, false);
+            if !st.version.is_empty() {
+                ui.label(egui::RichText::new(&st.version).font(egui::FontId::monospace(11.5)).color(look::FAINT))
+                    .on_hover_text(st.last.as_deref().map(|l| format!("ostatnio: {l}")).unwrap_or_default());
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if look::chip(ui, "↻", "automatycznie", self.prefs.auto_update, look::ACCENT)
+                .on_hover_text("nowe wersje z GitHuba instalują się same, gdy nic nie mówisz")
+                .clicked()
+            {
+                self.prefs.auto_update = !self.prefs.auto_update;
+            }
+            if st.behind > 0 && !st.updating && look::chip(ui, "↓", "aktualizuj teraz", false, look::ACCENT).clicked() {
+                let _ = self.prefs.save();
+                self.updater.spawn_update(true);
+            }
+        });
     }
 }
 
@@ -862,6 +909,8 @@ impl State {
         {
             self.busy_until = now_unix() + 3.0;
         }
+        // aktualizacje: tylko gdy od 2 min cisza (nie przerywamy rozmowy restartem)
+        self.updater.poll(self.prefs.auto_update, now_unix() - self.busy_until > 120.0);
         if self.layer_now() == Layer::Desktop {
             self.win.keep_at_bottom(frame);
         }

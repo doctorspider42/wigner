@@ -13,6 +13,7 @@ mod prof_scopes;
 mod look;
 mod prefs;
 mod tray;
+mod update;
 mod zorder;
 
 use eframe::egui;

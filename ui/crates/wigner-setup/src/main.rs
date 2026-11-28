@@ -1,6 +1,7 @@
 //! Instalator Wignera: „budzenie się z pyłu”. Pięć ekranów (powitanie, moduły, mikrofon,
 //! instalacja, gotowe), a pasek postępu to chmura cząstek sklejająca się w kulę.
 //!
+//!   wigner-setup --update     # git pull + przebudowa + restart (odpala widget co 6 h)
 //!   wigner-setup              # repo = katalog nad exe (ui/target/release), inaczej %LOCALAPPDATA%\Wigner + git clone
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -13,6 +14,7 @@ mod gfx;
 mod look;
 mod mic;
 mod steps;
+mod update;
 
 use eframe::egui;
 
@@ -29,6 +31,20 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    // aktualizacja (odpala ją widget): git pull + przebudowa tego, co się zmieniło, restart stosu
+    if std::env::args().any(|a| a == "--update") {
+        attach_console();
+        let root = std::env::args().skip_while(|a| a != "--root").nth(1).map(Into::into);
+        let force = std::env::args().any(|a| a == "--force");
+        match update::run(root, force) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     // bez okna: --check (co wykryto) / --auto (instalacja z obecnymi ustawieniami, log na stdout)
     if std::env::args().any(|a| a == "--check" || a == "--auto") {
         return headless(std::env::args().any(|a| a == "--auto"));
@@ -47,15 +63,19 @@ fn main() -> eframe::Result {
     eframe::run_native("wigner-setup", options, Box::new(move |cc| Ok(Box::new(app::Setup::new(cc, demo)))))
 }
 
-fn headless(install: bool) -> eframe::Result {
+/// Exe z windows_subsystem nie ma konsoli — podepnij się do konsoli rodzica, żeby println działał.
+fn attach_console() {
     #[cfg(windows)]
     {
-        // exe z windows_subsystem nie ma konsoli — podepnij się do konsoli rodzica, żeby println działał
         unsafe extern "system" {
             fn AttachConsole(pid: u32) -> i32;
         }
         unsafe { AttachConsole(u32::MAX) };
     }
+}
+
+fn headless(install: bool) -> eframe::Result {
+    attach_console();
     let root = steps::find_root().unwrap_or_else(steps::default_root);
     let d = steps::detect(&root);
     println!("root: {}", root.display());
