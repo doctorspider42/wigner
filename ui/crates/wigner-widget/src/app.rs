@@ -79,6 +79,8 @@ pub struct State {
     root_painted: Instant,
     preview_painted: Instant,
     updater: crate::update::Updater,
+    /// Zdarzenie „pokaż preferencje” od drugiej instancji (Alt+Space → Wigner, gdy już chodzi).
+    prefs_signal: usize,
 }
 
 impl WidgetApp {
@@ -173,6 +175,7 @@ impl State {
             root_painted: Instant::now(),
             preview_painted: Instant::now(),
             updater: crate::update::Updater::new(),
+            prefs_signal: crate::prefs_event(),
         }
     }
 
@@ -1065,6 +1068,10 @@ impl State {
             && matches!(assistant::mood_from(&self.model), Mood::Pondering | Mood::Thinking | Mood::Speaking)
         {
             self.busy_until = now_unix() + 3.0;
+        }
+        if crate::prefs_requested(self.prefs_signal) {
+            self.prefs_open = true;
+            ctx.send_viewport_cmd_to(ViewportId::from_hash_of(PREFS_VIEWPORT), ViewportCommand::Focus);
         }
         // aktualizacje: tylko gdy od 2 min cisza (nie przerywamy rozmowy restartem)
         self.updater.poll(self.prefs.auto_update, now_unix() - self.busy_until > 120.0);

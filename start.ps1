@@ -5,6 +5,14 @@
 param([int]$Device = -1, [string]$Venv = "$PSScriptRoot\.venv", [string]$Model = "",
       [switch]$Ui, [switch]$Widget, [switch]$Tts, [ValidateSet("auto", "cuda", "cpu")][string]$TtsDevice = "cpu")
 
+# Już chodzi (np. drugi raz Alt+Space → Wigner)? Zamiast drugiej kopii pokaż ustawienia.
+$busUp = $false
+try { $c = New-Object Net.Sockets.TcpClient; $busUp = $c.ConnectAsync("127.0.0.1", 47800).Wait(300); $c.Close() } catch {}
+if ($busUp -and -not $Ui) {
+    Start-Process "$PSScriptRoot\ui\target\release\wigner-widget.exe" -ArgumentList "--prefs"
+    exit
+}
+
 $py = "$Venv\Scripts\python.exe"
 if (-not (Get-Process ollama -ErrorAction SilentlyContinue)) {
     Start-Process ollama -ArgumentList serve -WindowStyle Hidden

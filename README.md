@@ -11,7 +11,7 @@
 ![whisper](https://img.shields.io/badge/ASR-whisper%20large--v3--turbo-00A67E)
 ![claude](https://img.shields.io/badge/m%C3%B3zg-Claude-D97757)
 ![status](https://img.shields.io/badge/status-POC-orange)
-![gate](https://img.shields.io/badge/trafno%C5%9B%C4%87%20bramki-98%25%20(46%20scen.)-brightgreen)
+![gate](https://img.shields.io/badge/trafno%C5%9B%C4%87%20bramki-96%E2%80%9398%25%20(46%20scen.)-brightgreen)
 ![rust](https://img.shields.io/badge/UI-Rust%202024-000000?logo=rust)
 ![wgpu](https://img.shields.io/badge/GPU-wgpu%2030%20%C2%B7%20compute-5E3AEE)
 ![egui](https://img.shields.io/badge/egui-0.37-1F6FEB)
@@ -61,9 +61,9 @@ Do chmury leci **tylko** to, co przejdzie bramkę. Cała reszta zostaje na twoim
 |---|---|---|---|
 | jedno pytanie tak/nie, próg 0,3 | 89% | 5 | 0 |
 | 4 pytania + weta (`combine()`), próg 0,3 | 91% | 2 | 2 |
-| **+ filtr grzeczności + niższy próg w oknie rozmowy** | **98%** | **0** | **1** |
+| **+ filtr grzeczności + niższy próg w oknie rozmowy** | **96–98%** | **0** | **1–2** |
 
-> ⚠️ Uczciwie: progi dobrane na tych samych scenariuszach, więc to optymistyczne. Prawdziwy test to tydzień z mikrofonem i [data/gate_log.jsonl](data/gate_log.jsonl).
+> ⚠️ Uczciwie: „Kiedy są imieniny Haliny?” siedzi na samym progu (p 0,29–0,31 między przebiegami), więc raz jest 98%, a raz 96%. Progi dobrane na tych samych scenariuszach, więc to optymistyczne. Prawdziwy test to tydzień z mikrofonem i [data/gate_log.jsonl](data/gate_log.jsonl).
 
 ### 🤫 Kiedy Wigner się odzywa (a kiedy gryzie się w język)
 
@@ -128,6 +128,21 @@ Zamiast paska postępu jest chmura cząstek: na starcie to rozsypany pył, a z k
 3. **Mikrofon**: żywy poziom w pierścieniu słupków wokół kuli (WASAPI). Mikrofon zapisuje się po nazwie (`device_name`), a asystent sam dopasuje go do swojego indeksu MME.
 4. **Instalacja**: Wigner mówi, co robi („Uczę się słuchać…”), a postęp to przyrost katalogów, więc działa z uv, hf i ollamą. Każdy krok najpierw sprawdza, czy już stoi, dlatego instalator można puścić drugi raz „na naprawę”. Log idzie do `data\setup.log`, a przy błędzie jest „Ponów”.
 5. **Gotowe**: z Windows (skrót w Autostarcie), chmura na pulpicie, na wierzchu, gdy mówi. Do tego skrót **Wigner** w menu Start (`start.ps1 -Widget [-Tts]`).
+
+**Ile to zajmuje:** ok. 15 GB w folderze aplikacji i ok. 5 GB współdzielone z resztą komputera:
+
+| element | rozmiar | gdzie |
+|---|---|---|
+| `.venv` (asystent, Whisper, bramka) | ~3 GB | folder aplikacji |
+| `.venv-tts` (głos: torch cu124 + Supertonic) | ~5,7 GB | folder aplikacji |
+| build widgetu (`ui\target\release`) | ~2,2 GB | folder aplikacji (same exe to 50 MB, reszta przyspiesza przebudowę przy aktualizacji) |
+| Supertonic 3 + pliki basala | ~0,4 GB | folder aplikacji |
+| Whisper large-v3-turbo | 1,6 GB | cache Hugging Face, wspólny |
+| bramka basal (wagi) | 3,4 GB | Ollama, wspólna |
+
+GGUF bramki (3,4 GB) jest pobierany tylko po to, żeby wczytać go do Ollamy, i zaraz potem idzie do kosza. W trybie Ollamy basal czyta z dysku tylko tokenizer, szablon i kalibrację. Sprawdzone: bramka bez tego pliku daje identyczne p na wszystkich 46 scenach (różnica ≤ 0,01, tyle samo co między dwoma przebiegami z plikiem). Druga instalacja na tym samym komputerze w ogóle go nie pobiera, bo Ollama już ma model.
+
+**Dev bez instalowania:** `ui\target\release\wigner-setup.exe --shortcut` robi sam skrót **Wigner** w menu Start, wskazujący na to repo. PowerToys Run (Alt+Space) i wyszukiwarka Windows od razu go widzą. Gdy Wigner już chodzi, ten sam skrót nie odpala drugiej kopii, tylko otwiera ustawienia.
 
 Bez okna: `wigner-setup --check` wypisuje, co jest, a `--auto` instaluje z obecnymi ustawieniami. Zrzuty bez klikania: `--screen 0..4 [--progress 0.6] --shot plik.pam`. Potrzebny jest Python 3.12 (`py -3.12`), resztę (uv, Ollamę przez winget) instalator dociąga sam.
 

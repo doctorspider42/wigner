@@ -231,14 +231,18 @@ pub fn is_present(root: &Path, m: Module) -> bool {
     match m {
         Module::Core => root.join(".venv/Scripts/basal-serve.exe").is_file() && py_ok(&py(root), "import faster_whisper, silero_vad, sounddevice, httpx"),
         Module::Ear => py_ok(&py(root), "from faster_whisper.utils import download_model; download_model('large-v3-turbo', local_files_only=True)"),
-        Module::Gate => {
-            root.join(BASAL_DIR).join(BASAL_GGUF).metadata().is_ok_and(|m| m.len() > 1_000_000_000) && ollama_has(BASAL_OLLAMA)
-        }
+        // wagi siedzą w Ollamie; w katalogu wystarczą tokenizer, szablon i kalibracja (GGUF idzie do kosza po `ollama create`)
+        Module::Gate => basal_meta_ok(&root.join(BASAL_DIR)) && ollama_has(BASAL_OLLAMA),
         Module::Voice => {
             dir_size(&root.join("models/supertonic3")) > 100_000_000 && py_ok(&py_tts(root), "import supertonic, torch")
         }
         Module::Cloud => root.join("ui/target/release/wigner-widget.exe").is_file(),
     }
+}
+
+/// Pliki basala potrzebne w trybie Ollamy (bez wag — te są w Ollamie).
+fn basal_meta_ok(dir: &Path) -> bool {
+    BASAL_FILES.iter().filter(|f| **f != BASAL_GGUF).all(|f| dir.join(f).is_file())
 }
 
 fn ollama_exe() -> Option<PathBuf> {
@@ -512,12 +516,16 @@ impl Worker {
 
     fn gate(&mut self, root: &Path) -> R {
         let dir = root.join(BASAL_DIR);
-        if !dir.join(BASAL_GGUF).metadata().is_ok_and(|m| m.len() > 1_000_000_000) {
-            let hf = root.join(".venv/Scripts/hf.exe");
-            let tick = Self::watch(Module::Gate, dir.clone(), Module::Gate.gb(), 0.0, 0.9);
+        let hf = root.join(".venv/Scripts/hf.exe");
+        // Ollama już ma model (np. druga instalacja na tym komputerze) → wystarczą małe pliki, bez 3,4 GB wag
+        let have_model = ollama_exe().is_some() && ollama_has(BASAL_OLLAMA);
+        let gguf_ok = dir.join(BASAL_GGUF).metadata().is_ok_and(|m| m.len() > 1_000_000_000);
+        if !basal_meta_ok(&dir) || (!have_model && !gguf_ok) {
+            let files: Vec<&str> = BASAL_FILES.iter().copied().filter(|f| !have_model || *f != BASAL_GGUF).collect();
+            let tick = Self::watch(Module::Gate, dir.clone(), if have_model { 0.01 } else { Module::Gate.gb() }, 0.0, 0.9);
             self.run_cmd(
-                "basal GGUF",
-                Command::new(hf).args(["download", BASAL_REPO]).args(BASAL_FILES).arg("--local-dir").arg(&dir).current_dir(root),
+                "basal",
+                Command::new(&hf).args(["download", BASAL_REPO]).args(&files).arg("--local-dir").arg(&dir).current_dir(root),
                 tick,
             )?;
         }
@@ -539,6 +547,14 @@ impl Worker {
         }
         if !ollama_has(BASAL_OLLAMA) {
             self.run_cmd("ollama create", Command::new(&ollama).args(["create", BASAL_OLLAMA, "-f", "Modelfile.Q5_K_M"]).current_dir(&dir), |w| w.frac(Module::Gate, 0.95))?;
+        }
+        // Ollama ma własną kopię wag, basal w trybie Ollamy czyta stąd tylko tokenizer i kalibrację:
+        // GGUF to 3,4 GB podwójnie na dysku — do kosza
+        if ollama_has(BASAL_OLLAMA) && dir.join(BASAL_GGUF).is_file() {
+            match std::fs::remove_file(dir.join(BASAL_GGUF)) {
+                Ok(()) => self.say("GGUF usunięty — wagi są w Ollamie"),
+                Err(e) => self.say(&format!("nie usunąłem GGUF: {e}")),
+            }
         }
         Ok(())
     }
@@ -661,6 +677,14 @@ fn shortcut(lnk: &Path, root: &Path, tts: bool) -> Result<(), String> {
     );
     let st = hidden(Command::new("powershell").args(["-NoProfile", "-Command", &ps])).status().map_err(|e| e.to_string())?;
     if st.success() { Ok(()) } else { Err("PowerShell nie zapisał skrótu".into()) }
+}
+
+/// Sam skrót „Wigner” w menu Start dla tego repo — bez instalowania (np. dev: Alt+Space w PowerToys Run).
+/// Głos (`-Tts`), jeśli jest `.venv-tts`. Gdy Wigner już chodzi, ten sam skrót otwiera ustawienia (start.ps1).
+pub fn start_menu_shortcut(root: &Path) -> Result<PathBuf, String> {
+    let lnk = start_menu().join("Wigner.lnk");
+    shortcut(&lnk, root, py_tts(root).is_file())?;
+    Ok(lnk)
 }
 
 /// Opcje z ostatniego ekranu: autostart, chmura widoczna, na wierzchu gdy mówi.

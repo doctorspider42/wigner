@@ -2,6 +2,7 @@
 //! instalacja, gotowe), a pasek postępu to chmura cząstek sklejająca się w kulę.
 //!
 //!   wigner-setup --update     # git pull + przebudowa + restart (odpala widget co 6 h)
+//!   wigner-setup --shortcut   # tylko skrót „Wigner” w menu Start dla tego repo (dev: Alt+Space w PowerToys Run)
 //!   wigner-setup              # repo = katalog nad exe (ui/target/release), inaczej %LOCALAPPDATA%\Wigner + git clone
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -31,6 +32,19 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    // sam skrót w menu Start dla repo, w którym leży exe (dev bez instalowania: Alt+Space → Wigner)
+    if std::env::args().any(|a| a == "--shortcut") {
+        attach_console();
+        let root = steps::find_root().ok_or_else(|| eframe::Error::AppCreation("nie znalazłem repo Wignera nad exe".into()))?;
+        match steps::start_menu_shortcut(&root) {
+            Ok(lnk) => println!("skrót: {} → {}", lnk.display(), root.join("start.ps1").display()),
+            Err(e) => {
+                eprintln!("skrót: {e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     // aktualizacja (odpala ją widget): git pull + przebudowa tego, co się zmieniło, restart stosu
     if std::env::args().any(|a| a == "--update") {
         attach_console();

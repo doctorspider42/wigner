@@ -39,9 +39,45 @@ fn already_running() -> bool {
     false
 }
 
+/// „Pokaż preferencje” między procesami: drugi widget (np. z Alt+Space → Wigner) nie startuje,
+/// tylko zapala to zdarzenie, a pierwszy otwiera panel. Zwraca uchwyt jako usize (HANDLE nie jest Send).
+#[cfg(windows)]
+pub fn prefs_event() -> usize {
+    use windows_sys::Win32::System::Threading::CreateEventW;
+    let name: Vec<u16> = "Local\\WignerWidgetPrefs\0".encode_utf16().collect();
+    // SAFETY: nazwa zakończona zerem; auto-reset, początkowo zgaszone
+    unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) as usize }
+}
+
+#[cfg(not(windows))]
+pub fn prefs_event() -> usize {
+    0
+}
+
+/// Czy ktoś zapalił „pokaż preferencje” (nie blokuje; auto-reset gasi je od razu).
+#[cfg(windows)]
+pub fn prefs_requested(h: usize) -> bool {
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    // SAFETY: uchwyt z CreateEventW żyje do końca procesu; timeout 0 = tylko sprawdź
+    h != 0 && unsafe { WaitForSingleObject(h as _, 0) } == 0
+}
+
+#[cfg(not(windows))]
+pub fn prefs_requested(_h: usize) -> bool {
+    false
+}
+
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     if already_running() {
+        // już chodzi — jeśli chciano preferencji, poproś pierwszy widget, żeby je pokazał
+        if std::env::args().any(|a| a == "--prefs") {
+            #[cfg(windows)]
+            unsafe {
+                windows_sys::Win32::System::Threading::SetEvent(prefs_event() as _);
+            }
+            return Ok(());
+        }
         eprintln!("Widget Wigner juĹĽ chodzi (ikonka w trayu) â€” nie odpalam drugiego.");
         return Ok(());
     }
