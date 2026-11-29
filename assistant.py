@@ -44,7 +44,10 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 
 def log(icon: str, msg: str):
-    print(f"{time.strftime('%H:%M:%S')} {icon} {msg}", flush=True)
+    try:
+        print(f"{time.strftime('%H:%M:%S')} {icon} {msg}", flush=True)
+    except (OSError, ValueError):
+        pass   # konsola rodzica zniknęła (np. odpalony z aktualizatora) — log i tak idzie na szynę
     events.bus.emit("log", icon=icon.strip(), msg=msg)
 
 
@@ -1179,7 +1182,10 @@ class Assistant:
         elif c == "stop_takeover":
             self.stop_takeover(str(cmd.get("why") or "?"))
         elif c == "shutdown":
-            self.shutdown()
+            try:
+                self.shutdown()
+            finally:
+                os._exit(0)   # cokolwiek się wywali po drodze — „Zakończ” ma zakończyć
         elif c == "add_reminder":
             text = str(cmd.get("text", "")).strip()
             if not text:

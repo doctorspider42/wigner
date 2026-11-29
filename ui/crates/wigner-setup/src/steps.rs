@@ -694,7 +694,8 @@ pub fn launch(root: &Path, tts: bool, prefs: bool) -> Result<(), String> {
     if tts {
         c.arg("-Tts");
     }
-    hidden(&mut c).current_dir(root).spawn().map(|_| ()).map_err(|e| e.to_string())
+    // bez dziedziczenia konsoli/strumieni: aktualizator mógł się podpiąć pod konsolę, która zaraz zniknie
+    hidden(&mut c).current_dir(root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Ile GB do pobrania przy tych wyborach.
