@@ -87,7 +87,12 @@ Bramka czasem się pomyli i przemilczy prośbę. Wtedy nie trzeba jej powtarzać
 > 🧑 „Wigner?”<br>
 > 🤖 „Sorry, nie załapałem, że to do mnie. Już gaszę.”
 
-Asystent pamięta, co bramka odrzuciła w ostatniej minucie. Samo imię („Wigner?”, „Wigner, halo?”, „słyszysz?”) daje mózgowi znać: ta prośba była do ciebie, zrób ją teraz. Kiedy nic nie przepadło albo już odpowiedział, mówi tylko „Słucham?”. Sprawdzone na prawdziwym Claudzie: **4/4** (przegapione pytanie, przegapiony minutnik, samo wołanie w ciszy, wołanie po już obsłużonej prośbie).
+Asystent pamięta, co w ostatniej minucie przemilczał: i to, co odrzuciła bramka, i to, na co sam mózg odpowiedział `[CISZA]`. Wołanie („Wigner?”, „Wigner, halo?”, „Wignar, w sensie ty”, „to było do ciebie”) daje mózgowi znać: ta prośba była do ciebie, zrób ją teraz. Kiedy nic nie przepadło albo już odpowiedział, mówi tylko „Słucham?”. Sprawdzone na prawdziwym Claudzie: **4/4** (przegapione pytanie, przegapiony minutnik, samo wołanie w ciszy, wołanie po już obsłużonej prośbie).
+
+Whisper potrafi zrobić z „zgasisz mi światło” coś w rodzaju **„zgadzisz mi się wiatrmo”**. Mózg czyta taki bełkot „na głos w myślach” i dopasowuje go do tego, co umie zrobić. Jeśli jest jedno sensowne odczytanie, wykonuje je i mówi, co zrozumiał. Bełkot bez sensu i bez imienia dalej kończy się `[CISZA]`. Powtórka prawdziwej wpadki z logów: **3/3**.
+
+> 🧑 „Zgadzisz mi się wiatrmo?”<br>
+> 🤖 „Gaszę światło.”
 
 Podnoszenie progu nic nie dawało: przy 0,45 bramka gubiła prawdziwe dopytania („Czekaj, ile tych żółtek?” ma p = 0,39), a grzeczności i tak miały 0,3–0,6. Dlatego zamiast progu jest filtr i osobny tryb rozmowy.
 

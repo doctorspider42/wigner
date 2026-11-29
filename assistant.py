@@ -195,7 +195,9 @@ GREETINGS = {"hej", "ej", "okej", "ok", "halo", "sluchaj", "no", "a", "dobra"}
 
 
 # „Wigner?”, „Wigner, halo?”, „Wigner, słyszysz?” — samo wołanie, bez treści
-CALL_WORDS = GREETINGS | {"i", "co", "ty", "tam", "jestes", "slyszysz", "sluchasz", "prosze", "no", "hallo", "halo", "noo"}
+CALL_WORDS = GREETINGS | {"i", "co", "ty", "tam", "jestes", "slyszysz", "sluchasz", "prosze", "no", "hallo", "halo", "noo",
+                          "w", "sensie", "ciebie", "tobie", "do", "to", "bylo", "mowie", "mowilem", "mowilam",
+                          "chodzi", "chodzilo", "mi", "o", "tez", "ze", "wlasnie", "przeciez"}
 RECALL_S = 60.0   # tyle sekund wstecz szukamy prośby, którą bramka odrzuciła
 
 
@@ -506,10 +508,10 @@ class Assistant:
                 # „zgaś światło” → (bramka: nie do mnie) → „Wigner?” = to było do ciebie, zrób to
                 self.route = (f"samo wołanie po imieniu („{text}”) — człowiek woła Cię, bo pewnie przed chwilą "
                               "nie zareagowałeś na jego prośbę")
-                if missed:
-                    self.route += (". Niedawno klasyfikator uznał za „nie do Ciebie”: "
-                                   + "; ".join(f"„{txt}” ({ago:.0f} s temu)" for ago, txt in missed))
-                log("  ", f"↩️ samo imię — mózg sprawdzi, czy nie przegapiłem prośby ({len(missed)} odrzuconych w {RECALL_S:.0f} s)")
+                log("  ", f"↩️ samo wołanie — mózg sprawdzi, czy nie przegapiłem prośby ({len(missed)} przemilczanych w {RECALL_S:.0f} s)")
+            if missed:
+                self.route += (". Przed chwilą przemilczałeś (uznane za „nie do Ciebie”): "
+                               + "; ".join(f"„{txt}” ({ago:.0f} s temu)" for ago, txt in missed))
             self.missed = []
             threading.Thread(target=self.respond, daemon=True).start()
             return
@@ -553,6 +555,7 @@ class Assistant:
             self.missed = [m for m in getattr(self, "missed", []) if line.t - m[0] <= RECALL_S] + [(line.t, text)]
         if v.directed:
             self.missed = []
+            self.heard = (line.t, text)
             self.route = (f"okno rozmowy ({conv:.0f} s po Twojej odpowiedzi), klasyfikator p={v.p:.2f}" if conv is not None
                           else f"klasyfikator bez imienia, p={v.p:.2f} przy progu {thr} — "
                           + ("pewne" if v.p >= 0.6 else "niepewne, łatwo o pomyłkę"))
@@ -625,6 +628,10 @@ class Assistant:
             self.store.add(f"{spoken} [przerwane przez człowieka]".strip(), who="asystent")
         elif stream.silent:
             log("🤐", f"Claude uznał, że to nie do niego ({secs} s)")
+            # gdyby człowiek zaraz dodał „Wigner, to do ciebie” — mózg dostanie to zdanie z powrotem
+            if getattr(self, "heard", None):
+                self.missed = getattr(self, "missed", []) + [self.heard]
+                self.heard = None
         elif spoken:
             log("🤖", f"{spoken}   (Claude: pierwsze słowo {info.get('ttft_s')} s, całość {secs} s, {info.get('mode')})")
             self.store.add(spoken, who="asystent")
