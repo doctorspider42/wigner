@@ -94,6 +94,8 @@ Whisper potrafi zrobić z „zgasisz mi światło” coś w rodzaju **„zgadzis
 > 🧑 „Zgadzisz mi się wiatrmo?”<br>
 > 🤖 „Gaszę światło.”
 
+W oknie rozmowy (12 s po odpowiedzi) bramka nie ma szans na bełkocie: „jednak zaświeć z powrotem” Whisper zapisał jako **„Właś wiedziałeś po obrotach”** (p = 0.05). Dlatego, gdy Whisper sam jest niepewny (średni logprob poniżej -0,8, zmierzone na 100 nagraniach), a słów jest co najmniej dwa, decyzję podejmuje mózg z adnotacją: „zaraz po akcji taki bełkot to najczęściej jej cofnięcie”. Wyraźne „Dupa.” (-0,57) dalej odpada na bramce. Test na prawdziwym Claudzie, dwa przebiegi po **4/4**: przekręcone „jednak zaświeć” zapala z powrotem, a szum i bełkot bez związku (też zaraz po zgaszeniu) kończą się `[CISZA]`.
+
 Podnoszenie progu nic nie dawało: przy 0,45 bramka gubiła prawdziwe dopytania („Czekaj, ile tych żółtek?” ma p = 0,39), a grzeczności i tak miały 0,3–0,6. Dlatego zamiast progu jest filtr i osobny tryb rozmowy.
 
 **Pełny pipeline na scence audio** (7 wypowiedzi: rozmowa przy kawie → komendy → mruczenie → dopytka): **7/7** dobrych decyzji.

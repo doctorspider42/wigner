@@ -88,6 +88,8 @@ def transcribe(model, audio: np.ndarray, context: str | None = None) -> str:
     segs, _ = model.transcribe(audio, language="pl", beam_size=1, condition_on_previous_text=False,
                                no_speech_threshold=0.6, initial_prompt=context or None)
     segs = list(segs)
+    # pewność Whispera (najsłabszy kawałek): bełkot ma ~-1, wyraźna mowa ~-0,3 — patrz UNSURE_LP
+    transcribe.last_lp = min((s.avg_logprob for s in segs), default=0.0)
     text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.8).strip()
     raw = " ".join(s.text.strip() for s in segs).strip()
     why = None
@@ -200,6 +202,10 @@ CALL_WORDS = GREETINGS | {"i", "co", "ty", "tam", "jestes", "slyszysz", "sluchas
                           "w", "sensie", "ciebie", "tobie", "do", "to", "bylo", "mowie", "mowilem", "mowilam",
                           "chodzi", "chodzilo", "mi", "o", "tez", "ze", "wlasnie", "przeciez"}
 RECALL_S = 60.0   # tyle sekund wstecz szukamy prośby, którą bramka odrzuciła
+# W oknie rozmowy bramka nie ma szans na bełkocie („jednak zaświeć” → „Właś wiedziałeś po obrotach”, p=0.05).
+# Jak Whisper sam jest niepewny, a słów jest kilka, decyzję oddajemy mózgowi — on czyta po brzmieniu,
+# a na szum mówi [CISZA]. Pomiar na 100 nagraniach: bełkotliwe polecenia ~-1,0, wyraźne „Dupa.” -0,57.
+UNSURE_LP = -0.8
 # Tryb debug w widgecie: ile może trwać etap, zanim podświetli go na czerwono [s]
 STAGE_BUDGET = {"whisper": 1.0, "bramka": 1.0, "kolejka": 0.5, "mózg": 3.0, "skrót": 0.2, "głos": 1.5, "akcja": 1.0}
 WARM_EVERY_S = 60.0          # co tyle sprawdzamy, czy coś nie stygnie
@@ -568,6 +574,18 @@ class Assistant:
             f.write(json.dumps({"t": line.t, "text": text, "p": v.p, "signals": s,
                                 "context": [(round(line.t - h.t), h.who, h.text) for h in history]},
                                ensure_ascii=False) + "\n")
+        lp = getattr(transcribe, "last_lp", 0.0)
+        if not v.directed and conv is not None and lp < UNSURE_LP and len(norm_words(text)) >= 2:
+            log("  ", f"↪️ okno rozmowy + niepewny Whisper (pewność {lp:.2f}) — niech mózg oceni po brzmieniu")
+            self.heard = (line.t, text)
+            self.route = (f"okno rozmowy ({conv:.0f} s po Twojej odpowiedzi), klasyfikator odrzucił (p={v.p:.2f}), "
+                          f"ale rozpoznawanie mowy było bardzo niepewne ({lp:.2f}) — to może być przekręcony dalszy ciąg "
+                          "rozmowy. Zaraz po Twojej akcji (zgaszenie, pauza, minutnik) taki bełkot to najczęściej jej "
+                          "cofnięcie albo poprawka („jednak zapal”, „z powrotem”, „nie, w salonie”) — szukaj w nim brzmienia "
+                          "takich słów. Jeśli coś takiego słychać, zrób to; jeśli to zwykły szum albo coś bez związku — "
+                          f"{brain.SILENT}")
+            threading.Thread(target=self.respond, daemon=True).start()
+            return
         if not v.directed:
             self.missed = [m for m in getattr(self, "missed", []) if line.t - m[0] <= RECALL_S] + [(line.t, text)]
         if v.directed:
