@@ -12,6 +12,24 @@ use crate::prefs::{Layer, Prefs};
 use crate::tray::{Tray, TrayAction};
 
 const PREFS_VIEWPORT: &str = "wigner-prefs";
+
+/// Co pokazuje kula w preferencjach: to, co chmura na pulpicie, pokaz wszystkich stanów po kolei,
+/// albo jeden stan na sztywno — żeby obejrzeć styl „jak myśli / mówi”, zanim się go wybierze.
+#[derive(Clone, Copy, PartialEq)]
+enum PreviewMode {
+    Live,
+    Show,
+    Fixed(Mood),
+}
+
+/// Pokaz: (nastrój, podpis, ile sekund). „Rozumie” (Whisper + bramka) jest krótkim przejściem do „myśli”.
+const SHOW: [(Mood, &str, f32); 5] = [
+    (Mood::Idle, "czeka", 4.0),
+    (Mood::Hearing, "słucha", 3.0),
+    (Mood::Pondering, "rozumie", 1.5),
+    (Mood::Thinking, "myśli", 3.5),
+    (Mood::Speaking, "mówi", 5.5),
+];
 /// Rytm panelu preferencji (podgląd chmury); wejście (mysz, klawisze) i tak przerysowuje od razu.
 const PREFS_FRAME_MS: u64 = 33;
 /// Promień „chwytliwej” części chmury jako ułamek boku kwadratu.
@@ -78,6 +96,11 @@ pub struct State {
     /// Ostatnie malowanie chmury na pulpicie / podglądu — każdy renderer liczy własne dt.
     root_painted: Instant,
     preview_painted: Instant,
+    /// Podgląd w preferencjach ma własnego reżysera (udawany nastrój), chmura na pulpicie — swojego.
+    preview_mode: PreviewMode,
+    preview_dir: Director,
+    preview_stage: usize,
+    preview_stage_t: f32,
     updater: crate::update::Updater,
     /// Zdarzenie „pokaż preferencje” od drugiej instancji (Alt+Space → Wigner, gdy już chodzi).
     prefs_signal: usize,
@@ -174,6 +197,18 @@ impl State {
             last_occlusion_check: Instant::now(),
             root_painted: Instant::now(),
             preview_painted: Instant::now(),
+            // WIGNER_PREVIEW=czeka|słucha|myśli|mówi|żywo — do zrzutów ekranu w konkretnym stanie
+            preview_mode: match std::env::var("WIGNER_PREVIEW").as_deref() {
+                Ok("czeka") => PreviewMode::Fixed(Mood::Idle),
+                Ok("słucha") | Ok("slucha") => PreviewMode::Fixed(Mood::Hearing),
+                Ok("myśli") | Ok("mysli") => PreviewMode::Fixed(Mood::Thinking),
+                Ok("mówi") | Ok("mowi") => PreviewMode::Fixed(Mood::Speaking),
+                Ok("żywo") | Ok("zywo") => PreviewMode::Live,
+                _ => PreviewMode::Show,
+            },
+            preview_dir: Director::default(),
+            preview_stage: 0,
+            preview_stage_t: 0.0,
             updater: crate::update::Updater::new(),
             prefs_signal: crate::prefs_event(),
         }
@@ -428,10 +463,89 @@ impl State {
     }
 
     /// Kula, imię (edytowane w miejscu) i mikrofon.
+    /// Klatka dla kuli w preferencjach: na żywo (jak pulpit) albo z udawanego nastroju.
+    fn preview_frame(&mut self, dt: f32) -> Option<wigner_cloud::CloudFrame> {
+        let mood = match self.preview_mode {
+            PreviewMode::Live => return self.cloud_frame,
+            PreviewMode::Fixed(m) => m,
+            PreviewMode::Show => {
+                self.preview_stage_t += dt;
+                if self.preview_stage_t >= SHOW[self.preview_stage].2 {
+                    let leaving = SHOW[self.preview_stage].0;
+                    self.preview_stage = (self.preview_stage + 1) % SHOW.len();
+                    self.preview_stage_t = 0.0;
+                    // te same kopnięcia co na żywo: ktoś zaczął mówić, bramka puściła, odpowiedź skończona
+                    match (leaving, SHOW[self.preview_stage].0) {
+                        (_, Mood::Hearing) => self.preview_dir.kick(0.25),
+                        (_, Mood::Thinking) => self.preview_dir.kick(0.8),
+                        (Mood::Speaking, _) => self.preview_dir.kick(0.6),
+                        _ => {}
+                    }
+                }
+                SHOW[self.preview_stage].0
+            }
+        };
+        let t = self.started.elapsed().as_secs_f32();
+        // mówi: reżyser sam udaje obwiednię głosu; słucha: „ktoś mówi” do mikrofonu, ciszej
+        let audio = match mood {
+            Mood::Speaking => None,
+            Mood::Hearing => Some(wigner_cloud::synth_speech(t * 0.9 + 3.0) * 0.6),
+            _ => Some(0.0),
+        };
+        Some(self.preview_dir.step(dt, mood, audio))
+    }
+
+    /// Przełącznik pod kulą: pokaz / czeka / słucha / myśli / mówi / na żywo.
+    fn preview_switch(&mut self, ui: &mut egui::Ui) {
+        let opts: [(&str, PreviewMode); 6] = [
+            ("pokaz", PreviewMode::Show),
+            ("czeka", PreviewMode::Fixed(Mood::Idle)),
+            ("słucha", PreviewMode::Fixed(Mood::Hearing)),
+            ("myśli", PreviewMode::Fixed(Mood::Thinking)),
+            ("mówi", PreviewMode::Fixed(Mood::Speaking)),
+            ("na żywo", PreviewMode::Live),
+        ];
+        // w pokazie podświetlamy też stan, który właśnie leci
+        let showing = SHOW[self.preview_stage].0;
+        let font = egui::FontId::proportional(12.5);
+        let galleys: Vec<_> = opts.iter().map(|(l, _)| ui.painter().layout_no_wrap((*l).to_owned(), font.clone(), look::TEXT)).collect();
+        let gap = 14.0;
+        let total: f32 = galleys.iter().map(|g| g.size().x).sum::<f32>() + gap * (opts.len() - 1) as f32;
+        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+        let mut x = row.center().x - total / 2.0;
+        for ((label, mode), g) in opts.iter().zip(galleys) {
+            let w = g.size().x;
+            let rect = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, row.height()));
+            let resp = ui.interact(rect, ui.scope_id().with(("preview", *label)), egui::Sense::click());
+            let on = self.preview_mode == *mode;
+            let live_stage = self.preview_mode == PreviewMode::Show && *mode == PreviewMode::Fixed(showing)
+                || (self.preview_mode == PreviewMode::Show && showing == Mood::Pondering && *label == "myśli");
+            let col = if on { look::ACCENT } else if live_stage { look::TEXT2 } else if resp.hovered() { look::DIM } else { look::FAINT };
+            ui.painter().text(egui::pos2(x, row.center().y), egui::Align2::LEFT_CENTER, *label, font.clone(), col);
+            if on || live_stage {
+                let y = row.bottom() - 2.0;
+                ui.painter().line_segment([egui::pos2(x, y), egui::pos2(x + w, y)], egui::Stroke::new(1.2, col));
+            }
+            if resp.clicked() && !on {
+                self.preview_mode = *mode;
+                self.preview_stage = 0;
+                self.preview_stage_t = 0.0;
+            }
+            resp.on_hover_text(match mode {
+                PreviewMode::Show => "podgląd przechodzi przez wszystkie stany po kolei",
+                PreviewMode::Live => "podgląd = to, co teraz robi chmura na pulpicie",
+                _ => "podgląd na sztywno w tym stanie",
+            });
+            x += w + gap;
+        }
+    }
+
     fn hero_ui(&mut self, ui: &mut egui::Ui, orb: f32) {
         let connected = self.model.connected.is_some();
         // podgląd = prawdziwa chmura z GPU (osobne cząstki, te same ustawienia i nastrój), nie atrapa
-        match (&self.render_state, self.cloud_frame) {
+        let dt = self.preview_painted.elapsed().as_secs_f32().min(0.1);
+        let preview = if self.render_state.is_some() { self.preview_frame(dt) } else { None };
+        match (&self.render_state, preview) {
             (Some(rs), Some(frame)) => {
                 let settings = cloud_settings(&self.prefs);
                 if !egui_glue::has_slot(rs, 1) {
@@ -439,9 +553,10 @@ impl State {
                 }
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(orb, orb), egui::Sense::hover());
                 let mut frame = frame;
-                frame.dt = self.preview_painted.elapsed().as_secs_f32();
+                frame.dt = dt;
                 self.preview_painted = Instant::now();
                 egui_glue::paint_slot(ui, rect, frame, &settings, 1);
+                self.preview_switch(ui);
             }
             _ => {
                 let alive = connected && assistant::mood_from(&self.model) != Mood::Dormant;

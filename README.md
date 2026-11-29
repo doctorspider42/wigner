@@ -240,6 +240,9 @@ Przy okazji poprawiłem poświatę wszystkich stylów. Wcześniej brała 4 prób
 Okno preferencji wygląda jak z końcówki XXI wieku. Jest ciemne szkło i neonowa poświata w kolorach chmury, a podpisów prawie nie ma, bo kontrolki mówią same za siebie. Wszystko jest rysowane ręcznie w egui ([look.rs](ui/crates/wigner-widget/src/look.rs)): pigułki, kropki głosów (niebieskie męskie, różowe żeńskie), cienkie suwaki ze świecącą gałką i oddychająca kula. Projekt powstał najpierw jako makieta, a potem przeszedł do Rusta 1:1.
 
 - **Lewa strona:** kula, imię (edytujesz je w miejscu, zapis po wyjściu z pola) i pigułka mikrofonu z menu urządzeń.
+- **Podgląd stanów** pod kulą: **pokaz · czeka · słucha · myśli · mówi · na żywo**. Domyślnie leci pokaz, czyli kula sama przechodzi przez wszystkie stany po kolei, z tymi samymi „kopnięciami” co na żywo i udawanym głosem. Widać więc, jak styl wygląda, kiedy asystent myśli albo mówi, zanim się go wybierze. Kliknięcie stanu przypina go na sztywno, a „na żywo” pokazuje to, co robi chmura na pulpicie. Podgląd ma własnego reżysera i chmury na pulpicie nie rusza.
+
+  <img src="docs/preview-states.png" alt="Podgląd w preferencjach: Knight Rider czeka, słucha, myśli, mówi (głos KITT-a)" width="100%">
 - **Mózg:** Claude | Codex, model, ✦ myślenie.
 - **Głos:** kropka = głos, ▶ = odsłuch, do tego tempo i jakość.
 - **Chmura:** sześć suwaków (m.in. wielkość na pulpicie w px), żetony widoczna / napisy / przypnij i przełącznik **na wierzchu: nigdy · gdy myśli i mówi · zawsze**. W trybie „gdy myśli i mówi” chmura siedzi na pulpicie i wyskakuje nad okna tylko na czas odpowiedzi, a ~3 s po niej wraca. Animacja ma miękką granicę i gaśnie przy krawędziach, więc nic nie wychodzi poza kadr.

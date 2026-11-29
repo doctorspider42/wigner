@@ -15,6 +15,6 @@ pub mod assistant;
 #[cfg(feature = "egui")]
 pub mod egui_glue;
 
-pub use director::{CloudFrame, Director, Look, Mood};
+pub use director::{synth_speech, CloudFrame, Director, Look, Mood};
 pub use gpu::{CloudRenderer, CloudSettings, RenderStats, STYLES};
 pub use wgpu;

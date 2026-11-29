@@ -258,7 +258,7 @@ impl Director {
 }
 
 /// Udawana obwiednia mowy: sylaby ~4-6 Hz, frazy ~0.5 Hz.
-fn synth_speech(t: f32) -> f32 {
+pub fn synth_speech(t: f32) -> f32 {
     use std::f32::consts::TAU;
     let syll = (t * TAU * 3.7).sin() * 0.6 + (t * TAU * 5.9 + 1.3).sin() * 0.4;
     let phrase = 0.55 + 0.45 * (t * TAU * 0.45).sin();
