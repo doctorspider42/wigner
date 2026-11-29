@@ -36,12 +36,14 @@ pub struct CloudSettings {
     pub time_scale: f32,
     /// Zatrzymaj symulację (render dalej idzie).
     pub paused: bool,
-    /// Styl animacji: 0 chmura, 1 Knight Rider, 2 orb, 3 halo, 4 fala, 5 galaktyka (patrz [`STYLES`]).
+    /// Styl animacji: 0 chmura, 1 Knight Rider, 2 orb, 3 halo, 4 fala, 5 galaktyka, 6 czarna dziura (patrz [`STYLES`]).
     pub style: u32,
 }
 
 /// Nazwy stylów (indeks = `CloudSettings::style`).
-pub const STYLES: [&str; 6] = ["chmura", "knight rider", "orb", "halo", "fala", "galaktyka"];
+pub const STYLES: [&str; 7] = ["chmura", "knight rider", "orb", "halo", "fala", "galaktyka", "czarna dziura"];
+/// Promień cienia czarnej dziury w jednostkach świata — MUSI się zgadzać z BH_SHADOW w sim.wgsl.
+const BH_SHADOW: f32 = 0.34;
 
 impl Default for CloudSettings {
     fn default() -> Self {
@@ -468,6 +470,8 @@ impl CloudRenderer {
         let (ang, el): (f32, f32) = match s.style {
             1 | 3 | 4 => (0.0, 0.0),
             5 => (frame.time * s.spin * 0.5, 0.62),
+            // czarna dziura: prawie z boku, jak na zdjęciach z symulacji — dysk jako cienka elipsa
+            6 => (0.0, 0.06),
             _ => (frame.time * s.spin, 0.28),
         };
         let eye = Vec3::new(ang.sin() * el.cos(), el.sin(), ang.cos() * el.cos()) * s.camera_distance;
@@ -507,7 +511,13 @@ impl CloudRenderer {
             &self.composite_buf,
             0,
             bytemuck::bytes_of(&CompositeUniform {
-                params: [s.exposure, if self.output_is_srgb { 1.0 } else { 0.0 }, 1.0, 0.0],
+                params: [
+                    s.exposure,
+                    if self.output_is_srgb { 1.0 } else { 0.0 },
+                    1.0,
+                    // promień cienia na ekranie (ułamek wysokości): r / (odległość · tg(fov/2)) / 2
+                    if s.style == 6 { BH_SHADOW / (s.camera_distance * (fov_y * 0.5).tan()) * 0.5 } else { 0.0 },
+                ],
             }),
         );
 

@@ -166,6 +166,69 @@ fn style_galaxy(seed: f32, t: f32, audio: f32, energy: f32) -> vec4<f32> {
     return vec4<f32>(cos(theta) * r, y, sin(theta) * r, 0.45 + 0.9 * exp(-abs(spread) * 6.0) * (1.0 - r * 0.4));
 }
 
+// --- Czarna dziura: dysk akrecyjny prawie z boku + soczewkowanie grawitacyjne.
+// Promień cienia (czarny dysk dorysowuje composite) — MUSI się zgadzać z BH_SHADOW w gpu.rs.
+const BH_SHADOW: f32 = 0.34;
+
+// Kamera w układzie świata: prawo, góra, przód (fwd = up × right, bo right = fwd × Y, up = right × fwd).
+fn cam_basis() -> mat3x3<f32> {
+    let r = g.cam_right.xyz;
+    let u = g.cam_up.xyz;
+    return mat3x3<f32>(r, u, cross(u, r));
+}
+
+fn style_blackhole(seed: f32, t: f32, audio: f32, think: f32, talk: f32) -> vec4<f32> {
+    let h = hash13(seed * 547.0);
+    let h2 = hash12(seed * 829.0);
+    let cam = cam_basis();
+    // materia dysku: gęsto przy wewnętrznej krawędzi, rzadko na zewnątrz
+    let r_in = 0.47;
+    let r_out = 1.36;
+    let r = r_in + (r_out - r_in) * pow(h.y, 1.7);
+    let x = (r - r_in) / (r_out - r_in);                       // 0 środek … 1 brzeg
+    // Kepler: ω ~ r^-1.5 — środek wiruje kilka razy szybciej niż brzeg; myślenie rozkręca dysk
+    let omega = 0.55 * pow(r, -1.5) * (1.0 + think * 1.6 + talk * 0.4);
+    let theta = TAU * h.z + t * omega;
+    let vdir = vec3<f32>(-sin(theta), 0.0, cos(theta));      // kierunek ruchu po orbicie
+    // Doppler: strona lecąca do kamery jaśniejsza, odlatująca ciemniejsza
+    let beam = clamp(1.0 + 0.62 * dot(vdir, -cam[2]), 0.25, 1.8);
+    // gorąco w środku, głos rozżarza wnętrze
+    let heat = (1.9 * exp(-x * 3.2) + 0.25) * (1.0 + think * 0.6 + audio * 1.6 * exp(-x * 4.0));
+    let fade_edge = smoothstep(1.0, 0.82, x);
+
+    let pick = h.x;
+    if (pick < 0.46) {
+        // 1) dysk w płaszczyźnie równika, cienki, lekko „puchnie” przy myśleniu
+        let y = (h2.x - 0.5) * (0.012 + 0.03 * x) * (1.0 + think);
+        let p = vec3<f32>(cos(theta) * r, y, sin(theta) * r);
+        return vec4<f32>(p, heat * beam * fade_edge);
+    }
+    // obrazy soczewkowane leżą w płaszczyźnie ekranu, wokół cienia
+    let a = fract(theta / TAU) * 3.14159;                     // 0..π: od prawej, przez górę, do lewej
+    let ends = pow(sin(a), 0.6);                               // na końcach łuku gaśnie (tam łączy się z dyskiem)
+    if (pick < 0.85) {
+        // 2) tylna część dysku przerzucona NAD cień — „kapelusz” dookoła dziury
+        // węższy niż dysk (soczewka ściska obraz ku pierścieniowi), najjaśniejszy tuż przy cieniu
+        let rl = BH_SHADOW * 1.06 + pow(x, 2.2) * 0.26;
+        let thick = (h2.x - 0.5) * (0.01 + 0.02 * x);
+        let sp = vec2<f32>(cos(a) * rl, sin(a) * (rl + thick) * 0.96);
+        let p = cam[0] * sp.x + cam[1] * sp.y + cam[2] * 0.05;
+        return vec4<f32>(p, heat * 1.6 * ends * fade_edge * clamp(1.0 + 0.5 * cos(a) * sign(dot(vdir, -cam[2])), 0.4, 1.5));
+    }
+    if (pick < 0.92) {
+        // 3) drugi, cieńszy obraz POD cieniem (spód dysku)
+        let rl = BH_SHADOW * 1.04 + x * 0.16;
+        let sp = vec2<f32>(cos(a) * rl, -sin(a) * rl * 0.92);
+        let p = cam[0] * sp.x + cam[1] * sp.y + cam[2] * 0.05;
+        return vec4<f32>(p, heat * 0.45 * ends);
+    }
+    // 4) pierścień fotonowy: cienka, jasna obręcz tuż przy cieniu; pulsuje z głosem
+    let ang = TAU * h2.y + t * 0.3;
+    let rr = BH_SHADOW * (1.015 + (h2.x - 0.5) * 0.02) * (1.0 + audio * 0.05);
+    let p = cam[0] * cos(ang) * rr + cam[1] * sin(ang) * rr + cam[2] * 0.04;
+    return vec4<f32>(p, 0.9 + audio * 2.2 + think * 0.5);
+}
+
 @compute @workgroup_size(256)
 fn sim(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = u32(g.tick.z);
@@ -209,6 +272,7 @@ fn sim(@builtin(global_invocation_id) gid: vec3<u32>) {
             case 2u: { st = style_orb(seed, fi, f32(n), t, audio, energy); }
             case 3u: { st = style_halo(seed, t, audio, g.style.z); }
             case 4u: { st = style_wave(seed, t, audio, energy); }
+            case 6u: { st = style_blackhole(seed, t, audio, g.style.z, g.style.y); }
             default: { st = style_galaxy(seed, t, audio, energy); }
         }
         goal = st.xyz;
@@ -228,6 +292,10 @@ fn sim(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     vel = vel * exp(select(-2.4, -9.0, shaped) * dt) + acc * dt;
     var new_pos = pos + vel * dt;
+    if (style == 6u && length(to_target) > 0.5) {
+        new_pos = goal;
+        vel = vec3<f32>(0.0);
+    }
     // miękka granica: nic nie ucieka poza kadr (kula r≈1,5 mieści się w polu widzenia kamery)
     let nl = length(new_pos);
     let lim = 1.38;

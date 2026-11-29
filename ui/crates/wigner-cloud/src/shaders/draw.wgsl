@@ -46,7 +46,23 @@ fn vs_particle(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
         base = select(select(mix(c3, c1, q - 2.0), mix(c2, c3, q - 1.0), q < 2.0), mix(c1, c2, q), q < 1.0);
         base = mix(base, g.color_a.rgb, 0.18);
     }
-    let depth_fade = clamp(1.6 - out.clip.w * 0.25, 0.25, 1.0);
+    var hide = 1.0;
+    if (style == 6u) {
+        // czarna dziura: kolor ciała doskonale czarnego — biało-złoty środek, pomarańcz, czerwony brzeg
+        let k = clamp(temp / 1.6, 0.0, 1.0);
+        let hot = vec3<f32>(1.0, 0.93, 0.78);
+        let warm = vec3<f32>(1.0, 0.56, 0.18);
+        let cool = vec3<f32>(0.62, 0.14, 0.04);
+        base = select(mix(warm, hot, (k - 0.5) * 2.0), mix(cool, warm, k * 2.0), k < 0.5);
+        // dysk ZA dziurą, który wpada w jej cień, jest niewidoczny (jego obraz to łuki soczewkowania)
+        let fwd = cross(g.cam_up.xyz, g.cam_right.xyz);
+        let sx = dot(p.pos.xyz, g.cam_right.xyz);
+        let sy = dot(p.pos.xyz, g.cam_up.xyz);
+        if (dot(p.pos.xyz, fwd) > 0.06 && length(vec2<f32>(sx, sy)) < 0.345) {
+            hide = 0.0;
+        }
+    }
+    let depth_fade = clamp(1.6 - out.clip.w * 0.25, 0.25, 1.0) * hide;
     // przy krawędzi kadru gaśnie zamiast być uciętym
     let ndc = abs(out.clip.xy / out.clip.w);
     let edge_fade = smoothstep(1.0, 0.8, max(ndc.x, ndc.y));

@@ -206,7 +206,7 @@ Bez ramki, bez paska zadań, z **prawdziwą przezroczystością** (DX12 + Direct
 
 ![style](docs/styles.png)
 
-Sześć naprawdę różnych form, a nie przefarbowań. Wszystkie liczą się w tym samym compute shaderze ([sim.wgsl](ui/crates/wigner-cloud/src/shaders/sim.wgsl)) i reagują na nastrój i głos. Wybór: Preferencje → CHMURA → żetony.
+Siedem naprawdę różnych form, a nie przefarbowań. Wszystkie liczą się w tym samym compute shaderze ([sim.wgsl](ui/crates/wigner-cloud/src/shaders/sim.wgsl)) i reagują na nastrój i głos. Wybór: Preferencje → CHMURA → żetony.
 
 | styl | wygląd | co robi przy mowie / myśleniu |
 |---|---|---|
@@ -216,8 +216,22 @@ Sześć naprawdę różnych form, a nie przefarbowań. Wszystkie liczą się w t
 | **halo** | pierścienie HUD-a w stylu Jarvisa: przerywane łuki, podziałka, pulsujący rdzeń | przy myśleniu pierścienie kręcą się szybciej |
 | **fala** | 4 nakładające się sinusy w stylu Siri | amplituda = głos |
 | **galaktyka** | dysk z dwoma ramionami spirali i jasnym jądrem, wiruje różnicowo | jądro puchnie z głosem |
+| **czarna dziura** | prawdziwie czarny cień, dysk akrecyjny prawie z boku, łuk soczewkowania nad cieniem i pierścień fotonowy | przy myśleniu dysk się rozkręca i rozżarza, przy mowie wnętrze i pierścień pulsują w rytm głosu |
 
 Płaskie style (skaner, halo, fala) patrzą prosto w kamerę, a galaktyka jest widoczna pod kątem z góry.
+
+#### 🕳️ Czarna dziura
+
+<img src="docs/blackhole.png" alt="Styl czarna dziura: czarny cień, dysk akrecyjny, łuk soczewkowania" width="100%">
+
+Uproszczona, ale uczciwa fizyka czarnej dziury, w całości na cząsteczkach:
+- **Dysk akrecyjny** widziany prawie z boku, z rotacją keplerowską: wewnętrzna krawędź kręci się kilka razy szybciej niż zewnętrzna (ω ~ r^-1,5).
+- **Kolory jak ciało doskonale czarne:** biało-złoty środek, pomarańcz i czerwony brzeg.
+- **Efekt Dopplera:** strona lecąca na kamerę świeci jaśniej, odlatująca ciemniej.
+- **Soczewkowanie grawitacyjne:** tylna część dysku, którą zasłania dziura, wraca jako jasny łuk nad cieniem i cieńszy pod nim. Do tego cienki pierścień fotonowy na krawędzi cienia.
+- **Cień jest naprawdę czarny:** cząstki świecą addytywnie, więc czerni nie dałoby się nimi namalować. Dorysowuje ją ostatni przebieg (composite) jako nieprzezroczysty dysk, który zasłania tapetę. Przednia część dysku przechodzi przed cieniem i zostaje widoczna.
+
+Przy okazji poprawiłem poświatę wszystkich stylów. Wcześniej brała 4 próbki w rosnących odstępach (1,5 / 6 / 13,5 / 24 px), co przy jasnych, cienkich liniach robiło przesunięte „duchy” pierścieni. Teraz to gwiazdka z 8 kierunków, z próbkami co 2,5 px i wygasaniem.
 
 ### ⚙ Preferencje „2099”
 

@@ -15,7 +15,7 @@ struct Globals {
     color_b: vec4<f32>,
     // x szer., y wys., z 1/szer., w 1/wys. (piksele tekstury HDR)
     viewport: vec4<f32>,
-    // x styl (0 chmura, 1 knight rider, 2 orb, 3 halo, 4 fala, 5 galaktyka), y „mówi” 0..1, z „myśli” 0..1
+    // x styl (0 chmura, 1 knight rider, 2 orb, 3 halo, 4 fala, 5 galaktyka, 6 czarna dziura), y „mówi” 0..1, z „myśli” 0..1
     style: vec4<f32>,
 }
 
