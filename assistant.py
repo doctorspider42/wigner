@@ -191,6 +191,16 @@ def norm_words(text: str) -> list[str]:
 GREETINGS = {"hej", "ej", "okej", "ok", "halo", "sluchaj", "no", "a", "dobra"}
 
 
+# „Wigner?”, „Wigner, halo?”, „Wigner, słyszysz?” — samo wołanie, bez treści
+CALL_WORDS = GREETINGS | {"i", "co", "ty", "tam", "jestes", "slyszysz", "sluchasz", "prosze", "no", "hallo", "halo", "noo"}
+RECALL_S = 60.0   # tyle sekund wstecz szukamy prośby, którą bramka odrzuciła
+
+
+def name_only(text: str, named: str) -> bool:
+    """Wypowiedź to samo imię (plus „halo”, „słyszysz?”) — człowiek woła, bo nie zareagowaliśmy."""
+    return all(w == named or w in CALL_WORDS for w in norm_words(text))
+
+
 def addressed_by_name(text: str, threshold: float = 0.66) -> str | None:
     """Czy wypowiedź zaczyna się od imienia asystenta (do 2 pierwszych słów, po „hej”/„okej”).
     Rozmyte, bo Whisper przekręca: „Wigran”, „Wignerze”, „Vigner”. Zwraca usłyszane słowo albo None."""
@@ -488,6 +498,16 @@ class Assistant:
             events.bus.emit("gate", text=text, p=1.0, directed=True, threshold=gate.THRESHOLD,
                             signals={"po_imieniu": 1.0}, ms=0.0)
             self.route = f"po imieniu („{named}”) — na pewno do Ciebie"
+            missed = [(line.t - t, txt) for t, txt in getattr(self, "missed", []) if line.t - t <= RECALL_S]
+            if name_only(text, named):
+                # „zgaś światło” → (bramka: nie do mnie) → „Wigner?” = to było do ciebie, zrób to
+                self.route = (f"samo wołanie po imieniu („{text}”) — człowiek woła Cię, bo pewnie przed chwilą "
+                              "nie zareagowałeś na jego prośbę")
+                if missed:
+                    self.route += (". Niedawno klasyfikator uznał za „nie do Ciebie”: "
+                                   + "; ".join(f"„{txt}” ({ago:.0f} s temu)" for ago, txt in missed))
+                log("  ", f"↩️ samo imię — mózg sprawdzi, czy nie przegapiłem prośby ({len(missed)} odrzuconych w {RECALL_S:.0f} s)")
+            self.missed = []
             threading.Thread(target=self.respond, daemon=True).start()
             return
         # „Dziękuję.”, „Dzień dobry.”, „test, test” — nic do zrobienia (i ulubione halucynacje Whispera)
@@ -526,7 +546,10 @@ class Assistant:
             f.write(json.dumps({"t": line.t, "text": text, "p": v.p, "signals": s,
                                 "context": [(round(line.t - h.t), h.who, h.text) for h in history]},
                                ensure_ascii=False) + "\n")
+        if not v.directed:
+            self.missed = [m for m in getattr(self, "missed", []) if line.t - m[0] <= RECALL_S] + [(line.t, text)]
         if v.directed:
+            self.missed = []
             self.route = (f"okno rozmowy ({conv:.0f} s po Twojej odpowiedzi), klasyfikator p={v.p:.2f}" if conv is not None
                           else f"klasyfikator bez imienia, p={v.p:.2f} przy progu {thr} — "
                           + ("pewne" if v.p >= 0.6 else "niepewne, łatwo o pomyłkę"))

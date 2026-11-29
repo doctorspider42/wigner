@@ -79,6 +79,16 @@ Wcześniej przez 20 s po każdej odpowiedzi **wszystko** leciało prosto do móz
 
 Prompt sprawdzony na prawdziwym Claudzie: **8/8**. Milczy na „Dupa.”, „Test, test, kurwa, przestań”, „Co jest?” i rozmowę o kluczykach, a dalej odpowiada na dopytanie o żółtka, nowe pytanie w rozmowie, pytanie bez imienia i powitanie po imieniu.
 
+#### ↩️ „Wigner?” — drugie podejście
+
+Bramka czasem się pomyli i przemilczy prośbę. Wtedy nie trzeba jej powtarzać, wystarczy zawołać:
+
+> 🧑 „Zgaś światło.” *(bramka: nie do mnie)*<br>
+> 🧑 „Wigner?”<br>
+> 🤖 „Sorry, nie załapałem, że to do mnie. Już gaszę.”
+
+Asystent pamięta, co bramka odrzuciła w ostatniej minucie. Samo imię („Wigner?”, „Wigner, halo?”, „słyszysz?”) daje mózgowi znać: ta prośba była do ciebie, zrób ją teraz. Kiedy nic nie przepadło albo już odpowiedział, mówi tylko „Słucham?”. Sprawdzone na prawdziwym Claudzie: **4/4** (przegapione pytanie, przegapiony minutnik, samo wołanie w ciszy, wołanie po już obsłużonej prośbie).
+
 Podnoszenie progu nic nie dawało: przy 0,45 bramka gubiła prawdziwe dopytania („Czekaj, ile tych żółtek?” ma p = 0,39), a grzeczności i tak miały 0,3–0,6. Dlatego zamiast progu jest filtr i osobny tryb rozmowy.
 
 **Pełny pipeline na scence audio** (7 wypowiedzi: rozmowa przy kawie → komendy → mruczenie → dopytka): **7/7** dobrych decyzji.
@@ -602,6 +612,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] panel integracji: Hue z parowaniem, Home Assistant, Pamięć, Pliki, własny MCP
 - [x] sterowanie pulpitem: operator na Opusie / sol, ramka „AI steruje”, stop klikiem albo Esc
 - [x] instalator z chmurą z pyłu i automatyczne aktualizacje z GitHuba
+- [x] mniej gadania: filtr grzeczności, bramka w oknie rozmowy, twarde [CISZA]; „Wigner?” wraca do przegapionej prośby
 - [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)
 - [ ] więcej komend z UI: wycisz, próg bramki
 
