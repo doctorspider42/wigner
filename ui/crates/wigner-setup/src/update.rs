@@ -122,7 +122,29 @@ fn update(root: &Path, force: bool, log: &mut Log) -> Result<String, String> {
 fn stop(assistant: bool) {
     if assistant {
         if let Ok(mut s) = TcpStream::connect_timeout(&BUS.parse().unwrap(), Duration::from_secs(1)) {
+            // najpierw odbierz powitanie: asystent przyjmuje komendy od klienta dopiero, gdy
+            // wyśle mu hello z historią; rozłączenie przed tym = komenda przepada
+            use std::io::Read as _;
+            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut buf = [0u8; 4096];
+            let mut got = Vec::new();
+            while !got.contains(&b'\n') {
+                match s.read(&mut buf) {
+                    Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
+            }
             let _ = s.write_all(b"{\"cmd\":\"shutdown\"}\n");
+            // trzymamy połączenie, aż asystent sam je zamknie (czyli się wyłączy)
+            let t = Instant::now();
+            let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+            while t.elapsed() < Duration::from_secs(20) {
+                match s.read(&mut buf) {
+                    Ok(0) => break,
+                    Err(e) if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break,
+                    _ => {}
+                }
+            }
         }
     }
     for exe in ["wigner-widget.exe", "wigner-debug.exe"] {
