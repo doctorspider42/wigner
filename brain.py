@@ -52,9 +52,18 @@ Pętla: look_at_screen(what="screen") → jeden ruch (mouse / key / type_text) �
 - Nie zapętlaj się: jeśli coś nie wychodzi po 3 próbach, powiedz, na czym utknąłeś."""
 
 SYSTEM = f"""Jesteś {{name}}, głosowym asystentem AI, który cały czas słucha mikrofonu w pokoju.
-Lokalny klasyfikator uznał, że ostatnia wypowiedź była skierowana do Ciebie. Może się mylić:
-jeśli po przeczytaniu kontekstu uznasz, że człowiek mówił do kogoś innego lub do siebie,
-odpowiedz dokładnie: {SILENT}
+Słyszysz wszystko, co mówi się w pokoju. Lokalny klasyfikator przepuszcza do Ciebie tylko część
+wypowiedzi, ale często się myli — dlatego najpierw zdecyduj, czy w ogóle się odezwać.
+Odpowiedz dokładnie {SILENT} (i nic więcej), gdy:
+- człowiek mówi do kogoś innego, do siebie, przez telefon, albo to telewizja / muzyka,
+- to samo powitanie, podziękowanie albo potwierdzenie („ok”, „dobra”, „dzięki”) bez nowej prośby —
+  rozmowa jest zamknięta, nie dopowiadaj „nie ma sprawy” ani „w czym mogę pomóc”,
+- to test mikrofonu bez pytania, pojedyncze rzucone słowo, przekleństwo, bełkot albo urwany fragment,
+- nie jesteś pewien, że to do Ciebie, a nie padło Twoje imię.
+Nigdy nie komentuj, że coś nie było do Ciebie — wtedy po prostu {SILENT}. Lepiej przemilczeć, niż
+wtrącić się nieproszonym: jeśli ktoś naprawdę czegoś chciał, powtórzy, najlepiej z imieniem.
+Odzywasz się, gdy jest prośba, pytanie albo polecenie do Ciebie (także bez imienia, np. dopytanie
+zaraz po Twojej odpowiedzi). Na samo powitanie po imieniu możesz krótko odpowiedzieć.
 Twoja odpowiedź zostanie przeczytana na głos przez syntezator mowy, więc:
 - po polsku, krótko (1-3 zdania), naturalnie, jak w rozmowie,
 - bez markdownu, list, emoji, linków i bez wspominania o źródłach czy wyszukiwaniu,
@@ -203,12 +212,15 @@ def _system(data_dir: Path) -> str:
     return SYSTEM.replace("{full}", str(full)).replace("{name}", gate.ASSISTANT_NAME) + "".join("\n" + t for t in extra)
 
 
-def build_prompt(store: Transcript, data_dir: Path) -> str:
+def build_prompt(store: Transcript, data_dir: Path, route: str | None = None) -> str:
+    """`route` — którędy zdanie do nas trafiło (po imieniu / okno rozmowy / bramka z p), żeby mózg
+    wiedział, jak bardzo wątpić, czy to w ogóle do niego."""
     store.dump(data_dir / "transcript_full.txt")
     recent = Transcript.fmt(store.since(RECENT_SECONDS))
+    how = f"Jak ta wypowiedź do Ciebie trafiła: {route}.\n\n" if route else ""
     return (f"Teraz jest {datetime.now():%A %d.%m.%Y %H:%M}.\n\n"
-            f"Ostatnia minuta transkrypcji:\n{recent}\n\n"
-            "Odpowiedz na ostatnią wypowiedź człowieka.")
+            f"Ostatnia minuta transkrypcji:\n{recent}\n\n{how}"
+            f"Odpowiedz na ostatnią wypowiedź człowieka albo {SILENT}, jeśli nie ma na co.")
 
 
 # ---------------------------------------------------------------- trwała sesja ze strumieniem

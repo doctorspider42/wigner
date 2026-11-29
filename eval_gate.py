@@ -30,6 +30,17 @@ def metrics(rows, f, thr):
     return tp, tn, fp, fn
 
 
+def in_conversation(s) -> bool:
+    """Tak jak w asystencie: ostatnia odpowiedź asystenta nie dalej niż FOLLOWUP_S temu."""
+    return any(who == "asystent" and ago <= gate.FOLLOWUP_S for ago, who, _ in s["ctx"])
+
+
+def decide(s, v, thr: float, thr_conv: float) -> bool:
+    if gate.courtesy_only(s["last"]):
+        return False
+    return v.p >= (thr_conv if in_conversation(s) else thr)
+
+
 def run(threshold: float | None = None):
     c = httpx.Client(timeout=300)
     gate.judge([], Line(t=0, text="test"), client=c)  # rozgrzewka
@@ -41,23 +52,37 @@ def run(threshold: float | None = None):
         rows.append((s, gate.judge(hist, Line(t=now, text=s["last"]), client=c)))
 
     thr = threshold if threshold is not None else gate.THRESHOLD
-    print(f"{'ok':<3} {'lab':<3} {'p':>5} {'dir':>5} {'ast':>5} {'odp':>5} {'tel':>5}  tekst  [notka]")
+    print(f"{'ok':<3} {'lab':<3} {'tryb':<5} {'p':>5} {'dir':>5} {'ast':>5} {'odp':>5} {'tel':>5}  tekst  [notka]")
     for s, v in rows:
         g = v.signals
-        ok = (v.p >= thr) == bool(s["label"])
-        print(f"{'✅' if ok else '❌':<3} {s['label']:<3} {v.p:5.2f} {g['directed']:5.2f} {g['to_assistant']:5.2f} "
+        ok = decide(s, v, thr, gate.FOLLOWUP_THRESHOLD) == bool(s["label"])
+        mode = "grzec" if gate.courtesy_only(s["last"]) else "rozm" if in_conversation(s) else ""
+        print(f"{'✅' if ok else '❌':<3} {s['label']:<3} {mode:<5} {v.p:5.2f} {g['directed']:5.2f} {g['to_assistant']:5.2f} "
               f"{g['reply_to_human']:5.2f} {g['phone']:5.2f}  {s['last'][:60]}  [{s['note']}]")
 
     n = len(rows)
     lat = [v.latency_ms for _, v in rows]
-    print(f"\nLatencja basala (4 pytania w 1 żądaniu): mediana {statistics.median(lat):.0f} ms, max {max(lat):.0f} ms")
-    print(f"\n{'metoda':<16} " + "  ".join(f"thr {t:.1f}" for t in [0.3, 0.4, 0.5, 0.6, 0.7]))
+    print()
+    print(f"Latencja basala (4 pytania w 1 żądaniu): mediana {statistics.median(lat):.0f} ms, max {max(lat):.0f} ms")
+    print()
+    print(f"bez filtra i trybu rozmowy (komórka: trafność FP/FN):")
     for name, f in COMBOS.items():
         cells = []
-        for t in [0.3, 0.4, 0.5, 0.6, 0.7]:
+        for t in [0.3, 0.4, 0.5]:
             tp, tn, fp, fn = metrics(rows, f, t)
-            cells.append(f"{(tp+tn)/n:4.0%} {fp}/{fn}")
-        print(f"{name:<16} " + "  ".join(cells))
+            cells.append(f"thr {t:.1f}: {(tp+tn)/n:4.0%} {fp}/{fn}")
+        print(f"  {name:<16} " + "   ".join(cells))
+    convs = [0.1, 0.15, 0.2, 0.25, 0.3]
+    print()
+    print(f"z filtrem grzeczności i progiem w rozmowie (wiersz: próg zwykły, kolumna: próg w rozmowie)")
+    print("        " + "  ".join(f"rozm {c:.2f}  " for c in convs))
+    for t in [0.25, 0.3, 0.35, 0.4, 0.45]:
+        cells = []
+        for tc in convs:
+            fp = sum(decide(s, v, t, tc) and not s["label"] for s, v in rows)
+            fn = sum(not decide(s, v, t, tc) and s["label"] for s, v in rows)
+            cells.append(f"{(n-fp-fn)/n:4.0%} {fp}/{fn}  ")
+        print(f"{t:.2f}    " + "  ".join(cells))
     print("(komórka: trafność FP/FN — FP = fałszywe budzenie, FN = olana komenda)")
 
 

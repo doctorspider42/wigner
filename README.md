@@ -11,7 +11,7 @@
 ![whisper](https://img.shields.io/badge/ASR-whisper%20large--v3--turbo-00A67E)
 ![claude](https://img.shields.io/badge/m%C3%B3zg-Claude-D97757)
 ![status](https://img.shields.io/badge/status-POC-orange)
-![gate](https://img.shields.io/badge/trafno%C5%9B%C4%87%20bramki-94%25%20(36%20scen.)-brightgreen)
+![gate](https://img.shields.io/badge/trafno%C5%9B%C4%87%20bramki-98%25%20(46%20scen.)-brightgreen)
 ![rust](https://img.shields.io/badge/UI-Rust%202024-000000?logo=rust)
 ![wgpu](https://img.shields.io/badge/GPU-wgpu%2030%20%C2%B7%20compute-5E3AEE)
 ![egui](https://img.shields.io/badge/egui-0.37-1F6FEB)
@@ -35,14 +35,17 @@
 🎤 mikrofon ─► Silero VAD ─► Whisper large-v3-turbo ─► 📜 bufor 45 min (SQLite)
    (ciągle,    (tylko gdy      (GPU, ~0,5 s / wypowiedź)          │
     ~0% CPU)    ktoś mówi)                                        ▼
+                                          „Wigner, …”? ──► prosto do mózgu
+                                          „dziękuję” / „test, test”? ──► nic (filtr grzeczności)
+                                                     │
                                           🚦 basal-2.0 (lokalnie, ~0,35 s)
                                           „czy to było do asystenta?” + weta:
                                           odpowiedź człowiekowi / rozmowa przez telefon
-                                                     │ p ≥ 0,3
+                                                     │ p ≥ 0,3  (≥ 0,15 do 12 s po odpowiedzi)
                                                      ▼
-                                          🤖 Claude / Codex (trwała sesja, strumień) — ostatnia minuta,
-                                          sam doczytuje pełną transkrypcję, jeśli trzeba,
-                                          może jeszcze powiedzieć [CISZA]
+                                          🤖 Claude / Codex (trwała sesja, strumień) — ostatnia minuta
+                                          + którędy zdanie przyszło (imię / rozmowa / p bramki);
+                                          w razie wątpliwości milczy: [CISZA]
                                                      │
                                                      ▼
                                           🔊 TTS (Paulina) + lokalne akcje (⏲️ minutnik)
@@ -52,14 +55,31 @@ Do chmury leci **tylko** to, co przejdzie bramkę. Cała reszta zostaje na twoim
 
 ## 📊 Wyniki (zmierzone, nie z sufitu)
 
-**Bramka na 36 ręcznie napisanych scenariuszach** ([scenarios.py](scenarios.py)): rozmowy, telefon, mruczenie pod nosem, TV, dopytki, polecenia bez imienia:
+**Bramka na 46 scenariuszach** ([scenarios.py](scenarios.py)): 36 ręcznie napisanych (rozmowy, telefon, mruczenie pod nosem, TV, dopytki, polecenia bez imienia) plus 10 prawdziwych wpadek z logów, w których Wigner gadał za dużo albo za mało:
 
 | metoda | trafność | fałszywe budzenia | olane komendy |
 |---|---|---|---|
-| jedno pytanie tak/nie | 89% | 4 | 0 |
-| **4 pytania + weta (`combine()`)** | **94%** | **1** | **1** |
+| jedno pytanie tak/nie, próg 0,3 | 89% | 5 | 0 |
+| 4 pytania + weta (`combine()`), próg 0,3 | 91% | 2 | 2 |
+| **+ filtr grzeczności + niższy próg w oknie rozmowy** | **98%** | **0** | **1** |
 
-> ⚠️ Uczciwie: próg i weta dobrane na tych samych 36 scenariuszach, więc to optymistyczne. Prawdziwy test to tydzień z mikrofonem i [data/gate_log.jsonl](data/gate_log.jsonl).
+> ⚠️ Uczciwie: progi dobrane na tych samych scenariuszach, więc to optymistyczne. Prawdziwy test to tydzień z mikrofonem i [data/gate_log.jsonl](data/gate_log.jsonl).
+
+### 🤫 Kiedy Wigner się odzywa (a kiedy gryzie się w język)
+
+Wcześniej przez 20 s po każdej odpowiedzi **wszystko** leciało prosto do mózgu, a mózg zamiast milczeć komentował („Ha, no cóż, to chyba nie było do mnie…”). W logach `[CISZA]` padło przez wszystkie sesje **raz**. Teraz działa to tak:
+
+| zdanie | co się dzieje |
+|---|---|
+| „Wigner, …” (też przekręcone: „Wignar”, „Wigran”) | prosto do mózgu, bez bramki |
+| samo „dziękuję”, „dzień dobry”, „ok”, „test, raz dwa” | **nic**, mózg tego nawet nie widzi (to też ulubione halucynacje Whispera) |
+| do 12 s po odpowiedzi | bramka z progiem **0,15**: „a jabłko?” przejdzie, „dupa” już nie |
+| poza tym | bramka z progiem **0,3** |
+| mózg | dostaje informację, którędy zdanie przyszło (imię / rozmowa / p bramki), i ma twarde reguły na `[CISZA]`: grzeczności, testy, rzucone słowa, rozmowy z kimś innym, wątpliwości bez imienia. Nigdy nie komentuje, że coś nie było do niego |
+
+Prompt sprawdzony na prawdziwym Claudzie: **8/8**. Milczy na „Dupa.”, „Test, test, kurwa, przestań”, „Co jest?” i rozmowę o kluczykach, a dalej odpowiada na dopytanie o żółtka, nowe pytanie w rozmowie, pytanie bez imienia i powitanie po imieniu.
+
+Podnoszenie progu nic nie dawało: przy 0,45 bramka gubiła prawdziwe dopytania („Czekaj, ile tych żółtek?” ma p = 0,39), a grzeczności i tak miały 0,3–0,6. Dlatego zamiast progu jest filtr i osobny tryb rozmowy.
 
 **Pełny pipeline na scence audio** (7 wypowiedzi: rozmowa przy kawie → komendy → mruczenie → dopytka): **7/7** dobrych decyzji.
 

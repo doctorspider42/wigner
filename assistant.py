@@ -211,7 +211,7 @@ STOP_WORDS = {"dosc", "stop", "stopp", "przestan", "wystarczy", "starczy", "cisz
 # przerywają tylko, gdy to krótka wypowiedź (≤3 słowa własne): „dobra”, „okej dzięki”
 SOFT_STOP_WORDS = {"dobra", "dobrze", "okej", "ok", "dzieki", "dziekuje", "jasne", "rozumiem"}
 BARGE_MIN_RMS = 0.006
-FOLLOWUP_S = 20.0       # tyle sekund po odpowiedzi asystenta zdanie bez imienia też idzie do mózgu   # poniżej — cisza w pokoju, nie ma czego słuchać
+FOLLOWUP_S = gate.FOLLOWUP_S   # okno rozmowy po odpowiedzi asystenta: bramka z niższym progiem   # poniżej — cisza w pokoju, nie ma czego słuchać
 
 
 # ---------------------------------------------------------------- TTS
@@ -482,32 +482,42 @@ class Assistant:
         # Tryb rozmowy: tuż po odpowiedzi asystenta zdanie bez imienia to najpewniej ciąg dalszy
         # („a teraz zapal”) — też bez bramki; mózg widzi kontekst i w razie czego powie [CISZA].
         named = addressed_by_name(text)
-        if named or conv is not None:
-            why = f"PO IMIENIU („{named}”)" if named else f"KONTYNUACJA ROZMOWY ({conv:.0f} s po odpowiedzi)"
+        if named:
             log("🎤", text)
-            log("  ", f"🟩 {why} — bez bramki  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms]")
+            log("  ", f"🟩 PO IMIENIU („{named}”) — bez bramki  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms]")
             events.bus.emit("gate", text=text, p=1.0, directed=True, threshold=gate.THRESHOLD,
-                            signals={"po_imieniu" if named else "kontynuacja": 1.0}, ms=0.0)
+                            signals={"po_imieniu": 1.0}, ms=0.0)
+            self.route = f"po imieniu („{named}”) — na pewno do Ciebie"
             threading.Thread(target=self.respond, daemon=True).start()
             return
+        # „Dziękuję.”, „Dzień dobry.”, „test, test” — nic do zrobienia (i ulubione halucynacje Whispera)
+        if gate.courtesy_only(text):
+            log("🎤", text)
+            log("  ", f"⬜ sama grzeczność / test — nie budzę mózgu  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms]")
+            events.bus.emit("gate", text=text, p=0.0, directed=False, threshold=gate.THRESHOLD,
+                            signals={"grzecznosc": 1.0}, ms=0.0)
+            return
+        thr = gate.threshold_for(conv is not None)
         try:
-            v = gate.judge(history, line, client=self.gate_http)
+            v = gate.judge(history, line, client=self.gate_http, conversation=conv is not None)
         except httpx.HTTPError as e:
             # bramka zamuliła (np. VRAM zapchany przez inne programy) — awaryjnie po imieniu:
             # „Wigner, …” to praktycznie pewne „do mnie”, reszty nie zgadujemy.
-            named = gate.ASSISTANT_NAME.lower() in text.lower()
+            # w oknie rozmowy oddajemy decyzję mózgowi (on widzi kontekst i powie [CISZA])
+            named = gate.ASSISTANT_NAME.lower() in text.lower() or conv is not None
             log("💥", f"Bramka nie odpowiedziała ({type(e).__name__}) — "
-                      f"{'jest imię, odpowiadam awaryjnie' if named else 'brak imienia, pomijam'}: {text}")
-            events.bus.emit("gate", text=text, p=1.0 if named else 0.0, directed=named, threshold=gate.THRESHOLD,
-                            signals={"awaryjnie_po_imieniu": 1.0 if named else 0.0}, ms=0.0)
+                      f"{'imię albo rozmowa, odpowiadam awaryjnie' if named else 'brak imienia, pomijam'}: {text}")
+            events.bus.emit("gate", text=text, p=1.0 if named else 0.0, directed=named, threshold=thr,
+                            signals={"awaryjnie": 1.0 if named else 0.0}, ms=0.0)
             events.bus.emit("error", msg=f"bramka (basal): {type(e).__name__}")
             if named:
+                self.route = "bramka nie działała, a to okno rozmowy albo padło imię — oceń sam"
                 threading.Thread(target=self.respond, daemon=True).start()
             return
         s = v.signals
-        events.bus.emit("gate", text=text, p=round(v.p, 4), directed=v.directed, threshold=gate.THRESHOLD,
+        events.bus.emit("gate", text=text, p=round(v.p, 4), directed=v.directed, threshold=thr,
                         signals={k: round(float(x), 4) for k, x in (s or {}).items()}, ms=round(v.latency_ms, 1))
-        mark = "🟩 DO MNIE" if v.directed else "⬜ nie do mnie"
+        mark = ("🟩 DO MNIE" if v.directed else "⬜ nie do mnie") + (f" (rozmowa, {conv:.0f} s, próg {thr})" if conv is not None else "")
         log("🎤", f"{text}")
         log("  ", f"{mark}  p={v.p:.2f} (dir {s['directed']:.2f} ast {s['to_assistant']:.2f} "
                   f"odp {s['reply_to_human']:.2f} tel {s['phone']:.2f})  "
@@ -517,6 +527,9 @@ class Assistant:
                                 "context": [(round(line.t - h.t), h.who, h.text) for h in history]},
                                ensure_ascii=False) + "\n")
         if v.directed:
+            self.route = (f"okno rozmowy ({conv:.0f} s po Twojej odpowiedzi), klasyfikator p={v.p:.2f}" if conv is not None
+                          else f"klasyfikator bez imienia, p={v.p:.2f} przy progu {thr} — "
+                          + ("pewne" if v.p >= 0.6 else "niepewne, łatwo o pomyłkę"))
             threading.Thread(target=self.respond, daemon=True).start()
 
     def respond(self):
@@ -543,7 +556,7 @@ class Assistant:
         do syntezy, zanim Claude skończy pisać resztę. `session`/`prompt` — np. operator pulpitu."""
         events.bus.emit("brain_start", round=rounds)
         self.t_brain = time.perf_counter()
-        prompt = prompt or brain.build_prompt(self.store, DATA)
+        prompt = prompt or brain.build_prompt(self.store, DATA, getattr(self, "route", None))
         sentences: queue.Queue = queue.Queue()
         stream = brain.ReplyStream(on_sentence=sentences.put, on_tag=self.handle_tag)
         self.interrupted = None

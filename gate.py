@@ -1,7 +1,9 @@
 """Bramka: czy ostatnia wypowiedź była skierowana do asystenta? Decyduje basal (lokalnie)."""
 from __future__ import annotations
 
+import re
 import time
+import unicodedata
 from dataclasses import dataclass
 
 import httpx
@@ -9,7 +11,38 @@ import httpx
 BASAL_URL = "http://127.0.0.1:8000/v1/systemone"
 ASSISTANT_NAME = "Wigner"
 CONTEXT_SECONDS = 90      # ile ostatnich sekund transkrypcji widzi bramka
-THRESHOLD = 0.3           # p(do asystenta) od którego budzimy Claude'a (dobrane na scenarios.py)
+THRESHOLD = 0.3           # p(do asystenta) od którego budzimy mózg (dobrane na scenarios.py)
+FOLLOWUP_S = 12.0         # okno rozmowy: tyle sekund po odpowiedzi asystenta działa niższy próg
+FOLLOWUP_THRESHOLD = 0.15 # próg w oknie rozmowy — dopytania („a jabłko?”) mają tu niskie p, ale bez bramki
+                          # leciało wszystko, łącznie z „dupa” i „test, test”
+
+# Same grzeczności / testy mikrofonu: nie ma tu żadnej prośby, więc mózg nawet tego nie dostaje
+# (chyba że padło imię). Zdanie przechodzi dalej, jeśli ma choć jedno słowo spoza tej listy.
+COURTESY = set("""
+dziekuje dzieki dziekowa dziekujemy dzienki wielkie bardzo serdecznie pieknie
+dzien dobry dobranoc wieczor czesc hej siema siemka elo witam witaj hejka
+ok okej okay oki dobra dobrze jasne super spoko git fajnie swietnie extra ekstra
+no aha mhm yhm aaa acha rozumiem jasne pewnie tak
+test testy testuje raz dwa trzy cztery proba mikrofonu halo
+koniec
+""".split())
+
+
+def norm_words(text: str) -> list[str]:
+    """Małe litery, bez polskich znaków i interpunkcji."""
+    t = unicodedata.normalize("NFKD", text.lower().replace("ł", "l"))
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return re.findall(r"[a-z0-9]+", t)
+
+
+def courtesy_only(text: str) -> bool:
+    """„Dziękuję.”, „Dzień dobry!”, „Test, test, raz dwa” — nic do zrobienia, nie budzimy mózgu."""
+    w = norm_words(text)
+    return bool(w) and all(x in COURTESY for x in w)
+
+
+def threshold_for(conversation: bool) -> float:
+    return FOLLOWUP_THRESHOLD if conversation else THRESHOLD
 
 
 @dataclass
@@ -83,7 +116,7 @@ QUESTIONS = {
 }
 
 
-def judge(history: list[Line], last: Line, client: httpx.Client | None = None) -> Verdict:
+def judge(history: list[Line], last: Line, client: httpx.Client | None = None, conversation: bool = False) -> Verdict:
     state = build_state(history, last)
     c = client or httpx.Client(timeout=30)
     t0 = time.perf_counter()
@@ -101,7 +134,7 @@ def judge(history: list[Line], last: Line, client: httpx.Client | None = None) -
     }
     p = combine(sig)
     return Verdict(
-        directed=p >= THRESHOLD,
+        directed=p >= threshold_for(conversation),
         p=p,
         addressee=a["addressee"]["choice"],
         addressee_probs=a["addressee"]["probabilities"],
