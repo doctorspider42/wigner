@@ -123,6 +123,8 @@ pub enum Command {
     ListDevices,
     SetDevice { index: Option<i64> },
     SetName { name: String },
+    /// Szybkie komendy (światła, muzyka, głośność, minutnik od razu, bez mózgu).
+    SetFast { enabled: bool },
     /// Mózg: "claude" albo "codex", model z listy, effort (tylko Codex).
     SetBrain { brain: String, model: Option<String>, effort: Option<String>, thinking: Option<bool> },
     /// Głos syntezatora: styl (np. "F3"), tempo 0,7–2,0, jakość (kroki syntezy 5–12). Wszystko opcjonalne.
@@ -226,6 +228,10 @@ pub enum EventKind {
         silent: bool,
         stages: Vec<LatencyStage>,
     },
+    /// Czy szybkie komendy są włączone (przyklejone — nowy klient dostaje od razu).
+    FastConfig { enabled: bool },
+    /// Wykonano szybką komendę (bez mózgu).
+    Fast { what: String, say: String },
     /// Podgrzewanie w tle (bramka / sesja mózgu), żeby zimny start nie trafił w pytanie.
     Warm {
         what: String,
@@ -310,6 +316,8 @@ impl EventKind {
             EventKind::Mcp { .. } => "mcp",
             EventKind::HueState(_) => "hue_state",
             EventKind::Latency { .. } => "latency",
+            EventKind::FastConfig { .. } => "fast_config",
+            EventKind::Fast { .. } => "fast",
             EventKind::Warm { .. } => "warm",
             EventKind::Log { .. } => "log",
             EventKind::Error { .. } => "error",
@@ -393,6 +401,9 @@ mod tests {
         assert!(matches!(e.kind, EventKind::TimerRing { .. }));
         let e = Event::parse(r#"{"t":7,"type":"latency","text":"zgaś światło","total_s":14.6,"silent":false,"stages":[{"name":"bramka","s":4.17,"slow":true,"note":"zimna"},{"name":"whisper","s":0.57}]}"#).unwrap();
         assert!(matches!(&e.kind, EventKind::Latency { stages, total_s, .. } if stages.len() == 2 && stages[0].slow && !stages[1].slow && (*total_s - 14.6).abs() < 1e-3));
+        let e = Event::parse(r#"{"t":9,"type":"fast_config","enabled":true}"#).unwrap();
+        assert!(matches!(e.kind, EventKind::FastConfig { enabled: true }));
+        assert_eq!(serde_json::to_string(&Command::SetFast { enabled: false }).unwrap(), r#"{"cmd":"set_fast","enabled":false}"#);
         let e = Event::parse(r#"{"t":8,"type":"warm","what":"bramka","ms":412}"#).unwrap();
         assert!(matches!(&e.kind, EventKind::Warm { what, ms: Some(_), .. } if what == "bramka"));
     }

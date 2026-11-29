@@ -23,6 +23,7 @@ import httpx
 import numpy as np
 
 import brain
+import fast
 import integrations
 import reminders
 import events
@@ -200,7 +201,7 @@ CALL_WORDS = GREETINGS | {"i", "co", "ty", "tam", "jestes", "slyszysz", "sluchas
                           "chodzi", "chodzilo", "mi", "o", "tez", "ze", "wlasnie", "przeciez"}
 RECALL_S = 60.0   # tyle sekund wstecz szukamy prośby, którą bramka odrzuciła
 # Tryb debug w widgecie: ile może trwać etap, zanim podświetli go na czerwono [s]
-STAGE_BUDGET = {"whisper": 1.0, "bramka": 1.0, "kolejka": 0.5, "mózg": 3.0, "głos": 1.5, "akcja": 1.0}
+STAGE_BUDGET = {"whisper": 1.0, "bramka": 1.0, "kolejka": 0.5, "mózg": 3.0, "skrót": 0.2, "głos": 1.5, "akcja": 1.0}
 WARM_EVERY_S = 60.0          # co tyle sprawdzamy, czy coś nie stygnie
 GATE_IDLE_S = 10 * 60        # basal trzyma model w VRAM 30 min (keep_alive) — pingujemy dużo wcześniej
 
@@ -369,6 +370,8 @@ class Assistant:
         self.operator_task: str | None = None
         self.operating = False
         self.voice_pref: dict = dict(load_settings().get("voice") or {})   # {"style","speed","steps"}
+        # szybkie komendy (fast.py): proste polecenia od razu, bez mózgu — opcja, domyślnie wyłączona
+        self.fast_on = bool(load_settings().get("fast_actions", False))
         # Philips Hue (jeśli sparowane: python hue.py pair) — opis domu trafia do promptu mózgu
         self.hue = None
         self.hue_state: dict = {"state": "idle"}
@@ -395,6 +398,7 @@ class Assistant:
         gate.judge([], gate.Line(t=time.time(), text="test"), client=self.http)  # rozgrzej basala
         self.gate_at = time.time()
         threading.Thread(target=self.keep_warm, daemon=True, name="keep-warm").start()
+        events.bus.emit("fast_config", enabled=self.fast_on)
         events.bus.emit("ready")
         log("🟢", f"Gotowy. Bramka: basal, próg {gate.THRESHOLD}. Mózg: {self.brain_label()} (trwała sesja, strumień)")
 
@@ -521,6 +525,8 @@ class Assistant:
                 self.route += (". Przed chwilą przemilczałeś (uznane za „nie do Ciebie”): "
                                + "; ".join(f"„{txt}” ({ago:.0f} s temu)" for ago, txt in missed))
             self.missed = []
+            if self.try_fast(text):
+                return
             threading.Thread(target=self.respond, daemon=True).start()
             return
         # „Dziękuję.”, „Dzień dobry.”, „test, test” — nic do zrobienia (i ulubione halucynacje Whispera)
@@ -570,6 +576,8 @@ class Assistant:
             self.route = (f"okno rozmowy ({conv:.0f} s po Twojej odpowiedzi), klasyfikator p={v.p:.2f}" if conv is not None
                           else f"klasyfikator bez imienia, p={v.p:.2f} przy progu {thr} — "
                           + ("pewne" if v.p >= 0.6 else "niepewne, łatwo o pomyłkę"))
+            if self.try_fast(text):
+                return
             threading.Thread(target=self.respond, daemon=True).start()
 
     def respond(self):
@@ -664,6 +672,79 @@ class Assistant:
             self.store.add(spoken, who="asystent")
         speaker.join()
 
+    def try_fast(self, text: str) -> bool:
+        """Szybka komenda zamiast mózgu? Tylko gdy włączone, mózg nic nie robi, a zdanie to SAMA komenda."""
+        if not self.fast_on or self.busy.locked():
+            return False
+        t0 = time.perf_counter()
+        f = fast.match(text, gate.ASSISTANT_NAME)
+        if f is None:
+            return False
+        if f.kind == "hue":
+            if not self.hue:
+                return False
+            try:
+                self.hue.resolve(f.args["target"])   # nieznany pokój → niech mózg dopyta
+            except Exception:
+                return False
+        tr = getattr(self, "trace", None)
+        self.trace = None
+        if tr is not None:
+            tr.update(fast=f.what, fast_s=time.perf_counter() - t0)
+        log("⚡", f"szybka komenda: {f.what} — „{f.say}”")
+        events.bus.emit("fast", what=f.what, say=f.say, kind=f.kind)
+        threading.Thread(target=self.run_fast, args=(f, tr), daemon=True, name="fast").start()
+        return True
+
+    def run_fast(self, f, tr: dict | None):
+        """Akcja w tle i od razu „Już gaszę.” — mówimy, zanim mostek odpowie."""
+        if not self.busy.acquire(blocking=False):
+            return
+        try:
+            if tr is not None:
+                tr["brain_at"] = time.time()
+            self.cur_trace = tr
+
+            def act():
+                t0 = time.perf_counter()
+                try:
+                    if f.kind == "hue":
+                        self.light(f.args["target"], f.args["command"])
+                        return
+                    if f.kind == "timer":
+                        self.start_timer(f.args["secs"], f.args["what"])
+                    else:
+                        import pc_tools
+                        if f.kind == "media":
+                            pc_tools.media(f.args["action"])
+                        elif f.kind == "volume":
+                            pc_tools.volume(**f.args)
+                    if (ct := getattr(self, "cur_trace", None)) is not None:
+                        ct.setdefault("action", (f.kind, time.time(), time.perf_counter() - t0))
+                except Exception as e:  # noqa: BLE001
+                    log("💥", f"szybka komenda {f.what}: {e}")
+                    events.bus.emit("error", msg=f"szybka komenda {f.what}: {e}")
+
+            a = threading.Thread(target=act, daemon=True, name="fast-act")
+            a.start()
+            self.say(f.say)
+            a.join(timeout=5)
+            self.store.add(f.say, who="asystent")   # mózg zobaczy w transkrypcji, że to już zrobione
+            if tr is not None:
+                try:
+                    self.emit_latency(tr, {"ttft_s": 0.0}, silent=False)
+                except Exception as e:  # noqa: BLE001
+                    log("⚠️", f"pomiar opóźnień: {type(e).__name__}: {e}")
+        finally:
+            self.cur_trace = None
+            self.busy.release()
+
+    def start_timer(self, secs: int, what: str):
+        log("⏲️", f"Minutnik {secs} s: {what}")
+        events.bus.emit("timer", secs=secs, what=what)
+        reminders.add(what, time.time() + secs, kind="minutnik")   # trwały — przeżyje restart
+        self.emit_reminders()
+
     def emit_latency(self, tr: dict, info: dict, silent: bool):
         """Tryb debug: rozkład opóźnienia od końca mowy do pierwszego dźwięku / akcji."""
         speech_end = tr["heard"] - tr["vad_s"]
@@ -673,7 +754,11 @@ class Assistant:
                   ("kolejka", max(0.0, tr["brain_at"] - tr["gate_at"]), "mózg kończył poprzednią odpowiedź")]
         ttft = info.get("ttft_s")
         note = f"zimny start sesji: {tr['cold']}" if tr.get("cold") else ""
-        if ttft is not None:
+        if tr.get("fast"):
+            stages.append(("skrót", tr.get("fast_s", 0.0), f"szybka komenda: {tr['fast']} (bez mózgu)"))
+            if tr.get("audio_at"):
+                stages.append(("głos", max(0.0, tr["audio_at"] - tr["brain_at"]), "synteza potwierdzenia"))
+        elif ttft is not None:
             stages.append(("mózg", float(ttft), note or "do pierwszego słowa"))
             first_tok = tr["brain_at"] + float(ttft)
             if tr.get("audio_at"):
@@ -908,11 +993,7 @@ class Assistant:
         if not m:
             log("❓", f"Nieznany tag od Claude'a: {tag}")
             return
-        secs, what = int(m.group(1)), m.group(2).strip()
-        log("⏲️", f"Minutnik {secs} s: {what}")
-        events.bus.emit("timer", secs=secs, what=what)
-        reminders.add(what, time.time() + secs, kind="minutnik")   # trwały — przeżyje restart
-        self.emit_reminders()
+        self.start_timer(int(m.group(1)), m.group(2).strip())
 
     # --- operator: mocniejszy model przejmuje pulpit (mysz, klawiatura, zrzuty)
     def operator_model(self, kind: str) -> str:
@@ -1321,6 +1402,11 @@ class Assistant:
                 log("💥", f"Nie przełączyłem mikrofonu: {e}")
                 events.bus.emit("error", msg=f"mikrofon: {e}")
                 self.emit_devices()   # UI wraca do faktycznego stanu
+        elif c == "set_fast":
+            self.fast_on = bool(cmd.get("enabled"))
+            save_settings(fast_actions=self.fast_on)
+            log("⚡", f"Szybkie komendy: {'włączone' if self.fast_on else 'wyłączone'}")
+            events.bus.emit("fast_config", enabled=self.fast_on)
         elif c == "set_name":
             name = str(cmd.get("name", "")).strip()
             if not name or len(name) > 40:

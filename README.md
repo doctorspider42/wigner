@@ -222,6 +222,28 @@ Kiedy asystent mówi, pod chmurą lecą **napisy**, a chmura pulsuje w rytm **pr
 
 > ⚠️ Win+D („pokaż pulpit”) chowa też widget, bo to dalej okno, a nie część tapety. Wraca po kliknięciu czegokolwiek.
 
+### ⚡ Szybkie komendy: „Już gaszę.” bez czekania na mózg
+
+Preferencje → **zaawansowane** → **⚡ szybkie komendy**. Domyślnie **wyłączone**, bo to opcja dla tych, co lubią, jak jest szybko.
+
+Proste polecenia rozpoznaje lokalnie [fast.py](fast.py) i wykonuje od razu. Asystent w tym samym momencie mówi „Już gaszę.”, nie czekając na Claude'a. Odpowiedź do pierwszego dźwięku spada z ~3,5 s do ~1,5–2 s (z czego 0,7 s to czekanie, aż skończysz mówić).
+
+| co | przykłady | odpowiedź |
+|---|---|---|
+| 💡 światła Hue | „zgaś światło”, „zapal lampę w salonie”, „przyciemnij światło”, „rozjaśnij w kuchni” | „Już gaszę.”, „Zapalam w salonie.” |
+| 🎵 muzyka | „pauza”, „zrób pauzę”, „wznów”, „następny utwór”, „poprzednia piosenka” | „Pauza.”, „Następny.” |
+| 🔊 głośność | „głośniej”, „ciszej”, „wycisz”, „ustaw głośność na 30 procent” | „Ciszej.” |
+| ⏲️ minutnik | „nastaw minutnik na pięć minut”, „timer na dwadzieścia pięć minut”, „minutnik na pół godziny” | „Nastawione.” |
+
+**Żeby nie gasło, jak tylko wspomnisz o świetle:**
+- Działa tylko na zdania, które i tak poszłyby do asystenta (po imieniu, przez bramkę albo w oknie rozmowy). Rozmowę o świetle z kimś innym bramka odrzuca jak dotąd.
+- Całe zdanie musi być **samą komendą**. Poza imieniem i wypełniaczami („proszę”, „teraz”, „wszystkie”) nie może zostać żadne słowo. „Zgaś światło, jak wyjdziesz” czy „zgaś światło i powiedz, jaka pogoda” idą do mózgu.
+- „nie” albo „czy” w zdaniu blokuje: „nie gaś światła”, „czy zgasiłeś światło w kuchni?” idą do mózgu.
+- Nieznany pokój, kolor („zapal na czerwono”) albo „włącz” bez „światła” („włącz muzykę”) też idą do mózgu, bo tam trzeba pomyśleć.
+- Przekręcenia Whispera są wyłapywane ostrożnie: „Wiktor zgać proszę światło” działa, ale „zgasiłeś” to nie „zgasisz”.
+
+Testy: `python test_fast.py`, **38/38** (22 komendy i 16 zdań, które **nie** mogą niczego odpalić, w tym prawdziwe zdania z logów). Potwierdzenie trafia do transkrypcji, więc mózg wie, że to już zrobione.
+
 ### ⏱ Tryb debug: na którym etapie czkawka
 
 Preferencje → **zaawansowane** → **⏱ czasy etapów**. Pod kulą pojawia się rozkład ostatnich odpowiedzi: od końca twojej mowy do pierwszego dźwięku albo akcji (np. zgaszenia światła). Każdy etap ma swój kolor, a czerwona ramka i ⚠ znaczą, że przekroczył budżet. Obok stoi przyczyna, jeśli asystent ją zna („zimna: basal wczytywał model do VRAM”, „zimny start sesji”). Na pulpicie, nad chmurą, przez 20 s po odpowiedzi wisi skrót: `⏱ 3.7 s  whisper 0.7  bramka 0.6  mózg 1.4  głos 0.9`.
@@ -577,6 +599,7 @@ python tools\show_log.py --last 10  # ostatnie 10 minut
 
 ```powershell
 .venv\Scripts\python eval_gate.py                          # bramka na scenariuszach + tabela progów
+.venv\Scripts\python test_fast.py                          # szybkie komendy: co odpala, a co musi iść do mózgu
 .venv\Scripts\python assistant.py --wav data\scena.wav --no-tts   # cały pipeline z pliku zamiast mikrofonu
 cd ui; cargo test                                           # protokół, model stanu, walidacja WGSL nagą
 cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6   # zrzut okna i wyjście
@@ -637,6 +660,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] panel integracji: Hue z parowaniem, Home Assistant, Pamięć, Pliki, własny MCP
 - [x] sterowanie pulpitem: operator na Opusie / sol, ramka „AI steruje”, stop klikiem albo Esc
 - [x] instalator z chmurą z pyłu i automatyczne aktualizacje z GitHuba
+- [x] szybkie komendy (światła, muzyka, głośność, minutnik) bez czekania na mózg — opcja
 - [x] tryb debug z czasami etapów i podgrzewanie bramki / sesji w tle (koniec zimnych startów po przerwie)
 - [x] mniej gadania: filtr grzeczności, bramka w oknie rozmowy, twarde [CISZA]; „Wigner?” wraca do przegapionej prośby
 - [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)

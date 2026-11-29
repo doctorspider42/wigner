@@ -177,6 +177,8 @@ pub struct AssistantModel {
 
     /// Tryb debug: ostatnie rozkłady opóźnień (najnowszy na końcu).
     pub latency: VecDeque<LatencyTrace>,
+    /// Szybkie komendy włączone (None = asystent jeszcze nie powiedział).
+    pub fast_on: Option<bool>,
     /// Ostatnie podgrzewanie w tle: (t, co, opis).
     pub last_warm: Option<(f64, String, String)>,
     pub asr_ms: VecDeque<f32>,
@@ -405,6 +407,8 @@ impl AssistantModel {
                 LatencyTrace { t: e.t, text: text.clone(), total_s: *total_s, silent: *silent, stages: stages.clone() },
                 20,
             ),
+            EventKind::FastConfig { enabled } => self.fast_on = Some(*enabled),
+            EventKind::Fast { .. } => {}
             EventKind::Warm { what, ms, why, error } => {
                 let desc = match (error, ms, why) {
                     (Some(err), _, _) => format!("błąd: {err}"),

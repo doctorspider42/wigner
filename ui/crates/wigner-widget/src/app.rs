@@ -909,7 +909,20 @@ impl State {
 
         // ---------------- zaawansowane
         look::section(ui, "zaawansowane");
+        let mut fast_cmd = None;
         ui.horizontal_wrapped(|ui| {
+            if let Some(on) = self.model.fast_on {
+                if look::chip(ui, "⚡", "szybkie komendy", on, look::ACCENT)
+                    .on_hover_text("proste polecenia od razu, bez czekania na mózg (~1 s zamiast ~3,5 s):\n\
+                                    światła (zgaś / zapal / przyciemnij, cały dom albo pokój), muzyka (pauza, następny),\n\
+                                    głośność (głośniej, ciszej, wycisz, na N procent), minutnik (na 5 minut).\n\
+                                    Tylko gdy zdanie i tak idzie do asystenta i jest SAMĄ komendą —\n\
+                                    „zgaś światło, jak wyjdziesz” albo „czy zgasiłeś światło?” dalej idzie do mózgu.")
+                    .clicked()
+                {
+                    fast_cmd = Some(Command::SetFast { enabled: !on });
+                }
+            }
             if look::chip(ui, "⏱", "czasy etapów", self.prefs.debug_timing, look::AMBER)
                 .on_hover_text("debug: ile trwał każdy etap odpowiedzi (Whisper, bramka, mózg, głos, akcja)\ni gdzie czkawka — także w linijce pod chmurą")
                 .clicked()
@@ -917,6 +930,10 @@ impl State {
                 self.prefs.debug_timing = !self.prefs.debug_timing;
             }
         });
+        if let Some(c) = fast_cmd {
+            let what = if matches!(c, Command::SetFast { enabled: true }) { "szybkie komendy wł." } else { "szybkie komendy wył." };
+            self.send(c, what);
+        }
         if self.prefs.debug_timing {
             ui.label(egui::RichText::new("rozkład opóźnień jest pod kulą, po lewej (na wąskim oknie: pod imieniem)").size(12.0).color(look::FAINT));
         }
@@ -930,7 +947,9 @@ fn stage_color(name: &str) -> Color32 {
         "whisper" => look::ACCENT,
         "bramka" => look::VIOLET,
         "kolejka" => look::DIM,
+        "mózg / skrót" => Color32::from_rgb(255, 120, 200),
         "mózg" => Color32::from_rgb(255, 120, 200),
+        "skrót" => Color32::from_rgb(255, 120, 200),
         "głos" => look::GREEN,
         _ => look::AMBER,
     }
@@ -993,7 +1012,7 @@ fn latency_panel(ui: &mut egui::Ui, model: &AssistantModel) {
     }
     // legenda
     ui.horizontal_wrapped(|ui| {
-        for n in ["cisza", "whisper", "bramka", "kolejka", "mózg", "głos", "akcja"] {
+        for n in ["cisza", "whisper", "bramka", "kolejka", "mózg / skrót", "głos", "akcja"] {
             let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
             ui.painter().rect_filled(r, 2.0, stage_color(n));
             ui.label(egui::RichText::new(n).size(11.5).color(look::FAINT));
