@@ -5,3 +5,4 @@ models/
 data/*
 !data/scena.wav
 ui/target/
+.asr-lib/

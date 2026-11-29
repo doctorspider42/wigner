@@ -629,6 +629,11 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 
 ## 🪤 Miny, na które już wdepnąłem (żebyś ty nie musiał)
 
+- **Parakeet TDT v3 i Canary 1B v2 zamiast Whispera? Nie.** A/B na 100 prawdziwych nagraniach z mikrofonu (Whisper large-v3-turbo na GPU kontra oba modele NVIDIA w int8 na CPU przez `onnx-asr`):
+  - **Parakeet** jest szybszy (mediana 0,28 s na CPU kontra 0,42 s Whispera na GPU) i na dłuższych zdaniach równie dobry. Nie da się mu jednak wymusić polskiego, więc krótkie zdania bierze za angielskie („Tak.” → „Yeah.”, „Dobre.” → „Do you think that's the same?”). Imienia nie łapie nigdy: „Wigner zgaś światło” → „Wigners światło”, „Wignar” → „Big Nar”.
+  - **Canary** ma polski wymuszony, ale na ciszy i szumie wymyśla liczby („zero”, „pięć”, „osiem”), raz się zapętlił na 107 s, a „Wigner zgaś światło” to u niego „Biegnij, zgasz światło”.
+  - **Whisper** z filtrem halucynacji wygrywa na tym, co tu najważniejsze: krótkie polecenia i imię. Na długich wypowiedziach wszystkie trzy wypadają podobnie.
+
 - **`claude -p` wisi** na „ustaw minutnik”: Claude Code odpala sobie `sleep` w tle i czeka. Rozwiązanie: `--tools Read,WebSearch` plus własne lokalne akcje przez tagi `[MINUTNIK …]`.
 - **`claude -p` wisi bez `stdin=DEVNULL`.**
 - **`hotwords=imię` w Whisperze** sprawia, że Whisper wstawia imię wszędzie. Nie używać.
