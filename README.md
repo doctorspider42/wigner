@@ -222,6 +222,26 @@ Kiedy asystent mówi, pod chmurą lecą **napisy**, a chmura pulsuje w rytm **pr
 
 > ⚠️ Win+D („pokaż pulpit”) chowa też widget, bo to dalej okno, a nie część tapety. Wraca po kliknięciu czegokolwiek.
 
+### ⏱ Tryb debug: na którym etapie czkawka
+
+Preferencje → **zaawansowane** → **⏱ czasy etapów**. Pod kulą pojawia się rozkład ostatnich odpowiedzi: od końca twojej mowy do pierwszego dźwięku albo akcji (np. zgaszenia światła). Każdy etap ma swój kolor, a czerwona ramka i ⚠ znaczą, że przekroczył budżet. Obok stoi przyczyna, jeśli asystent ją zna („zimna: basal wczytywał model do VRAM”, „zimny start sesji”). Na pulpicie, nad chmurą, przez 20 s po odpowiedzi wisi skrót: `⏱ 3.7 s  whisper 0.7  bramka 0.6  mózg 1.4  głos 0.9`.
+
+<img src="docs/debug-timing.png" alt="Tryb debug: rozkład opóźnień pod kulą w preferencjach" width="100%">
+
+| etap | co mierzy | budżet |
+|---|---|---|
+| cisza | ile VAD czeka, aż skończysz mówić (`--silence-ms`, 0,7 s) | stałe |
+| whisper | mowa → tekst | 1 s |
+| bramka | basal: „czy to do mnie?” | 1 s |
+| kolejka | mózg kończył poprzednią odpowiedź | 0,5 s |
+| mózg | do pierwszego słowa Claude'a / Codexa | 3 s |
+| głos | pierwsze słowo → pierwszy dźwięk (synteza pierwszego zdania) | 1,5 s |
+| akcja | np. Hue, liczone od końca mowy | 1 s |
+
+Asystent wysyła to jako zdarzenie `latency` na szynę i pisze w logu linijkę `⏱️ 15.3 s od końca mowy — wolno: bramka 4.2 s, mózg 8.7 s`.
+
+**Pierwsza ofiara trybu debug:** „zgaś światło” po pół godzinie ciszy zajmowało **15 s**. Winne były dwa zimne starty naraz. Basal trzyma model w VRAM 30 min (`keep_alive`), więc bramka liczyła 4,2 s zamiast 0,4. Sesja Claude'a po 30 min odświeżała się dopiero przy pytaniu, więc pierwsze słowo przychodziło po 8,7 s zamiast 1,4. Teraz asystent sam to podgrzewa w tle: co minutę, w ciszy, pinguje bramkę (gdy minęło 10 min) i odświeża sesję mózgu, zanim się zestarzeje. Sesję odświeża tylko wtedy, gdy ktoś mówił w ostatnich 3 h, żeby w nocy nie palić tur.
+
 ## 🗣️ Głos: Supertonic 3 (domyślnie)
 
 [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) od Supertone: 99M parametrów, ONNX, 31 języków, w tym polski. Chodzi w osobnym procesie ([tts_server.py](tts_server.py), venv `.venv-tts`), a asystent gada z nim po HTTP (`127.0.0.1:47801`). Jak serwer nie stoi, mówi Paulina z SAPI.
@@ -617,6 +637,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] panel integracji: Hue z parowaniem, Home Assistant, Pamięć, Pliki, własny MCP
 - [x] sterowanie pulpitem: operator na Opusie / sol, ramka „AI steruje”, stop klikiem albo Esc
 - [x] instalator z chmurą z pyłu i automatyczne aktualizacje z GitHuba
+- [x] tryb debug z czasami etapów i podgrzewanie bramki / sesji w tle (koniec zimnych startów po przerwie)
 - [x] mniej gadania: filtr grzeczności, bramka w oknie rozmowy, twarde [CISZA]; „Wigner?” wraca do przegapionej prośby
 - [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)
 - [ ] więcej komend z UI: wycisz, próg bramki

@@ -5,5 +5,6 @@ pub mod event;
 pub mod model;
 
 pub use client::{spawn, ClientMsg, Commander};
-pub use event::{now_unix, AudioDevice, Command, Event, EventKind, DEFAULT_ADDR};
+pub use event::{now_unix, AudioDevice, Command, Event, EventKind, LatencyStage, DEFAULT_ADDR};
+pub use model::LatencyTrace;
 pub use model::AssistantModel;

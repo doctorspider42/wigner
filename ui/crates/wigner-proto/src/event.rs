@@ -85,6 +85,17 @@ pub struct McpServer {
     pub has_secret: bool,
 }
 
+/// Etap odpowiedzi w trybie debug (zdarzenie `latency`): ile trwał i czy przekroczył budżet.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct LatencyStage {
+    pub name: String,
+    pub s: f32,
+    #[serde(default)]
+    pub slow: bool,
+    #[serde(default)]
+    pub note: String,
+}
+
 /// Stan Philips Hue: sparowanie z UI (wyszukiwanie mostka, czekanie na przycisk).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct HueState {
@@ -207,6 +218,24 @@ pub enum EventKind {
     Reminders { items: Vec<Reminder> },
     /// Philips Hue: sparowane? i stan parowania z UI.
     HueState(HueState),
+    /// Rozkład opóźnienia jednej odpowiedzi: od końca mowy do pierwszego dźwięku / akcji.
+    Latency {
+        text: String,
+        total_s: f32,
+        #[serde(default)]
+        silent: bool,
+        stages: Vec<LatencyStage>,
+    },
+    /// Podgrzewanie w tle (bramka / sesja mózgu), żeby zimny start nie trafił w pytanie.
+    Warm {
+        what: String,
+        #[serde(default)]
+        ms: Option<f32>,
+        #[serde(default)]
+        why: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
     /// Serwery MCP i ich stan w bieżącej sesji mózgu.
     Mcp {
         servers: Vec<McpServer>,
@@ -280,6 +309,8 @@ impl EventKind {
             EventKind::Reminders { .. } => "reminders",
             EventKind::Mcp { .. } => "mcp",
             EventKind::HueState(_) => "hue_state",
+            EventKind::Latency { .. } => "latency",
+            EventKind::Warm { .. } => "warm",
             EventKind::Log { .. } => "log",
             EventKind::Error { .. } => "error",
             EventKind::Devices { .. } => "devices",
@@ -360,6 +391,10 @@ mod tests {
         assert!(matches!(&e.kind, EventKind::HueState(h) if h.lights == 7 && h.paired));
         let e = Event::parse(r#"{"t":6,"type":"timer_ring","what":"makaron","id":"x1","kind":"minutnik","late_s":0}"#).unwrap();
         assert!(matches!(e.kind, EventKind::TimerRing { .. }));
+        let e = Event::parse(r#"{"t":7,"type":"latency","text":"zgaś światło","total_s":14.6,"silent":false,"stages":[{"name":"bramka","s":4.17,"slow":true,"note":"zimna"},{"name":"whisper","s":0.57}]}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::Latency { stages, total_s, .. } if stages.len() == 2 && stages[0].slow && !stages[1].slow && (*total_s - 14.6).abs() < 1e-3));
+        let e = Event::parse(r#"{"t":8,"type":"warm","what":"bramka","ms":412}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::Warm { what, ms: Some(_), .. } if what == "bramka"));
     }
 
     #[test]

@@ -64,6 +64,8 @@ pub struct Prefs {
     pub addr: String,
     /// Sam pobiera i instaluje nowe wersje z GitHuba (gdy asystent nic nie robi).
     pub auto_update: bool,
+    /// Tryb debug: rozkład opóźnień odpowiedzi (preferencje + linijka pod chmurą).
+    pub debug_timing: bool,
 }
 
 impl Default for Prefs {
@@ -84,6 +86,7 @@ impl Default for Prefs {
             style: 0,
             addr: wigner_proto::DEFAULT_ADDR.to_owned(),
             auto_update: true,
+            debug_timing: false,
         }
     }
 }

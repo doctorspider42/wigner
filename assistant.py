@@ -199,6 +199,10 @@ CALL_WORDS = GREETINGS | {"i", "co", "ty", "tam", "jestes", "slyszysz", "sluchas
                           "w", "sensie", "ciebie", "tobie", "do", "to", "bylo", "mowie", "mowilem", "mowilam",
                           "chodzi", "chodzilo", "mi", "o", "tez", "ze", "wlasnie", "przeciez"}
 RECALL_S = 60.0   # tyle sekund wstecz szukamy prośby, którą bramka odrzuciła
+# Tryb debug w widgecie: ile może trwać etap, zanim podświetli go na czerwono [s]
+STAGE_BUDGET = {"whisper": 1.0, "bramka": 1.0, "kolejka": 0.5, "mózg": 3.0, "głos": 1.5, "akcja": 1.0}
+WARM_EVERY_S = 60.0          # co tyle sprawdzamy, czy coś nie stygnie
+GATE_IDLE_S = 10 * 60        # basal trzyma model w VRAM 30 min (keep_alive) — pingujemy dużo wcześniej
 
 
 def name_only(text: str, named: str) -> bool:
@@ -389,6 +393,8 @@ class Assistant:
         self.whisper = load_whisper(args.whisper, args.whisper_device)
         events.bus.emit("status", msg="rozgrzewam basala")
         gate.judge([], gate.Line(t=time.time(), text="test"), client=self.http)  # rozgrzej basala
+        self.gate_at = time.time()
+        threading.Thread(target=self.keep_warm, daemon=True, name="keep-warm").start()
         events.bus.emit("ready")
         log("🟢", f"Gotowy. Bramka: basal, próg {gate.THRESHOLD}. Mózg: {self.brain_label()} (trwała sesja, strumień)")
 
@@ -490,6 +496,8 @@ class Assistant:
         events.bus.emit("asr", text=text, dur_s=round(dur, 2), ms=round(asr_ms, 1))
         if not text:
             return
+        self.trace = {"text": text, "heard": self.heard_at, "vad_s": self.args.silence_ms / 1000,
+                      "asr_s": asr_ms / 1000, "gate_s": 0.0, "gate_at": time.time(), "route": "po imieniu"}
         history = self.store.since(gate.CONTEXT_SECONDS)
         line = self.store.add(text)
         # Skrót: „Wigner, …” (też przekręcone przez Whispera) => bez bramki, od razu do mózgu.
@@ -525,6 +533,9 @@ class Assistant:
         thr = gate.threshold_for(conv is not None)
         try:
             v = gate.judge(history, line, client=self.gate_http, conversation=conv is not None)
+            self.gate_at = time.time()
+            self.trace.update(gate_s=v.latency_ms / 1000, gate_at=time.time(),
+                              route=f"bramka p={v.p:.2f}" + (" (rozmowa)" if conv is not None else ""))
         except httpx.HTTPError as e:
             # bramka zamuliła (np. VRAM zapchany przez inne programy) — awaryjnie po imieniu:
             # „Wigner, …” to praktycznie pewne „do mnie”, reszty nie zgadujemy.
@@ -585,6 +596,16 @@ class Assistant:
         do syntezy, zanim Claude skończy pisać resztę. `session`/`prompt` — np. operator pulpitu."""
         events.bus.emit("brain_start", round=rounds)
         self.t_brain = time.perf_counter()
+        # ślad opóźnień tylko dla odpowiedzi na wypowiedź (nie operator / przypomnienie / runda 2)
+        tr = getattr(self, "trace", None) if session is None and prompt is None and rounds == 1 else None
+        self.trace = None
+        if tr is not None:
+            tr["brain_at"] = time.time()
+            try:
+                tr["cold"] = (session or self.session)._needs_restart()
+            except Exception:
+                tr["cold"] = None
+        self.cur_trace = tr
         prompt = prompt or brain.build_prompt(self.store, DATA, getattr(self, "route", None))
         sentences: queue.Queue = queue.Queue()
         stream = brain.ReplyStream(on_sentence=sentences.put, on_tag=self.handle_tag)
@@ -622,6 +643,9 @@ class Assistant:
         spoken = " ".join(self.played) if self.interrupted else " ".join(stream.spoken)
         secs = info.get("secs") or round(time.perf_counter() - self.t_brain, 2)
         events.bus.emit("brain_end", reply="" if stream.silent else spoken, silent=stream.silent, secs=secs)
+        if tr is not None:
+            self.emit_latency(tr, info, silent=stream.silent)
+        self.cur_trace = None
         if self.interrupted:
             # Claude ma wiedzieć, że go uciszono — inaczej przy następnym pytaniu dokończy wykład
             log("🤖", f"{spoken} [przerwane]   (Claude: pierwsze słowo {info.get('ttft_s')} s)")
@@ -636,6 +660,63 @@ class Assistant:
             log("🤖", f"{spoken}   (Claude: pierwsze słowo {info.get('ttft_s')} s, całość {secs} s, {info.get('mode')})")
             self.store.add(spoken, who="asystent")
         speaker.join()
+
+    def emit_latency(self, tr: dict, info: dict, silent: bool):
+        """Tryb debug: rozkład opóźnienia od końca mowy do pierwszego dźwięku / akcji."""
+        speech_end = tr["heard"] - tr["vad_s"]
+        stages = [("cisza", tr["vad_s"], "czekanie, aż skończysz mówić (--silence-ms)"),
+                  ("whisper", tr["asr_s"], ""),
+                  ("bramka", tr["gate_s"], tr["route"]),
+                  ("kolejka", max(0.0, tr["brain_at"] - tr["gate_at"]), "mózg kończył poprzednią odpowiedź")]
+        ttft = info.get("ttft_s")
+        note = f"zimny start sesji: {tr['cold']}" if tr.get("cold") else ""
+        if ttft is not None:
+            stages.append(("mózg", float(ttft), note or "do pierwszego słowa"))
+            first_tok = tr["brain_at"] + float(ttft)
+            if tr.get("audio_at"):
+                stages.append(("głos", max(0.0, tr["audio_at"] - first_tok), "synteza pierwszego zdania"))
+        elif info.get("secs"):
+            stages.append(("mózg", float(info["secs"]), note))
+        end = tr.get("audio_at")
+        if act := tr.get("action"):
+            stages.append(("akcja", act[2], f"{act[0]} (po {act[1] - speech_end:.1f} s od końca mowy)"))
+            end = min(end, act[1]) if end else act[1]
+        end = end or time.time()
+        out = []
+        for name, s, why in stages:
+            if name == "bramka" and s > 2.5 and "imieniu" not in why:
+                why += " — zimna: basal wczytywał model do VRAM"
+            out.append({"name": name, "s": round(s, 3), "slow": s > STAGE_BUDGET.get(name, 99), "note": why})
+        events.bus.emit("latency", text=tr["text"], total_s=round(end - speech_end, 2), silent=silent, stages=out)
+        slow = [f"{x['name']} {x['s']:.1f} s" for x in out if x["slow"]]
+        log("⏱️", f"{end - speech_end:.1f} s od końca mowy" + (f" — wolno: {', '.join(slow)}" if slow else ""))
+
+    def keep_warm(self):
+        """Zimne starty poza ścieżką pytania. Basal po 30 min bez ruchu wypada z VRAM (4 s na powrót),
+        a sesja mózgu po 30 min była odświeżana dopiero przy następnym pytaniu (+7 s) — więc:
+        co minutę, gdy cisza, pingujemy bramkę i odświeżamy sesję w tle."""
+        while True:
+            time.sleep(WARM_EVERY_S)
+            if self.busy.locked():
+                continue
+            now = time.time()
+            if now - getattr(self, "gate_at", 0) > GATE_IDLE_S:
+                try:
+                    t0 = time.perf_counter()
+                    gate.judge([], gate.Line(t=now, text="test"), client=self.http)
+                    self.gate_at = time.time()
+                    events.bus.emit("warm", what="bramka", ms=round((time.perf_counter() - t0) * 1000))
+                except Exception as e:  # noqa: BLE001 — to tylko podgrzewanie
+                    events.bus.emit("warm", what="bramka", error=str(e))
+            sess = self.session
+            try:
+                why = sess._needs_restart() if getattr(sess, "proc", None) is not None else None
+            except Exception:
+                why = None
+            # mózg tylko, gdy ktoś tu ostatnio bywa (w nocy nie palimy tur na rozgrzewkę co 30 min)
+            if why and not self.busy.locked() and now - getattr(self, "heard_at", 0) < 3 * 3600:
+                events.bus.emit("warm", what="mózg", why=why)
+                sess._refresh()
 
     def say_stream(self, sentences):
         """Mówi zdania z iteratora (może się jeszcze zapełniać). Nic nie robi, jeśli nic nie przyjdzie."""
@@ -668,6 +749,8 @@ class Assistant:
                 spoken.append(s)
                 events.bus.emit("tts_text", text=" ".join(spoken))   # napisy rosną zdanie po zdaniu
                 if len(spoken) == 1:
+                    if (ct := getattr(self, "cur_trace", None)) is not None:
+                        ct.setdefault("audio_at", time.time())
                     now = time.perf_counter()
                     events.bus.emit("tts_first_audio",
                                     since_brain_start_s=round(now - getattr(self, "t_brain", now), 2),
@@ -790,6 +873,8 @@ class Assistant:
             log("💡", f"{r['target']}: {command}  ({(time.perf_counter() - t0) * 1000:.0f} ms)")
             events.bus.emit("hue", target=r["target"], command=command, state=r["state"], ok=True,
                             ms=round((time.perf_counter() - t0) * 1000))
+            if (ct := getattr(self, "cur_trace", None)) is not None:
+                ct.setdefault("action", ("Hue", time.time(), time.perf_counter() - t0))
         except Exception as e:
             log("💥", f"Hue: {target} | {command}: {e}")
             events.bus.emit("hue", target=target, command=command, ok=False, error=str(e))

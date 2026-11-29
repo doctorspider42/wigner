@@ -175,6 +175,10 @@ pub struct AssistantModel {
     pub log: VecDeque<LogLine>,
     pub bad_lines: VecDeque<(String, String)>,
 
+    /// Tryb debug: ostatnie rozkłady opóźnień (najnowszy na końcu).
+    pub latency: VecDeque<LatencyTrace>,
+    /// Ostatnie podgrzewanie w tle: (t, co, opis).
+    pub last_warm: Option<(f64, String, String)>,
     pub asr_ms: VecDeque<f32>,
     pub gate_ms: VecDeque<f32>,
     pub brain_s: VecDeque<f32>,
@@ -183,6 +187,16 @@ pub struct AssistantModel {
     /// (np. kopnąć chmurę). Czyszczone przez [`AssistantModel::take_fresh`].
     fresh: Vec<EventKind>,
     rate_window: VecDeque<f64>,
+}
+
+/// Jedna odpowiedź rozłożona na etapy (zdarzenie `latency`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LatencyTrace {
+    pub t: f64,
+    pub text: String,
+    pub total_s: f32,
+    pub silent: bool,
+    pub stages: Vec<crate::event::LatencyStage>,
 }
 
 fn push_capped<T>(q: &mut VecDeque<T>, v: T, cap: usize) {
@@ -386,6 +400,20 @@ impl AssistantModel {
             EventKind::Reminders { items } => self.reminders = Some(items.clone()),
             EventKind::Mcp { servers, .. } => self.mcp = servers.clone(),
             EventKind::HueState(h) => self.hue = Some(h.clone()),
+            EventKind::Latency { text, total_s, silent, stages } => push_capped(
+                &mut self.latency,
+                LatencyTrace { t: e.t, text: text.clone(), total_s: *total_s, silent: *silent, stages: stages.clone() },
+                20,
+            ),
+            EventKind::Warm { what, ms, why, error } => {
+                let desc = match (error, ms, why) {
+                    (Some(err), _, _) => format!("błąd: {err}"),
+                    (_, Some(ms), _) => format!("{ms:.0} ms"),
+                    (_, _, Some(why)) => why.clone(),
+                    _ => String::new(),
+                };
+                self.last_warm = Some((e.t, what.clone(), desc));
+            }
             EventKind::Log { icon, msg } => {
                 push_capped(&mut self.log, LogLine { t, icon: icon.clone(), msg: msg.clone() }, MAX_LOG);
             }

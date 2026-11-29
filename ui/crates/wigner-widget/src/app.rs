@@ -109,6 +109,8 @@ impl WidgetApp {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(look::BG))
                 .show(ui, |ui| s.prefs_ui(ui));
+            let ctx = ui.ctx().clone();
+            s.take_screenshot(&ctx);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(PREFS_FRAME_MS));
         });
     }
@@ -274,6 +276,25 @@ impl State {
             egui_glue::paint(ui, cloud_rect, frame, &cloud_settings(&self.prefs));
         }
 
+        // debug: ile trwała ostatnia odpowiedź i co było wolne — u góry kwadratu z chmurą, 20 s
+        if self.prefs.debug_timing && self.prefs.visible {
+            if let Some(l) = self.model.latency.back().filter(|l| now_unix() - l.t < 20.0) {
+                let mut job = egui::text::LayoutJob::default();
+                let font = egui::FontId::monospace((side * 0.038).clamp(10.0, 15.0));
+                let fmt = |c: Color32| egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() };
+                job.append(&format!("⏱ {:.1} s", l.total_s), 0.0, fmt(total_color(l.total_s)));
+                for s in l.stages.iter().filter(|s| s.name != "cisza" && s.s >= 0.05) {
+                    job.append(&format!("  {} {:.1}", s.name, s.s), 0.0, fmt(if s.slow { look::RED } else { look::DIM }));
+                }
+                job.wrap.max_width = side - 24.0;
+                job.halign = egui::Align::Center;
+                let galley = ui.painter().layout_job(job);
+                let pos = egui::pos2(cloud_rect.center().x, cloud_rect.top() + 10.0);
+                ui.painter().rect_filled(galley.rect.translate(pos.to_vec2()).expand(5.0), 6.0, Color32::from_black_alpha(150));
+                ui.painter().galley(pos, galley, Color32::WHITE);
+            }
+        }
+
         // napisy
         if self.prefs.subtitles && self.prefs.visible {
             match (&self.model.speaking_text, &mut self.subtitle) {
@@ -356,9 +377,25 @@ impl State {
             let left = egui::Rect::from_min_size(full.min, egui::vec2(380.0, full.height()));
             let right = egui::Rect::from_min_max(egui::pos2(full.min.x + 380.0, full.min.y), full.max);
             ui.scope_builder(egui::UiBuilder::new().max_rect(left).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
-                ui.add_space(((full.height() - 470.0) / 2.0).max(24.0));
                 let _p = crate::prof::span("hero");
-                self.hero_ui(ui, 280.0);
+                if self.prefs.debug_timing {
+                    // tryb debug: mniejsza kula, pod nią rozkład opóźnień — zawsze na widoku obok ustawień
+                    ui.add_space(24.0);
+                    self.hero_ui(ui, 190.0);
+                    ui.add_space(14.0);
+                    egui::ScrollArea::vertical().id_salt("latency").auto_shrink([false, false]).show(ui, |ui| {
+                        egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 20, top: 0, bottom: 20 }).show(ui, |ui| {
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                look::section(ui, "czasy etapów");
+                                ui.add_space(4.0);
+                                latency_panel(ui, &self.model);
+                            });
+                        });
+                    });
+                } else {
+                    ui.add_space(((full.height() - 470.0) / 2.0).max(24.0));
+                    self.hero_ui(ui, 280.0);
+                }
             });
             ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -373,6 +410,13 @@ impl State {
                     ui.add_space(28.0);
                     self.hero_ui(ui, 170.0);
                 });
+                if self.prefs.debug_timing {
+                    egui::Frame::new().inner_margin(egui::Margin { left: 30, right: 30, top: 14, bottom: 0 }).show(ui, |ui| {
+                        look::section(ui, "czasy etapów");
+                        ui.add_space(4.0);
+                        latency_panel(ui, &self.model);
+                    });
+                }
                 egui::Frame::new()
                     .inner_margin(egui::Margin { left: 30, right: 30, top: 18, bottom: 32 })
                     .show(ui, |ui| self.controls_ui(ui, false));
@@ -861,7 +905,101 @@ impl State {
                 self.updater.spawn_update(true);
             }
         });
+        ui.add_space(gap);
+
+        // ---------------- zaawansowane
+        look::section(ui, "zaawansowane");
+        ui.horizontal_wrapped(|ui| {
+            if look::chip(ui, "⏱", "czasy etapów", self.prefs.debug_timing, look::AMBER)
+                .on_hover_text("debug: ile trwał każdy etap odpowiedzi (Whisper, bramka, mózg, głos, akcja)\ni gdzie czkawka — także w linijce pod chmurą")
+                .clicked()
+            {
+                self.prefs.debug_timing = !self.prefs.debug_timing;
+            }
+        });
+        if self.prefs.debug_timing {
+            ui.label(egui::RichText::new("rozkład opóźnień jest pod kulą, po lewej (na wąskim oknie: pod imieniem)").size(12.0).color(look::FAINT));
+        }
     }
+}
+
+/// Kolor etapu w pasku opóźnień.
+fn stage_color(name: &str) -> Color32 {
+    match name {
+        "cisza" => Color32::from_rgb(58, 64, 84),
+        "whisper" => look::ACCENT,
+        "bramka" => look::VIOLET,
+        "kolejka" => look::DIM,
+        "mózg" => Color32::from_rgb(255, 120, 200),
+        "głos" => look::GREEN,
+        _ => look::AMBER,
+    }
+}
+
+fn total_color(s: f32) -> Color32 {
+    if s < 3.5 { look::GREEN } else if s < 7.0 { look::AMBER } else { look::RED }
+}
+
+/// Tryb debug w preferencjach: ostatnie odpowiedzi rozłożone na etapy, najnowsza na górze.
+fn latency_panel(ui: &mut egui::Ui, model: &AssistantModel) {
+    if let Some((t, what, desc)) = &model.last_warm {
+        let ago = ((now_unix() - t) / 60.0).max(0.0);
+        ui.label(egui::RichText::new(format!("podgrzewanie w tle: {what} {desc} · {ago:.0} min temu")).size(12.0).color(look::FAINT));
+        ui.add_space(4.0);
+    }
+    if model.latency.is_empty() {
+        ui.label(egui::RichText::new("powiedz coś do asystenta — tu pojawi się, ile trwał każdy etap").color(look::FAINT));
+        return;
+    }
+    let scale = model.latency.iter().rev().take(5).map(|l| l.stages.iter().map(|s| s.s).sum::<f32>()).fold(1.0f32, f32::max);
+    for l in model.latency.iter().rev().take(5) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{:>5.1} s", l.total_s)).font(egui::FontId::monospace(13.0)).color(total_color(l.total_s)));
+            let ago = (now_unix() - l.t).max(0.0);
+            let when = if ago < 90.0 { format!("{ago:.0} s temu") } else { format!("{:.0} min temu", ago / 60.0) };
+            let text = if l.silent { format!("„{}” → [cisza]", l.text) } else { format!("„{}”", l.text) };
+            ui.label(egui::RichText::new(text).size(13.0).color(look::TEXT2));
+            ui.label(egui::RichText::new(when).size(11.5).color(look::FAINT));
+        });
+        // pasek: etapy po kolei, szerokość ∝ czasowi (wspólna skala dla wszystkich wierszy)
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 14.0), egui::Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, 4.0, look::FIELD);
+        let mut x = rect.left();
+        let mut tip = String::new();
+        for s in &l.stages {
+            let sw = (s.s / scale * w).max(if s.s > 0.0 { 2.0 } else { 0.0 });
+            let r = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(sw, rect.height()));
+            p.rect_filled(r.shrink2(egui::vec2(0.5, 0.0)), 3.0, stage_color(&s.name).gamma_multiply(if s.slow { 1.0 } else { 0.55 }));
+            if s.slow {
+                p.rect_stroke(r, 3.0, egui::Stroke::new(1.5, look::RED), egui::StrokeKind::Inside);
+            }
+            x += sw;
+            tip += &format!("{:<8} {:>5.2} s{}{}\n", s.name, s.s, if s.slow { "  ⚠" } else { "" },
+                if s.note.is_empty() { String::new() } else { format!("  — {}", s.note) });
+        }
+        resp.on_hover_text(egui::RichText::new(tip.trim_end()).font(egui::FontId::monospace(12.0)));
+        // co było wolne i dlaczego
+        let slow: Vec<_> = l.stages.iter().filter(|s| s.slow).collect();
+        if slow.is_empty() {
+            ui.label(egui::RichText::new("wszystko w normie").size(12.0).color(look::FAINT));
+        }
+        for s in slow {
+            let note = if s.note.is_empty() { String::new() } else { format!(" · {}", s.note) };
+            ui.label(egui::RichText::new(format!("⚠ {} {:.1} s{note}", s.name, s.s)).size(12.0).color(look::RED));
+        }
+        ui.add_space(8.0);
+    }
+    // legenda
+    ui.horizontal_wrapped(|ui| {
+        for n in ["cisza", "whisper", "bramka", "kolejka", "mózg", "głos", "akcja"] {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, 2.0, stage_color(n));
+            ui.label(egui::RichText::new(n).size(11.5).color(look::FAINT));
+            ui.add_space(6.0);
+        }
+    });
 }
 
 /// Dwa elementy obok siebie (szerokie okno) albo jeden pod drugim.
@@ -943,9 +1081,8 @@ impl State {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::no_frame().show(ui, |ui| { let _p = crate::prof::span("cloud"); self.cloud(ui) });
-        let ctx = ui.ctx().clone();
+    /// `--screenshot plik.pam`: po N s zapisz bieżący viewport (RGBA + nagłówek PAM) i zamknij widget.
+    fn take_screenshot(&mut self, ctx: &egui::Context) {
         if let Some((path, after)) = &self.screenshot {
             if self.started.elapsed().as_secs_f32() > *after {
                 let path = path.clone();
@@ -967,6 +1104,15 @@ ENDHDR
                     c2.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
                 });
             }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::no_frame().show(ui, |ui| { let _p = crate::prof::span("cloud"); self.cloud(ui) });
+        let ctx = ui.ctx().clone();
+        // przy otwartych preferencjach zrzut robi panel (osobny viewport), nie chmura
+        if !self.prefs_open {
+            self.take_screenshot(&ctx);
         }
         // nie co vsync, tylko z limitem — przy 60+ FPS sama chmura brała ~14% GPU.
         // Niewidoczna albo zasłonięta chmura: 2 klatki/s, tylko żeby zauważyć, że znów ją widać.
