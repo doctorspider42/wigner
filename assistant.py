@@ -644,7 +644,10 @@ class Assistant:
         secs = info.get("secs") or round(time.perf_counter() - self.t_brain, 2)
         events.bus.emit("brain_end", reply="" if stream.silent else spoken, silent=stream.silent, secs=secs)
         if tr is not None:
-            self.emit_latency(tr, info, silent=stream.silent)
+            try:
+                self.emit_latency(tr, info, silent=stream.silent)
+            except Exception as e:  # noqa: BLE001 — debug nie może zepsuć odpowiedzi
+                log("⚠️", f"pomiar opóźnień: {type(e).__name__}: {e}")
         self.cur_trace = None
         if self.interrupted:
             # Claude ma wiedzieć, że go uciszono — inaczej przy następnym pytaniu dokończy wykład
@@ -697,26 +700,33 @@ class Assistant:
         co minutę, gdy cisza, pingujemy bramkę i odświeżamy sesję w tle."""
         while True:
             time.sleep(WARM_EVERY_S)
-            if self.busy.locked():
-                continue
-            now = time.time()
-            if now - getattr(self, "gate_at", 0) > GATE_IDLE_S:
-                try:
-                    t0 = time.perf_counter()
-                    gate.judge([], gate.Line(t=now, text="test"), client=self.http)
-                    self.gate_at = time.time()
-                    events.bus.emit("warm", what="bramka", ms=round((time.perf_counter() - t0) * 1000))
-                except Exception as e:  # noqa: BLE001 — to tylko podgrzewanie
-                    events.bus.emit("warm", what="bramka", error=str(e))
-            sess = self.session
             try:
-                why = sess._needs_restart() if getattr(sess, "proc", None) is not None else None
-            except Exception:
-                why = None
-            # mózg tylko, gdy ktoś tu ostatnio bywa (w nocy nie palimy tur na rozgrzewkę co 30 min)
-            if why and not self.busy.locked() and now - getattr(self, "heard_at", 0) < 3 * 3600:
-                events.bus.emit("warm", what="mózg", why=why)
-                sess._refresh()
+                self._warm_tick()
+            except Exception as e:  # noqa: BLE001 — podgrzewanie nie może położyć wątku
+                log("⚠️", f"podgrzewanie: {type(e).__name__}: {e}")
+
+    def _warm_tick(self):
+        """Jeden obrót podgrzewania (co minutę, tylko gdy cisza)."""
+        if self.busy.locked():
+            return
+        now = time.time()
+        if now - getattr(self, "gate_at", 0) > GATE_IDLE_S:
+            try:
+                t0 = time.perf_counter()
+                gate.judge([], gate.Line(t=now, text="test"), client=self.http)
+                self.gate_at = time.time()
+                events.bus.emit("warm", what="bramka", ms=round((time.perf_counter() - t0) * 1000))
+            except Exception as e:  # noqa: BLE001 — to tylko podgrzewanie
+                events.bus.emit("warm", what="bramka", error=str(e))
+        sess = self.session
+        try:
+            why = sess._needs_restart() if getattr(sess, "proc", None) is not None else None
+        except Exception:
+            why = None
+        # mózg tylko, gdy ktoś tu ostatnio bywa (w nocy nie palimy tur na rozgrzewkę co 30 min)
+        if why and not self.busy.locked() and now - getattr(self, "heard_at", 0) < 3 * 3600:
+            events.bus.emit("warm", what="mózg", why=why)
+            sess._refresh()
 
     def say_stream(self, sentences):
         """Mówi zdania z iteratora (może się jeszcze zapełniać). Nic nie robi, jeśli nic nie przyjdzie."""
