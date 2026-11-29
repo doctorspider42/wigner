@@ -100,7 +100,7 @@ fn update(root: &Path, force: bool, log: &mut Log) -> Result<String, String> {
         return Err("asystent właśnie rozmawia — spróbuję później".into());
     }
     log.say(&format!("chodziło: asystent {assistant}, widget {widget}, głos {tts}"));
-    stop(assistant);
+    stop(assistant, log);
 
     let r = (|| {
         git(root, &["merge", "--ff-only", "--quiet", "origin/main"])?;
@@ -119,43 +119,76 @@ fn update(root: &Path, force: bool, log: &mut Log) -> Result<String, String> {
 }
 
 /// „Zakończ” jak z traya: asystent zamyka swoje procesy i serwery, widget zamykamy sami.
-fn stop(assistant: bool) {
-    if assistant {
-        if let Ok(mut s) = TcpStream::connect_timeout(&BUS.parse().unwrap(), Duration::from_secs(1)) {
-            // najpierw odbierz powitanie: asystent przyjmuje komendy od klienta dopiero, gdy
-            // wyśle mu hello z historią; rozłączenie przed tym = komenda przepada
-            use std::io::Read as _;
-            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
-            let mut buf = [0u8; 4096];
-            let mut got = Vec::new();
-            while !got.contains(&b'\n') {
-                match s.read(&mut buf) {
-                    Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
-                    _ => break,
-                }
-            }
-            let _ = s.write_all(b"{\"cmd\":\"shutdown\"}\n");
-            // trzymamy połączenie, aż asystent sam je zamknie (czyli się wyłączy)
-            let t = Instant::now();
-            let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
-            while t.elapsed() < Duration::from_secs(20) {
-                match s.read(&mut buf) {
-                    Ok(0) => break,
-                    Err(e) if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break,
-                    _ => {}
-                }
-            }
-        }
-    }
+/// Świeżo odpalony asystent przez kilkanaście sekund ładuje modele i jeszcze nie przyjmuje
+/// komend — dlatego ponawiamy, a jak po 45 s dalej żyje, ubijamy go po PID-zie z powitania.
+fn stop(assistant: bool, log: &mut Log) {
     for exe in ["wigner-widget.exe", "wigner-debug.exe"] {
         let _ = hidden(Command::new("taskkill").args(["/IM", exe, "/F"])).output();
     }
-    // czekamy, aż asystent puści port (pip/cargo nadpisują pliki, których mógłby używać)
+    if !assistant {
+        return;
+    }
     let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(20) && TcpStream::connect_timeout(&BUS.parse().unwrap(), Duration::from_millis(300)).is_ok() {
-        std::thread::sleep(Duration::from_millis(400));
+    let mut pid = None;
+    while t.elapsed() < Duration::from_secs(45) {
+        match ask_shutdown() {
+            Shutdown::Gone => break,
+            Shutdown::Alive(p) => pid = p.or(pid),
+        }
+    }
+    if bus_up() {
+        match pid {
+            Some(p) => {
+                log.say(&format!("asystent nie zamknął się sam — ubijam PID {p}"));
+                let _ = hidden(Command::new("taskkill").args(["/PID", &p.to_string(), "/T", "/F"])).output();
+            }
+            None => log.say("asystent nie zamknął się sam, a nie znam jego PID-u"),
+        }
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(10) && bus_up() {
+            std::thread::sleep(Duration::from_millis(300));
+        }
     }
     std::thread::sleep(Duration::from_secs(1));
+}
+
+enum Shutdown {
+    Gone,
+    /// Dalej żyje (może jeszcze się ładuje); PID z powitania, jeśli doszło.
+    Alive(Option<u32>),
+}
+
+/// Jedna próba: odbierz powitanie (dopiero po nim asystent czyta komendy od klienta —
+/// rozłączenie wcześniej = komenda przepada), wyślij shutdown, poczekaj do 5 s, aż zamknie połączenie.
+fn ask_shutdown() -> Shutdown {
+    use std::io::Read as _;
+    let Ok(mut s) = TcpStream::connect_timeout(&BUS.parse().unwrap(), Duration::from_secs(1)) else { return Shutdown::Gone };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    let mut buf = [0u8; 8192];
+    let mut got = Vec::new();
+    while !got.contains(&b'\n') {
+        match s.read(&mut buf) {
+            Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
+    let hello = got.split(|&b| b == b'\n').next().unwrap_or_default();
+    let pid = serde_json::from_slice::<serde_json::Value>(hello).ok().and_then(|v| v.get("pid")?.as_u64()).map(|p| p as u32);
+    let _ = s.write_all(b"{\"cmd\":\"shutdown\"}\n");
+    let t = Instant::now();
+    let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+    while t.elapsed() < Duration::from_secs(5) {
+        match s.read(&mut buf) {
+            Ok(0) => return Shutdown::Gone,
+            Err(e) if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Shutdown::Gone,
+            _ => {}
+        }
+    }
+    Shutdown::Alive(pid)
+}
+
+fn bus_up() -> bool {
+    TcpStream::connect_timeout(&BUS.parse().unwrap(), Duration::from_millis(300)).is_ok()
 }
 
 /// Ktoś przed chwilą mówił (bramka/transkrypcja zapisane w ostatnich 2 min).
