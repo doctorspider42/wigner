@@ -1053,6 +1053,15 @@ impl State {
                     fast_cmd = Some(Command::SetFast { enabled: !on });
                 }
             }
+            if let Some(on) = self.model.overlay_on {
+                if look::chip(ui, "▢", "ramka sterowania", on, look::ACCENT)
+                    .on_hover_text("świecąca ramka i pigułka „Wigner steruje komputerem”, gdy operator przejmuje pulpit.\n\
+                                    Wyłączona: bez ramki, ale Twój klik albo Esc dalej zatrzymuje AI.")
+                    .clicked()
+                {
+                    fast_cmd = Some(Command::SetOverlay { enabled: !on });
+                }
+            }
             if look::chip(ui, "⏱", "czasy etapów", self.prefs.debug_timing, look::AMBER)
                 .on_hover_text("debug: ile trwał każdy etap odpowiedzi (Whisper, bramka, mózg, głos, akcja)\ni gdzie czkawka — także w linijce pod chmurą")
                 .clicked()
@@ -1061,7 +1070,12 @@ impl State {
             }
         });
         if let Some(c) = fast_cmd {
-            let what = if matches!(c, Command::SetFast { enabled: true }) { "szybkie komendy wł." } else { "szybkie komendy wył." };
+            let what = match c {
+                Command::SetFast { enabled: true } => "szybkie komendy wł.",
+                Command::SetFast { .. } => "szybkie komendy wył.",
+                Command::SetOverlay { enabled: true } => "ramka sterowania wł.",
+                _ => "ramka sterowania wył.",
+            };
             self.send(c, what);
         }
         if self.prefs.debug_timing {

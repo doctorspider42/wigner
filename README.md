@@ -468,6 +468,8 @@ Odpowiedź zaczyna się od krótkiego „Już sprawdzam.” (pierwsze słowo ~0,
 
 **Widać, że AI steruje:** dookoła ekranu świeci cyjanowa ramka z błyskiem, który obiega obwód, a u góry jest pigułka „Wigner steruje komputerem · Esc albo klik = stop” ([takeover.py](takeover.py)). Nakładka jest przezroczysta dla myszy i **wyłączona z przechwytywania ekranu**, więc model jej nie widzi na zrzutach.
 
+Ramka przeszkadza (nagrywasz ekran, prezentujesz, po prostu wkurza)? Preferencje → **zaawansowane** → **▢ ramka sterowania**. Wyłączona chowa ramkę i pigułkę, ale **hamulec zostaje**: hooki dalej chodzą w tle (`takeover.py --headless`), więc twój klik albo Esc nadal zatrzymuje AI. Ustawienie siedzi w `data/settings.json` → `"takeover_overlay": false`.
+
 **Koniec imprezy jednym ruchem:** twój **klik** albo **Esc**. Hooki niskiego poziomu odróżniają cię od AI, bo ruchy wysłane programowo Windows oznacza flagą *injected*. Po stopie:
 - `pc_tools` odmawia kolejnych ruchów („ZATRZYMANE przez człowieka”),
 - asystent przerywa turę operatora i mowę,
@@ -639,6 +641,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `add_reminder` + `text`, `at` (`GG:MM` albo `RRRR-MM-DD GG:MM`), `repeat` | dodaj przypomnienie z UI |
 | `remove_reminder` + `id` | usuń przypomnienie |
 | `clear_situation` | zakończ bieżącą sytuację przed czasem |
+| `set_overlay` + `enabled` | pokaż / schowaj ramkę „Wigner steruje komputerem” (hamulec klik/Esc działa zawsze) |
 | `set_mcp` + `name`, `enabled` / `reload_mcp` | włącz/wyłącz własny serwer MCP / przeczytaj `data/mcp_servers.json` od nowa |
 
 Mikrofon i imię zmienione z UI lądują w `data/settings.json` i przeżywają restart. Jawne `--device` / `--name` z linii poleceń wygrywają, więc jak chcesz, żeby wybór z UI się trzymał, odpalaj bez `-Device`.

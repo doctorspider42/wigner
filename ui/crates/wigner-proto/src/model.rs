@@ -179,6 +179,8 @@ pub struct AssistantModel {
     pub latency: VecDeque<LatencyTrace>,
     /// Szybkie komendy włączone (None = asystent jeszcze nie powiedział).
     pub fast_on: Option<bool>,
+    /// Ramka „Wigner steruje komputerem” widoczna (None = asystent jeszcze nie powiedział).
+    pub overlay_on: Option<bool>,
     /// Sytuacja ustawiona przez mózg: (opis, do kiedy [unix s], szybkie akcje). `None` = brak.
     pub situation: Option<(String, f64, Vec<crate::event::SituationAction>)>,
     /// Ostatnie podgrzewanie w tle: (t, co, opis).
@@ -410,6 +412,7 @@ impl AssistantModel {
                 20,
             ),
             EventKind::FastConfig { enabled } => self.fast_on = Some(*enabled),
+            EventKind::OverlayConfig { enabled } => self.overlay_on = Some(*enabled),
             EventKind::Fast { .. } => {}
             EventKind::Situation { text, until, actions } => {
                 self.situation = (!text.is_empty()).then(|| (text.clone(), *until, actions.clone()));

@@ -132,6 +132,8 @@ pub enum Command {
     SetName { name: String },
     /// Szybkie komendy (światła, muzyka, głośność, minutnik od razu, bez mózgu).
     SetFast { enabled: bool },
+    /// Ramka „Wigner steruje komputerem” przy operatorze (wyłączona = bez ramki, klik/Esc dalej hamuje).
+    SetOverlay { enabled: bool },
     /// Mózg: "claude" albo "codex", model z listy, effort (tylko Codex).
     SetBrain { brain: String, model: Option<String>, effort: Option<String>, thinking: Option<bool> },
     /// Głos syntezatora: styl (np. "F3"), tempo 0,7–2,0, jakość (kroki syntezy 5–12). Wszystko opcjonalne.
@@ -239,6 +241,8 @@ pub enum EventKind {
     },
     /// Czy szybkie komendy są włączone (przyklejone — nowy klient dostaje od razu).
     FastConfig { enabled: bool },
+    /// Czy ramka sterowania pulpitem jest widoczna (sticky).
+    OverlayConfig { enabled: bool },
     /// Wykonano szybką komendę (bez mózgu).
     Fast { what: String, say: String },
     /// Sytuacja ustawiona przez mózg (kontekst bramki + szybkie akcje). Puste `text` = brak.
@@ -335,6 +339,7 @@ impl EventKind {
             EventKind::HueState(_) => "hue_state",
             EventKind::Latency { .. } => "latency",
             EventKind::FastConfig { .. } => "fast_config",
+            EventKind::OverlayConfig { .. } => "overlay_config",
             EventKind::Fast { .. } => "fast",
             EventKind::Situation { .. } => "situation",
             EventKind::Warm { .. } => "warm",
@@ -423,6 +428,9 @@ mod tests {
         let e = Event::parse(r#"{"t":9,"type":"fast_config","enabled":true}"#).unwrap();
         assert!(matches!(e.kind, EventKind::FastConfig { enabled: true }));
         assert_eq!(serde_json::to_string(&Command::SetFast { enabled: false }).unwrap(), r#"{"cmd":"set_fast","enabled":false}"#);
+        let e = Event::parse(r#"{"t":9,"type":"overlay_config","enabled":false}"#).unwrap();
+        assert!(matches!(e.kind, EventKind::OverlayConfig { enabled: false }));
+        assert_eq!(serde_json::to_string(&Command::SetOverlay { enabled: true }).unwrap(), r#"{"cmd":"set_overlay","enabled":true}"#);
         let e = Event::parse(r#"{"t":9,"type":"situation","text":"prezentacja","until":1800000000.0,"actions":[{"phrases":["dalej","następny slajd"],"keys":"right"}]}"#).unwrap();
         assert!(matches!(&e.kind, EventKind::Situation { actions, .. } if actions[0].keys == "right" && actions[0].phrases.len() == 2));
         assert_eq!(serde_json::to_string(&Command::ClearSituation).unwrap(), r#"{"cmd":"clear_situation"}"#);

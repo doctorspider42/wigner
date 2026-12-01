@@ -407,6 +407,7 @@ class Assistant:
         self.gate_at = time.time()
         threading.Thread(target=self.keep_warm, daemon=True, name="keep-warm").start()
         events.bus.emit("fast_config", enabled=self.fast_on)
+        events.bus.emit("overlay_config", enabled=bool(load_settings().get("takeover_overlay", True)))
         self.emit_situation()
         events.bus.emit("ready")
         log("🟢", f"Gotowy. Bramka: basal, próg {gate.THRESHOLD}. Mózg: {self.brain_label()} (trwała sesja, strumień)")
@@ -1482,6 +1483,11 @@ class Assistant:
                 log("💥", f"Nie przełączyłem mikrofonu: {e}")
                 events.bus.emit("error", msg=f"mikrofon: {e}")
                 self.emit_devices()   # UI wraca do faktycznego stanu
+        elif c == "set_overlay":
+            on = bool(cmd.get("enabled"))
+            save_settings(takeover_overlay=on)   # pc_tools czyta to przy starcie nakładki
+            log("🖱️", f"Ramka „Wigner steruje komputerem”: {'widoczna' if on else 'ukryta (klik / Esc dalej zatrzymuje)'}")
+            events.bus.emit("overlay_config", enabled=on)
         elif c == "set_fast":
             self.fast_on = bool(cmd.get("enabled"))
             save_settings(fast_actions=self.fast_on)

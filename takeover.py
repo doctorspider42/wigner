@@ -10,7 +10,11 @@ Sama znika, gdy AI przez 15 s nic nie robi (data/takeover.json = bicie serca).
 Okno jest przezroczyste dla myszy i wyłączone z przechwytywania ekranu, więc nie zasłania
 zrzutów, które ogląda model.
 
+Ramkę da się wyłączyć (preferencje widgetu → „ramka sterowania”, `takeover_overlay` w data/settings.json).
+Wtedy pc_tools odpala `--headless`: bez okna, ale z tymi samymi hookami, więc klik/Esc dalej hamuje.
+
   python takeover.py          # ręczny podgląd (zniknie po 15 s bez bicia serca)
+  python takeover.py --headless
 """
 from __future__ import annotations
 
@@ -105,6 +109,35 @@ def tell_assistant(why: str):
             time.sleep(0.1)
     except OSError:
         pass
+
+
+def headless():
+    """Bez ramki i pigułki (preferencje: „ramka sterowania” wyłączona), ale hamulec zostaje:
+    prawdziwy klik albo Esc dalej zatrzymuje AI. Kończy się tak samo: 15 s bez bicia serca albo stop."""
+    DATA.mkdir(parents=True, exist_ok=True)
+    PIDF.write_text(str(os.getpid()))
+    stopped = threading.Event()
+
+    def on_stop(why):
+        if stopped.is_set():
+            return
+        stopped.set()
+        STOP.write_text(json.dumps({"t": time.time(), "why": why}), encoding="utf-8")
+        tell_assistant(why)
+
+    hooks = Hooks(on_stop)
+    hooks.start()
+    try:
+        while not stopped.is_set() and heartbeat_age() <= IDLE_S:
+            time.sleep(0.2)
+    finally:
+        if hooks.tid:
+            user32.PostThreadMessageW(hooks.tid, 0x0012, 0, 0)   # WM_QUIT
+        try:
+            if PIDF.read_text().strip() == str(os.getpid()):
+                PIDF.unlink()
+        except OSError:
+            pass
 
 
 def main():
@@ -221,4 +254,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    headless() if "--headless" in sys.argv else main()

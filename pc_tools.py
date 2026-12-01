@@ -517,7 +517,12 @@ def _ensure_overlay():
         pass
     exe = Path(sys.executable)
     pyw = exe.with_name("pythonw.exe")
-    subprocess.Popen([str(pyw if pyw.exists() else exe), str(ROOT / "takeover.py")], creationflags=NOWIN,
+    try:   # ramka wyłączona w preferencjach → same hooki stopu (klik / Esc), bez okna
+        show = json.loads((ROOT / "data" / "settings.json").read_text(encoding="utf-8")).get("takeover_overlay", True)
+    except (OSError, ValueError):
+        show = True
+    subprocess.Popen([str(pyw if pyw.exists() else exe), str(ROOT / "takeover.py"), *([] if show else ["--headless"])],
+                     creationflags=NOWIN,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(0.3)
 
