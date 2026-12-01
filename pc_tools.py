@@ -564,7 +564,7 @@ def mouse(action: str, x: float | None = None, y: float | None = None, to_x: flo
 
 KEYS = {"enter": 0x0D, "esc": 0x1B, "escape": 0x1B, "tab": 0x09, "space": 0x20, "backspace": 0x08, "delete": 0x2E,
         "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
-        "ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "insert": 0x2D,
+        "plus": 0xBB, "minus": 0xBD, "ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "insert": 0x2D,
         **{f"f{i}": 0x6F + i for i in range(1, 13)}}
 
 

@@ -60,6 +60,19 @@ for k, want in [("right right", "right right"), ("win+d", None), ("alt+tab", Non
                 ("ctrl+right", "ctrl+right"), ("1 enter", "1 enter"), ("right " * 5, None)]:
     check(situation.safe_keys(k) == want, f"safe_keys({k.strip()!r}) = {situation.safe_keys(k)}")
 
+# edycja z UI
+u = situation.from_ui("prezentacja", 30, [{"phrases": ["dalej", " "], "keys": "Right"}, {"phrases": ["wstecz"], "keys": "left"}], now=0.0)
+check(u.until == 1800 and [a.keys for a in u.actions] == ["right", "left"] and u.actions[0].phrases == ["dalej"],
+      "from_ui: czas, klawisze, puste frazy wycięte")
+for bad, why in [(("", 30, []), "pusty opis"), (("x", 0, []), "zero minut"),
+                 (("x", 30, [{"phrases": ["zamknij"], "keys": "alt+f4"}]), "alt+f4"),
+                 (("x", 30, [{"phrases": [" "], "keys": "right"}]), "pusta fraza")]:
+    try:
+        situation.from_ui(*bad)
+        check(False, f"from_ui odrzuca: {why}")
+    except ValueError as e:
+        check(True, f"from_ui odrzuca: {why} ({e})")
+
 # zapis i wygaśnięcie
 with tempfile.TemporaryDirectory() as d:
     p = Path(d) / "situation.json"

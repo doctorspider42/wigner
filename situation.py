@@ -36,7 +36,7 @@ MAX_KEYS = 4               # w jednej akcji najwyżej tyle naciśnięć („righ
 # backspace i ctrl+litera (zamknięcie okna, zapis, druk) — szybka akcja leci bez potwierdzenia
 # do okna, które akurat ma fokus, więc nic, co da się zepsuć.
 SAFE_KEYS = {"left", "right", "up", "down", "pageup", "pagedown", "home", "end", "space", "enter", "esc", "escape",
-             "tab", *(f"f{i}" for i in range(1, 13))}
+             "tab", "plus", "minus", *(f"f{i}" for i in range(1, 13))}   # plus/minus: zoom (ctrl+plus)
 MODIFIERS = {"shift", "ctrl"}
 
 
@@ -139,6 +139,27 @@ def parse_tag(tag: str, now: float | None = None) -> Situation | None | str:
     return Situation(text, now + mins * 60, actions[:MAX_ACTIONS], since=now)
 
 
+def from_ui(text: str, minutes: float, actions: list, now: float | None = None, since: float | None = None) -> Situation:
+    """Sytuacja z okna „Teraz” (edycja / ręczne ustawienie). Te same bezpieczniki co z tagu,
+    ale głośno: zły klawisz albo pusta fraza to błąd z opisem, nie ciche pominięcie."""
+    text = (text or "").strip()[:400]
+    if not text:
+        raise ValueError("opis sytuacji nie może być pusty")
+    if not 0 < minutes <= MAX_MINUTES:
+        raise ValueError(f"czas od 1 min do {MAX_MINUTES // 60} h")
+    out: list[Action] = []
+    for i, a in enumerate(actions[:MAX_ACTIONS], 1):
+        ph = [p.strip() for p in (a.get("phrases") or []) if fast.norm_words(str(p))]
+        k = safe_keys(str(a.get("keys") or ""))
+        if not ph:
+            raise ValueError(f"akcja {i}: brak frazy")
+        if not k:
+            raise ValueError(f"akcja {i}: klawisz „{a.get('keys')}” spoza bezpiecznej listy")
+        out.append(Action(ph[:6], k))
+    now = time.time() if now is None else now
+    return Situation(text, now + minutes * 60, out, since=since or now)
+
+
 class Store:
     """Bieżąca sytuacja, z plikiem — przeżyje restart asystenta (TTL i tak pilnuje końca)."""
 
@@ -172,8 +193,9 @@ class Store:
         """Pola zdarzenia „situation” dla widgetu (puste `text` = brak sytuacji)."""
         s = self.get()
         if s is None:
-            return {"text": "", "until": 0.0, "actions": []}
-        return {"text": s.text, "until": s.until, "actions": [{"phrases": a.phrases, "keys": a.keys} for a in s.actions]}
+            return {"text": "", "until": 0.0, "since": 0.0, "actions": []}
+        return {"text": s.text, "until": s.until, "since": s.since,
+                "actions": [{"phrases": a.phrases, "keys": a.keys} for a in s.actions]}
 
 
 if __name__ == "__main__":

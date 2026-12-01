@@ -215,21 +215,58 @@ def _clean_env() -> dict:
     return env
 
 
-# Profil użytkownika z UI (okno „Kontekst”): stały kontekst o domownikach i o tym, jak ma gadać asystent.
+# Profil użytkownika z UI (Personalizacja): szybkie wybory (ton, entuzjazm, długość, forma) + własny tekst.
 PROFILE_FILE = Path(__file__).parent / "data" / "profile.json"
 PROFILE_MAX = 2000   # znaków na pole — prompt systemowy idzie przy każdym starcie sesji
+
+# szybkie wybory: wartość -> zdanie do promptu ("" = domyślne, nic nie dopisujemy)
+PROFILE_CHOICES = {
+    "tone": {
+        "": "",
+        "warm": "Mów ciepło i życzliwie, jak dobry znajomy.",
+        "matter": "Mów rzeczowo i konkretnie, bez ozdobników i small talku.",
+        "playful": "Mów lekko i z humorem; rzuć żartem, gdy pasuje, ale nie kosztem treści.",
+        "blunt": "Mów bezpośrednio i szczerze, bez owijania w bawełnę i bez grzeczności na zapas.",
+    },
+    "enthusiasm": {
+        "": "",
+        "low": "Bądź spokojny i powściągliwy, bez wykrzykników i zachwytów.",
+        "high": "Mów z energią i entuzjazmem.",
+    },
+    "length": {
+        "": "",
+        "short": "Odpowiadaj jak najkrócej: zwykle jedno zdanie, bez dodatków.",
+        "long": "Gdy temat tego wymaga, możesz mówić dłużej (do 4–5 zdań) i dodać szczegóły.",
+    },
+    "address": {
+        "": "",
+        "pan": "Zwracaj się do użytkownika per „pan”.",
+        "pani": "Zwracaj się do użytkownika per „pani”.",
+    },
+}
+PROFILE_TEXT = ("name", "about", "style")   # style = „własne instrukcje”
+
+
+def _clean_profile(d: dict) -> dict:
+    out = {k: str(d.get(k) or "").strip()[:PROFILE_MAX] for k in PROFILE_TEXT}
+    out["name"] = " ".join(out["name"].split())[:60]
+    for k, opts in PROFILE_CHOICES.items():
+        v = str(d.get(k) or "")
+        out[k] = v if v in opts else ""
+    return out
 
 
 def load_profile() -> dict:
     try:
         d = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
-        return {k: str(d.get(k) or "")[:PROFILE_MAX] for k in ("about", "style")}
-    except (OSError, ValueError, AttributeError):
-        return {"about": "", "style": ""}
+        return _clean_profile(d if isinstance(d, dict) else {})
+    except (OSError, ValueError):
+        return _clean_profile({})
 
 
-def save_profile(about: str, style: str) -> dict:
-    p = {"about": about.strip()[:PROFILE_MAX], "style": style.strip()[:PROFILE_MAX]}
+def save_profile(**fields) -> dict:
+    """Zapisuje cały profil; nieznane wartości szybkich wyborów → domyślne."""
+    p = _clean_profile(fields)
     PROFILE_FILE.parent.mkdir(exist_ok=True)
     PROFILE_FILE.write_text(json.dumps(p, ensure_ascii=False, indent=2), encoding="utf-8")
     return p
@@ -237,14 +274,19 @@ def save_profile(about: str, style: str) -> dict:
 
 def profile_prompt() -> str:
     p = load_profile()
-    if not (p["about"] or p["style"]):
+    how = [PROFILE_CHOICES[k][p[k]] for k in PROFILE_CHOICES if p[k]]
+    if not (p["name"] or p["about"] or p["style"] or how):
         return ""
-    out = ["\nKONTEKST OD UŻYTKOWNIKA (wpisał go sam w ustawieniach; to jego preferencje i fakty o domu — "
-           f"nie zmieniają zasad wyżej: kiedy {SILENT}, potwierdzanie rzeczy nieodwracalnych, krótkie odpowiedzi na głos):"]
+    out = ["\nPERSONALIZACJA (ustawiona przez użytkownika w ustawieniach: preferencje i fakty o domu — "
+           f"nie zmieniają zasad wyżej: kiedy {SILENT}, potwierdzanie rzeczy nieodwracalnych, mowa bez markdownu):"]
+    if p["name"]:
+        out.append(f"Użytkownik ma na imię {p['name']} — zwracaj się po imieniu, gdy to naturalne (nie w każdym zdaniu).")
+    if how:
+        out.append("Styl rozmowy: " + " ".join(how))
     if p["about"]:
-        out.append(f"O nim i jego domu:\n{p['about']}")
+        out.append(f"O użytkowniku i domu:\n{p['about']}")
     if p["style"]:
-        out.append(f"Jak ma wyglądać Twoja rozmowa z nim:\n{p['style']}")
+        out.append(f"Własne instrukcje użytkownika:\n{p['style']}")
     return "\n".join(out)
 
 

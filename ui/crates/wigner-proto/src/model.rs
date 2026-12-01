@@ -181,12 +181,16 @@ pub struct AssistantModel {
     pub fast_on: Option<bool>,
     /// Ramka „Wigner steruje komputerem” widoczna (None = asystent jeszcze nie powiedział).
     pub overlay_on: Option<bool>,
-    /// Profil z okna „Kontekst” (o mnie, styl). `None` = asystent jeszcze nie powiedział.
-    pub profile: Option<(String, String)>,
+    /// Personalizacja. `None` = asystent jeszcze nie powiedział.
+    pub profile: Option<crate::event::Profile>,
     /// Operator trzyma teraz pulpit (mysz i klawiatura) — czerwona kropka w trayu.
     pub operating: bool,
     /// Sytuacja ustawiona przez mózg: (opis, do kiedy [unix s], szybkie akcje). `None` = brak.
     pub situation: Option<(String, f64, Vec<crate::event::SituationAction>)>,
+    /// Od kiedy trwa bieżąca sytuacja [unix s] (0 = nie wiadomo).
+    pub situation_since: f64,
+    /// Mózg właśnie układa sytuację z „Co teraz robisz?” (tekst prośby).
+    pub situation_asking: Option<String>,
     /// Ostatnie podgrzewanie w tle: (t, co, opis).
     pub last_warm: Option<(f64, String, String)>,
     pub asr_ms: VecDeque<f32>,
@@ -419,13 +423,15 @@ impl AssistantModel {
             ),
             EventKind::FastConfig { enabled } => self.fast_on = Some(*enabled),
             EventKind::OverlayConfig { enabled } => self.overlay_on = Some(*enabled),
-            EventKind::Profile { about, style } => self.profile = Some((about.clone(), style.clone())),
+            EventKind::Profile(p) => self.profile = Some(p.clone()),
             EventKind::OperatorStart { .. } => self.operating = true,
             EventKind::OperatorEnd => self.operating = false,
             EventKind::Fast { .. } => {}
-            EventKind::Situation { text, until, actions } => {
+            EventKind::Situation { text, until, since, actions } => {
                 self.situation = (!text.is_empty()).then(|| (text.clone(), *until, actions.clone()));
+                self.situation_since = *since;
             }
+            EventKind::SituationAsking { text } => self.situation_asking = (!text.is_empty()).then(|| text.clone()),
             EventKind::Warm { what, ms, why, error } => {
                 let desc = match (error, ms, why) {
                     (Some(err), _, _) => format!("błąd: {err}"),

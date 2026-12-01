@@ -6,3 +6,4 @@ data/*
 !data/scena.wav
 ui/target/
 .asr-lib/
+ui/target-shot/

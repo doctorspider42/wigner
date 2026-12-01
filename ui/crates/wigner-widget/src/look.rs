@@ -507,16 +507,6 @@ pub fn area_field(ui: &mut Ui, label: &str, text: &mut String, rows: usize, hint
         .inner
 }
 
-/// Mała pigułka „klawisz” / „fraza” (szybkie akcje sytuacji).
-pub fn tag(ui: &mut Ui, text: &str, color: Color32, mono: bool) {
-    let font = if mono { FontId::monospace(12.0) } else { FontId::proportional(13.0) };
-    let g = galley(ui, text, font, color);
-    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 26.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(13), a(color, 0.10));
-    ui.painter().rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0, a(color, 0.35)), StrokeKind::Inside);
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
-}
-
 fn pill_button(ui: &mut Ui, label: &str, fill: Option<Color32>, stroke: Color32, color: Color32) -> Response {
     let g = galley(ui, label, FontId::proportional(14.0), color);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 52.0, 44.0), Sense::click());
@@ -615,6 +605,38 @@ pub fn draw_icon(p: &egui::Painter, c: egui::Pos2, size: f32, kind: &str, color:
         }
         "files" => {
             p.add(Shape::closed_line(vec![pt(-0.42, -0.28), pt(-0.12, -0.28), pt(-0.03, -0.17), pt(0.42, -0.17), pt(0.42, 0.32), pt(-0.42, 0.32)], st));
+        }
+        "person" => {
+            p.circle_stroke(pt(0.0, -0.17), size * 0.17, st);
+            p.add(Shape::line(arc(0.0, 0.42, 0.34, std::f32::consts::PI * 1.08, std::f32::consts::PI * 1.92), st));
+        }
+        "clock" => {
+            p.circle_stroke(c, size * 0.38, st);
+            p.add(Shape::line(vec![pt(0.0, -0.2), pt(0.0, 0.0), pt(0.13, 0.09)], st));
+        }
+        "bell" => {
+            let mut v = vec![pt(-0.3, 0.18)];
+            v.extend(arc(0.0, -0.06, 0.24, std::f32::consts::PI, std::f32::consts::TAU));
+            v.extend([pt(0.3, 0.18), pt(0.38, 0.26), pt(-0.38, 0.26), pt(-0.3, 0.18)]);
+            v[1] = pt(-0.24, -0.06);
+            p.add(Shape::line(v, st));
+            p.add(Shape::line(arc(0.0, 0.3, 0.08, 0.0, std::f32::consts::PI), st));
+        }
+        "spark" => {
+            let pts: Vec<_> = (0..8)
+                .map(|i| {
+                    let t = i as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2;
+                    let r = if i % 2 == 0 { 0.4 } else { 0.12 };
+                    pt(t.cos() * r, t.sin() * r)
+                })
+                .collect();
+            p.add(Shape::closed_line(pts, st));
+        }
+        "sliders" => {
+            for (y, k) in [(-0.2, 0.18), (0.2, -0.14)] {
+                p.line_segment([pt(-0.38, y), pt(0.38, y)], st);
+                p.circle_filled(pt(k, y), size * 0.075, color);
+            }
         }
         _ => {
             p.line_segment([pt(-0.13, -0.42), pt(-0.13, -0.22)], st);
@@ -732,4 +754,221 @@ pub fn back_button(ui: &mut Ui) -> Response {
     ui.painter().line_segment([c + vec2(3.0, -6.0), c + vec2(-3.0, 0.0)], Stroke::new(1.8, col));
     ui.painter().line_segment([c + vec2(-3.0, 0.0), c + vec2(3.0, 6.0)], Stroke::new(1.8, col));
     pointer(resp)
+}
+
+// ---------------------------------------------------------------- nawigacja i strony (redesign)
+
+/// Pozycja paska nawigacji: ikona, nazwa, opcjonalna plakietka (np. „42 min”). `compact` = same ikony.
+pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, on: bool, badge: Option<(&str, Color32, bool)>, compact: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if compact { 46.0 } else { 40.0 }), Sense::click());
+    let hov = resp.hovered();
+    let p = ui.painter();
+    if on {
+        p.rect_filled(rect, CornerRadius::same(12), Color32::from_rgb(15, 18, 32));
+        p.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, Color32::from_rgb(28, 34, 52)), StrokeKind::Inside);
+    } else if hov {
+        p.rect_filled(rect, CornerRadius::same(12), Color32::from_rgb(11, 13, 21));
+    }
+    let ic = if compact { rect.center() } else { pos2(rect.min.x + 22.0, rect.center().y) };
+    let icol = if on { ACCENT } else if hov { DIM } else { Color32::from_rgb(94, 102, 128) };
+    if on {
+        p.circle_filled(ic, 13.0, a(ACCENT, 0.06));
+    }
+    draw_icon(p, ic, 20.0, icon, icol);
+    if !compact {
+        let col = if on { TEXT } else if hov { TEXT2 } else { Color32::from_rgb(138, 146, 168) };
+        let g = galley(ui, label, FontId::proportional(13.5), col);
+        ui.painter().galley(pos2(rect.min.x + 44.0, rect.center().y - g.size().y / 2.0), g, col);
+    }
+    if let Some((text, col, pill)) = badge {
+        if compact {
+            ui.painter().circle_filled(rect.center() + vec2(12.0, -10.0), 3.5, col);
+        } else {
+            let g = galley(ui, text, FontId::monospace(10.5), col);
+            let extra = if pill { 16.0 } else { 0.0 };
+            let r = Rect::from_min_size(pos2(rect.max.x - 12.0 - g.size().x - extra, rect.center().y - 10.0), vec2(g.size().x + extra, 20.0));
+            if pill {
+                ui.painter().rect_filled(r, CornerRadius::same(10), a(col, 0.14));
+            }
+            ui.painter().galley(r.center() - g.size() / 2.0, g, col);
+        }
+    }
+    let resp = if compact { resp.on_hover_text(label) } else { resp };
+    pointer(resp)
+}
+
+/// Karta z wierszami ustawień (tło, ramka, zaokrąglenie). Wiersze rysuje `setting_row`.
+pub fn card() -> egui::Frame {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(9, 11, 18))
+        .stroke(Stroke::new(1.0, Color32::from_rgb(20, 24, 38)))
+        .corner_radius(CornerRadius::same(18))
+}
+
+fn switch_shape(ui: &Ui, t: Rect, on: bool) {
+    let p = ui.painter();
+    p.rect_filled(t, CornerRadius::same(13), if on { a(ACCENT, 0.17) } else { Color32::from_rgb(15, 19, 32) });
+    p.rect_stroke(t, CornerRadius::same(13), Stroke::new(1.0, if on { a(ACCENT, 0.55) } else { Color32::from_rgb(42, 48, 69) }), StrokeKind::Inside);
+    let kx = if on { t.max.x - 13.0 } else { t.min.x + 13.0 };
+    if on {
+        p.circle_filled(pos2(kx, t.center().y), 12.0, a(ACCENT, 0.15));
+    }
+    p.circle_filled(pos2(kx, t.center().y), 8.5, if on { ACCENT } else { Color32::from_rgb(90, 98, 120) });
+}
+
+/// Wiersz karty: tytuł + opis po lewej, przełącznik po prawej; klik w cały wiersz przełącza.
+pub fn setting_row(ui: &mut Ui, title: &str, desc: &str, on: bool, first: bool) -> Response {
+    let w = ui.available_width();
+    let text_w = (w - 36.0 - 64.0).max(80.0);
+    let gt = ui.painter().layout(title.to_owned(), FontId::proportional(14.0), TEXT, text_w);
+    let gd = ui.painter().layout(desc.to_owned(), FontId::proportional(12.5), FAINT, text_w);
+    let h = 16.0 + gt.size().y + if desc.is_empty() { 0.0 } else { 3.0 + gd.size().y } + 16.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    if !first {
+        ui.painter().line_segment([pos2(rect.min.x, rect.min.y), pos2(rect.max.x, rect.min.y)], Stroke::new(1.0, Color32::from_rgb(17, 20, 31)));
+    }
+    if resp.hovered() {
+        ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(16), Color32::from_rgb(11, 13, 22));
+    }
+    let x = rect.min.x + 18.0;
+    let y0 = rect.min.y + 16.0;
+    let th = gt.size().y;
+    ui.painter().galley(pos2(x, y0), gt, TEXT);
+    if !desc.is_empty() {
+        ui.painter().galley(pos2(x, y0 + th + 3.0), gd, FAINT);
+    }
+    switch_shape(ui, Rect::from_min_size(pos2(rect.max.x - 18.0 - 46.0, y0 - 2.0), vec2(46.0, 26.0)), on);
+    pointer(resp)
+}
+
+/// Mniejsza pigułka z segmentami (szybkie wybory w Personalizacji). Zwraca kliknięty indeks.
+pub fn segmented_sm(ui: &mut Ui, id: &str, labels: &[&str], selected: usize) -> Option<usize> {
+    let font = FontId::proportional(12.5);
+    let ws: Vec<f32> = labels.iter().map(|l| galley(ui, l, font.clone(), TEXT).size().x + 24.0).collect();
+    let (rect, _) = ui.allocate_exact_size(vec2(ws.iter().sum::<f32>() + 6.0, 38.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(19), Color32::from_rgb(12, 14, 22));
+    let mut x = rect.min.x + 3.0;
+    let mut out = None;
+    for (i, w) in ws.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(x, rect.min.y + 3.0), vec2(*w, 32.0));
+        x += w;
+        let on = i == selected;
+        let resp = ui.interact(r, ui.scope_id().with((id, i)), Sense::click());
+        if on {
+            ui.painter().rect_filled(r, CornerRadius::same(16), TEXT);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(r, CornerRadius::same(16), Color32::from_rgb(20, 24, 36));
+        }
+        let col = if on { BG } else if resp.hovered() { TEXT } else { Color32::from_rgb(138, 146, 168) };
+        let g = galley(ui, labels[i], font.clone(), col);
+        ui.painter().galley(r.center() - g.size() / 2.0, g, col);
+        if !on && pointer(resp).clicked() {
+            out = Some(i);
+        }
+    }
+    out
+}
+
+/// Klawisz narysowany jak klawisz (grubsza dolna krawędź). `on` = wybrany w edycji.
+pub fn keycap(ui: &mut Ui, label: &str, on: bool, clickable: bool) -> Response {
+    // strzałek i „−” nie ma w Consolas — wtedy Segoe, większe
+    let font = if label.is_ascii() { FontId::monospace(12.0) } else { FontId::proportional(14.0) };
+    let g = galley(ui, label, font.clone(), TEXT);
+    let (rect, resp) = ui.allocate_exact_size(vec2((g.size().x + 18.0).max(34.0), 30.0), if clickable { Sense::click() } else { Sense::hover() });
+    let p = ui.painter();
+    let hov = clickable && resp.hovered();
+    let edge = if on { a(ACCENT, 0.6) } else if hov { Color32::from_rgb(58, 66, 92) } else { Color32::from_rgb(42, 49, 70) };
+    p.rect_filled(rect, CornerRadius::same(7), edge);
+    let top = Rect::from_min_max(rect.min + vec2(1.0, 1.0), rect.max - vec2(1.0, 3.0));
+    p.rect_filled(top, CornerRadius::same(6), if on { Color32::from_rgb(16, 34, 44) } else { Color32::from_rgb(14, 17, 27) });
+    let col = if on { TEXT } else { Color32::from_rgb(207, 247, 255) };
+    let g = galley(ui, label, font, col);
+    ui.painter().galley(top.center() - g.size() / 2.0, g, col);
+    if clickable { pointer(resp) } else { resp }
+}
+
+/// Fraza szybkiej akcji: fioletowa pigułka z cudzysłowem.
+pub fn phrase(ui: &mut Ui, text: &str) {
+    let s = format!("„{text}”");
+    let col = Color32::from_rgb(220, 208, 255);
+    let g = galley(ui, &s, FontId::proportional(12.5), col);
+    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 22.0, 28.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(14), a(VIOLET, 0.09));
+    ui.painter().rect_stroke(rect, CornerRadius::same(14), Stroke::new(1.0, a(VIOLET, 0.3)), StrokeKind::Inside);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, col);
+}
+
+/// Mała okrągła ikonka-akcja w wierszu: ołówek („edit”) albo ✕ („remove”).
+pub fn row_icon(ui: &mut Ui, kind: &str, tip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    let hov = resp.hovered();
+    let c = rect.center();
+    if hov {
+        ui.painter().circle_filled(c, 16.0, Color32::from_rgb(18, 22, 34));
+    }
+    let col = if hov {
+        if kind == "remove" { RED } else { TEXT }
+    } else {
+        FAINT
+    };
+    let st = Stroke::new(1.6, col);
+    let p = ui.painter();
+    if kind == "remove" {
+        let d = 4.5;
+        p.line_segment([c + vec2(-d, -d), c + vec2(d, d)], st);
+        p.line_segment([c + vec2(d, -d), c + vec2(-d, d)], st);
+    } else {
+        let a0 = c + vec2(-6.0, 6.0);
+        let b0 = c + vec2(5.0, -5.0);
+        let n = vec2(2.2, 2.2);
+        p.line_segment([a0 + vec2(n.x, 0.0), b0 + vec2(n.x, 0.0)], st);
+        p.line_segment([a0 + vec2(0.0, -n.y), b0 + vec2(0.0, -n.y)], st);
+        p.line_segment([a0, a0 + vec2(n.x, 0.0)], st);
+        p.line_segment([a0, a0 + vec2(0.0, -n.y)], st);
+    }
+    pointer(resp).on_hover_text(tip)
+}
+
+/// Mały przycisk obrysowany (np. „+15 min”). `color` = kolor tekstu i ramki.
+pub fn ghost(ui: &mut Ui, label: &str, color: Color32) -> Response {
+    let g = galley(ui, label, FontId::proportional(12.5), color);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 30.0, 34.0), Sense::click());
+    let hov = resp.hovered();
+    if hov {
+        ui.painter().rect_filled(rect, CornerRadius::same(17), a(color, 0.06));
+    }
+    ui.painter().rect_stroke(rect, CornerRadius::same(17), Stroke::new(1.0, if hov { a(color, 0.7) } else { a(color, 0.28) }), StrokeKind::Inside);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
+    pointer(resp)
+}
+
+/// Mały biały przycisk (główna akcja w wierszu): „Ustaw”, „Zapisz akcję”.
+pub fn primary_sm(ui: &mut Ui, label: &str, enabled: bool) -> Response {
+    let col = if enabled { BG } else { Color32::from_rgb(94, 102, 128) };
+    let g = galley(ui, label, FontId::proportional(13.0), col);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 40.0, 38.0), if enabled { Sense::click() } else { Sense::hover() });
+    let hov = enabled && resp.hovered();
+    let fill = if !enabled { Color32::from_rgb(26, 31, 46) } else if hov { Color32::WHITE } else { TEXT };
+    ui.painter().rect_filled(rect, CornerRadius::same(19), fill);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, col);
+    if enabled { pointer(resp) } else { resp }
+}
+
+/// Czterorożna gwiazdka (iskra) — znaku ✦ nie ma w czcionkach systemu.
+pub fn spark(p: &egui::Painter, c: egui::Pos2, r: f32, color: Color32) {
+    let pts: Vec<_> = (0..8)
+        .map(|i| {
+            let t = i as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2;
+            let rr = if i % 2 == 0 { r } else { r * 0.27 };
+            c + vec2(t.cos() * rr, t.sin() * rr)
+        })
+        .collect();
+    p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
+/// Nagłówek strony: duży cienki tytuł + jedna linijka opisu.
+pub fn page_header(ui: &mut Ui, title_text: &str, subtitle: &str) {
+    ui.label(RichText::new(title_text).font(light(32.0)).color(TEXT));
+    ui.add_space(4.0);
+    ui.add(egui::Label::new(RichText::new(subtitle).size(13.5).color(FAINT)).wrap());
 }

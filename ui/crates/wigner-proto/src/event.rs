@@ -30,6 +30,32 @@ pub struct AudioDevice {
     pub default: bool,
 }
 
+/// Personalizacja: szybkie wybory (puste = domyślnie) + własny tekst. Ten sam kształt w zdarzeniu i komendzie.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct Profile {
+    /// imię użytkownika (jak Wigner ma się zwracać)
+    #[serde(default)]
+    pub name: String,
+    /// „o mnie i moim domu”
+    #[serde(default)]
+    pub about: String,
+    /// „własne instrukcje”
+    #[serde(default)]
+    pub style: String,
+    /// "" | warm | matter | playful | blunt
+    #[serde(default)]
+    pub tone: String,
+    /// "" | low | high
+    #[serde(default)]
+    pub enthusiasm: String,
+    /// "" | short | long
+    #[serde(default)]
+    pub length: String,
+    /// "" (na ty) | pan | pani
+    #[serde(default)]
+    pub address: String,
+}
+
 /// Szybka akcja bieżącej sytuacji: fraza (np. „dalej”) → klawisze w aktywnym oknie.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SituationAction {
@@ -147,8 +173,12 @@ pub enum Command {
     RemoveReminder { id: String },
     /// Zakończ bieżącą sytuację (np. tryb prezentacji) przed czasem.
     ClearSituation,
-    /// Profil: stały kontekst dla mózgu (o domownikach / jak ma gadać). Nowa sesja mózgu.
-    SetProfile { about: String, style: String },
+    /// Personalizacja (cały profil). Nowa sesja mózgu po 2 s spokoju.
+    SetProfile(Profile),
+    /// Sytuacja z okna „Teraz”: edycja albo ręczne ustawienie (te same bezpieczniki klawiszy).
+    SetSituation { text: String, minutes: f32, actions: Vec<SituationAction> },
+    /// „Co teraz robisz?” — mózg sam układa sytuację i akcje (odpowiada tagiem, nic nie mówi).
+    AskSituation { text: String },
     /// Włącz/wyłącz własny serwer MCP (restart sesji mózgu).
     SetMcp { name: String, enabled: bool },
     /// Przeczytaj data/mcp_servers.json od nowa (nowa sesja mózgu).
@@ -245,13 +275,8 @@ pub enum EventKind {
     FastConfig { enabled: bool },
     /// Czy ramka sterowania pulpitem jest widoczna (sticky).
     OverlayConfig { enabled: bool },
-    /// Profil użytkownika (okno „Kontekst”), sticky.
-    Profile {
-        #[serde(default)]
-        about: String,
-        #[serde(default)]
-        style: String,
-    },
+    /// Personalizacja (sticky).
+    Profile(Profile),
     /// Operator przejął pulpit / oddał go.
     OperatorStart {
         #[serde(default)]
@@ -266,8 +291,16 @@ pub enum EventKind {
         text: String,
         #[serde(default)]
         until: f64,
+        /// od kiedy trwa [unix s]
+        #[serde(default)]
+        since: f64,
         #[serde(default)]
         actions: Vec<SituationAction>,
+    },
+    /// Mózg dobiera sytuację z „Co teraz robisz?” (puste `text` = skończył).
+    SituationAsking {
+        #[serde(default)]
+        text: String,
     },
     /// Podgrzewanie w tle (bramka / sesja mózgu), żeby zimny start nie trafił w pytanie.
     Warm {
@@ -355,11 +388,12 @@ impl EventKind {
             EventKind::Latency { .. } => "latency",
             EventKind::FastConfig { .. } => "fast_config",
             EventKind::OverlayConfig { .. } => "overlay_config",
-            EventKind::Profile { .. } => "profile",
+            EventKind::Profile(_) => "profile",
             EventKind::OperatorStart { .. } => "operator_start",
             EventKind::OperatorEnd => "operator_end",
             EventKind::Fast { .. } => "fast",
             EventKind::Situation { .. } => "situation",
+            EventKind::SituationAsking { .. } => "situation_asking",
             EventKind::Warm { .. } => "warm",
             EventKind::Log { .. } => "log",
             EventKind::Error { .. } => "error",
@@ -452,8 +486,13 @@ mod tests {
         assert!(matches!(&e.kind, EventKind::OperatorStart { task } if task == "bilet"));
         let e = Event::parse(r#"{"t":9,"type":"operator_end","task":"bilet","secs":3.2,"interrupted":false}"#).unwrap();
         assert_eq!(e.kind, EventKind::OperatorEnd);
-        let e = Event::parse(r#"{"t":9,"type":"profile","about":"Kraków","style":"na ty"}"#).unwrap();
-        assert!(matches!(&e.kind, EventKind::Profile { about, .. } if about == "Kraków"));
+        let e = Event::parse(r#"{"t":9,"type":"profile","about":"Kraków","style":"na ty","tone":"warm"}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::Profile(p) if p.about == "Kraków" && p.tone == "warm" && p.length.is_empty()));
+        let c = Command::SetProfile(Profile { tone: "blunt".into(), ..Default::default() });
+        let j = serde_json::to_string(&c).unwrap();
+        assert!(j.starts_with(r#"{"cmd":"set_profile","name":"","about":"","#) && j.contains(r#""tone":"blunt""#));
+        let c = Command::SetSituation { text: "x".into(), minutes: 30.0, actions: vec![SituationAction { phrases: vec!["dalej".into()], keys: "right".into() }] };
+        assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"cmd":"set_situation","text":"x","minutes":30.0,"actions":[{"phrases":["dalej"],"keys":"right"}]}"#);
         assert_eq!(serde_json::to_string(&Command::SetOverlay { enabled: true }).unwrap(), r#"{"cmd":"set_overlay","enabled":true}"#);
         let e = Event::parse(r#"{"t":9,"type":"situation","text":"prezentacja","until":1800000000.0,"actions":[{"phrases":["dalej","następny slajd"],"keys":"right"}]}"#).unwrap();
         assert!(matches!(&e.kind, EventKind::Situation { actions, .. } if actions[0].keys == "right" && actions[0].phrases.len() == 2));

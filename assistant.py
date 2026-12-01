@@ -773,6 +773,36 @@ class Assistant:
             self.cur_trace = None
             self.busy.release()
 
+    def ask_situation(self, text: str):
+        """„Co teraz robisz?” z okna: mózg odpowiada samym tagiem [SYTUACJA …] (nic nie mówi na głos)."""
+        events.bus.emit("situation_asking", text=text)
+        with self.busy:   # nie wchodzimy w trwającą odpowiedź
+            before = self.situations.get()
+            prompt = (f"Użytkownik wpisał w ustawieniach (nie powiedział tego na głos), co teraz robi: „{text}”.\n"
+                      "Ustaw sytuację tagiem [SYTUACJA <minuty> | <opis> | <fraza>, <fraza> = <klawisze>; …]. "
+                      "Opis pisz jak zwykle (do kogo zwykle mówi i jak brzmią polecenia do Ciebie). Dobierz krótkie, "
+                      "jednoznaczne frazy i bezpieczne klawisze do programów, których się do tego zwykle używa w Windows "
+                      "(do zoomu: ctrl+plus / ctrl+minus). Jeśli szybkie akcje nie mają tu sensu, daj sam opis. "
+                      "Odpowiedz WYŁĄCZNIE tym jednym tagiem, bez żadnego zdania — nic nie zostanie powiedziane na głos.")
+            try:
+                self.answer_streaming(1, prompt=prompt)
+            except Exception as e:  # noqa: BLE001
+                log("💥", f"sytuacja z okna: {type(e).__name__}: {e}")
+            if self.situations.get() is before:
+                events.bus.emit("error", msg="mózg nie ustawił sytuacji — spróbuj opisać to inaczej")
+        events.bus.emit("situation_asking", text="")
+
+    def refresh_brain_soon(self, why: str, delay: float = 2.0):
+        """Nowa sesja mózgu (prompt systemowy się zmienił), ale nie przy każdym kliknięciu: czekamy,
+        aż przez `delay` s nic się nie zmieni — klikanie po szybkich wyborach nie restartuje sesji 5 razy."""
+        t = getattr(self, "_refresh_timer", None)
+        if t:
+            t.cancel()
+        self._refresh_timer = threading.Timer(delay, self.session._refresh)
+        self._refresh_timer.daemon = True
+        self._refresh_timer.start()
+        log("  ", f"↻ nowa sesja mózgu za {delay:.0f} s ({why})")
+
     def emit_situation(self):
         events.bus.emit("situation", **self.situations.event())
 
@@ -1485,11 +1515,25 @@ class Assistant:
                 events.bus.emit("error", msg=f"mikrofon: {e}")
                 self.emit_devices()   # UI wraca do faktycznego stanu
         elif c == "set_profile":
-            p = brain.save_profile(str(cmd.get("about") or ""), str(cmd.get("style") or ""))
-            log("🪪", f"Profil zapisany ({len(p['about'])} + {len(p['style'])} znaków) — nowa sesja mózgu")
+            p = brain.save_profile(**{k: v for k, v in cmd.items() if k != "cmd"})
+            how = ", ".join(f"{k}={p[k]}" for k in brain.PROFILE_CHOICES if p[k]) or "domyślny styl"
+            log("🪪", f"Profil: {how}; o mnie {len(p['about'])} zn., instrukcje {len(p['style'])} zn.")
             events.bus.emit("profile", **p)
-            # profil siedzi w prompcie systemowym — nowa sesja + rozgrzewka w tle (jak przy zmianie imienia)
-            threading.Thread(target=self.session._refresh, daemon=True, name="brain-profile").start()
+            self.refresh_brain_soon("profil")
+        elif c == "set_situation":
+            old = self.situations.get()
+            s = situation.from_ui(str(cmd.get("text") or ""), float(cmd.get("minutes") or 0),
+                                  cmd.get("actions") or [], since=old.since if old else None)
+            self.situations.set(s)
+            acts = "; ".join(f"{'/'.join(x.phrases)} → {x.keys}" for x in s.actions) or "bez szybkich akcji"
+            log("🎬", f"Sytuacja z UI na {s.left_s() / 60:.0f} min: {s.text} [{acts}]")
+            self.emit_situation()
+        elif c == "ask_situation":
+            text = " ".join(str(cmd.get("text") or "").split())[:300]
+            if not text:
+                raise ValueError("napisz, co teraz robisz")
+            log("🎬", f"Z okna „Teraz”: {text} — mózg dobiera sytuację i akcje")
+            threading.Thread(target=self.ask_situation, args=(text,), daemon=True, name="ask-situation").start()
         elif c == "set_overlay":
             on = bool(cmd.get("enabled"))
             save_settings(takeover_overlay=on)   # pc_tools czyta to przy starcie nakładki

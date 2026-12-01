@@ -69,7 +69,9 @@ pub fn prefs_requested(_h: usize) -> bool {
 
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    if already_running() {
+    // zrzut (test UI) chodzi obok prawdziwego widgetu: poza ekranem, bez blokady jednej instancji
+    let shooting = std::env::args().any(|a| a == "--screenshot");
+    if !shooting && already_running() {
         // już chodzi — jeśli chciano preferencji, poproś pierwszy widget, żeby je pokazał
         if std::env::args().any(|a| a == "--prefs") {
             #[cfg(windows)]
@@ -112,6 +114,9 @@ fn main() -> eframe::Result {
     #[cfg(feature = "prof")]
     prof_scopes::install();
     let size = prefs.window_size();
+    if shooting {
+        prefs.pos = Some([-6000.0, -6000.0]); // tylko w tym procesie — zapis preferencji zrzut pomija
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Wigner")

@@ -237,20 +237,27 @@ Przy okazji poprawiłem poświatę wszystkich stylów. Wcześniej brała 4 prób
 
 ![preferencje](docs/prefs-2099.png)
 
-Okno preferencji wygląda jak z końcówki XXI wieku. Jest ciemne szkło i neonowa poświata w kolorach chmury, a podpisów prawie nie ma, bo kontrolki mówią same za siebie. Wszystko jest rysowane ręcznie w egui ([look.rs](ui/crates/wigner-widget/src/look.rs)): pigułki, kropki głosów (niebieskie męskie, różowe żeńskie), cienkie suwaki ze świecącą gałką i oddychająca kula. Projekt powstał najpierw jako makieta, a potem przeszedł do Rusta 1:1.
+Okno preferencji wygląda jak z końcówki XXI wieku: ciemne szkło, neonowa poświata w kolorach chmury, wszystko rysowane ręcznie w egui ([look.rs](ui/crates/wigner-widget/src/look.rs), strony w [prefs_pages.rs](ui/crates/wigner-widget/src/prefs_pages.rs)). Projekt powstaje najpierw na kanwie jako klikalny prototyp, a potem przechodzi do Rusta 1:1.
 
-- **Lewa strona:** kula, imię (edytujesz je w miejscu, zapis po wyjściu z pola) i pigułka mikrofonu z menu urządzeń.
-- **Podgląd stanów** pod kulą: **pokaz · czeka · słucha · myśli · mówi · na żywo**. Domyślnie leci pokaz, czyli kula sama przechodzi przez wszystkie stany po kolei, z tymi samymi „kopnięciami” co na żywo i udawanym głosem. Widać więc, jak styl wygląda, kiedy asystent myśli albo mówi, zanim się go wybierze. Kliknięcie stanu przypina go na sztywno, a „na żywo” pokazuje to, co robi chmura na pulpicie. Podgląd ma własnego reżysera i chmury na pulpicie nie rusza.
+Zamiast jednej długiej ściany jest **pasek nawigacji po lewej**: na górze żywa kula, imię (edytujesz je w miejscu) i pigułka mikrofonu, pod spodem 7 stron. Przy „Teraz” świeci fioletowa plakietka z minutami, gdy trwa jakaś sytuacja, przy Przypomnieniach ich liczba, a przy Asystencie czerwone „steruje”, gdy Wigner trzyma mysz.
+
+| strona | co tam jest |
+|---|---|
+| **Asystent** | mózg (Claude / Codex, model, ✦ myślenie), głos (kropka = głos, ▶ odsłuch, tempo, jakość) i **sterowanie komputerem**: ramka „Wigner steruje komputerem” i szybkie komendy jako wiersze z przełącznikiem |
+| **Personalizacja** | szybkie wybory jak w ChatGPT (ton, entuzjazm, zwięzłość, forma), podgląd „Jaka jutro pogoda?” na żywo, imię, „Ty i Twój dom”, własne instrukcje ([niżej](#-personalizacja-wigner-wie-kim-jesteś-i-jak-ma-gadać)) |
+| **Teraz** | chwilowy kontekst: „Co teraz robisz?”, karta sytuacji, szybkie akcje do edycji ([niżej](#-sytuacja-wigner-sam-ustawia-sobie-kontekst-np-prowadzę-prezentację)) |
+| **Przypomnienia** | kolorowa godzina (bursztyn = minutnik, cyjan = cykliczne, fiolet = jednorazowe), × po najechaniu i wiersz dodawania z palca: godzina, treść, ↻ powtarzanie, „+” albo Enter |
+| **Integracje** | lista z kropkami stanu + galeria gotowców (Hue, Home Assistant, Pamięć, Pliki, własny MCP) |
+| **Wygląd** | podgląd stanów w kuli (pokaz · czeka · słucha · myśli · mówi · na żywo), suwaki, 7 stylów, **na wierzchu: nigdy · gdy myśli i mówi · zawsze**, płynność, widoczna / napisy / przypięta |
+| **System** | aktualizacje i diagnostyka (czasy etapów z rozkładem opóźnień) |
+
+- **Podgląd stanów:** domyślnie leci pokaz, czyli kula w pasku sama przechodzi przez wszystkie stany, z tymi samymi „kopnięciami” co na żywo i udawanym głosem. Widać, jak styl wygląda, kiedy asystent myśli albo mówi, zanim się go wybierze. Podgląd ma własnego reżysera i chmury na pulpicie nie rusza.
 
   <img src="docs/preview-states.png" alt="Podgląd w preferencjach: Knight Rider czeka, słucha, myśli, mówi (głos KITT-a)" width="100%">
-- **Mózg:** Claude | Codex, model, ✦ myślenie.
-- **Głos:** kropka = głos, ▶ = odsłuch, do tego tempo i jakość.
-- **Chmura:** sześć suwaków (m.in. wielkość na pulpicie w px), żetony widoczna / napisy / przypnij i przełącznik **na wierzchu: nigdy · gdy myśli i mówi · zawsze**. W trybie „gdy myśli i mówi” chmura siedzi na pulpicie i wyskakuje nad okna tylko na czas odpowiedzi, a ~3 s po niej wraca. Animacja ma miękką granicę i gaśnie przy krawędziach, więc nic nie wychodzi poza kadr.
-- **Płynnie i oszczędnie:** płynność 30 · 60 · 120 · 240 FPS (domyślnie 60). Wiadomości z asystenta nie dokładają klatek ponad limit. Panel preferencji to osobny, odroczony viewport z własnym rytmem: rysuje się od razu przy ruchu myszy czy zmianie, a podgląd chmury chodzi ok. 30 FPS, niezależnie od FPS chmury na pulpicie. Kiedy chmurę w całości zasłania inne okno albo jest ukryta, widget nic nie rysuje i budzi się 2×/s. Ikonę w trayu i kolejność okien ruszamy tylko przy zmianie, bo `Shell_NotifyIcon` w każdej klatce zjadał ponad połowę czasu CPU. Na RTX 2070 widoczna chmura to ok. 0,18% jednego rdzenia na 1 FPS (60 FPS ≈ 11%, 120 FPS ≈ 21% rdzenia), a zasłonięta 0% GPU. Profil: `WIGNER_PROF=1` wypisuje średnie czasy sekcji co 2 s. Zbudowany z `--features prof` dorzuca top 25 scope'ów egui/eframe/wgpu (crate `profiling` → `tracing`).
-- **Serwery MCP:** kropka stanu, a klik włącza albo wyłącza serwer.
-- **Przypomnienia:** kolorowa godzina (bursztyn = minutnik z odliczaniem, cyjan = cykliczne, fiolet = jednorazowe) i × po najechaniu. Na dole wiersz **dodawania z palca**: godzina, treść, ↻ powtarzanie (raz / codziennie / dni robocze / co tydzień) i „+” albo Enter.
+- **Na wierzchu „gdy myśli i mówi”:** chmura siedzi na pulpicie i wyskakuje nad okna tylko na czas odpowiedzi, a ~3 s po niej wraca. Animacja gaśnie przy krawędziach, więc nic nie wychodzi poza kadr.
+- **Płynnie i oszczędnie:** płynność 30 · 60 · 120 · 240 FPS (domyślnie 60). Wiadomości z asystenta nie dokładają klatek ponad limit. Panel preferencji to osobny, odroczony viewport z własnym rytmem (podgląd ok. 30 FPS, niezależnie od chmury na pulpicie). Zasłonięta albo ukryta chmura nic nie rysuje i budzi się 2×/s. Ikonę w trayu i kolejność okien ruszamy tylko przy zmianie, bo `Shell_NotifyIcon` w każdej klatce zjadał ponad połowę CPU. Na RTX 2070 widoczna chmura to ok. 0,18% rdzenia na 1 FPS (60 FPS ≈ 11%), zasłonięta 0% GPU. Profil: `WIGNER_PROF=1`, a z `--features prof` dochodzi top 25 scope'ów egui/eframe/wgpu.
 
-Szerokie okno ma dwie kolumny, a wąskie (poniżej 760 px) układa wszystko w jedną. Czcionki są systemowe: Segoe UI / Segoe UI Light / Consolas.
+Wąskie okno (poniżej 720 px) zwija pasek do samych ikon. Czcionki są systemowe: Segoe UI / Segoe UI Light / Consolas. Zrzut dowolnej strony bez otwierania okna na pulpicie: `WIGNER_PAGE=teraz wigner-widget --prefs --screenshot plik.pam` (okno idzie poza ekran, obok działającego widgetu).
 
 Kiedy asystent mówi, pod chmurą lecą **napisy**, a chmura pulsuje w rytm **prawdziwej amplitudy głosu** z Chatterboxa (przy SAPI rytm jest syntetyczny). Preferencje zapisują się w `%APPDATA%\Wigner\widget.json`.
 
@@ -310,20 +317,37 @@ Polecenia skaczą wysoko ponad próg 0,3, a gadka do sali zostaje pod nim. Uczci
 - Całe zdanie musi być frazą, poza imieniem i wypełniaczami („proszę”, „teraz”). „Na następnym slajdzie zobaczymy…” nie odpali strzałki. „Nie” i „czy” blokują jak w szybkich komendach.
 - **Tylko bezpieczne klawisze**: strzałki, PgUp/PgDn, Home/End, spacja, Enter, Esc, F1–F12, pojedyncza litera lub cyfra (np. `b` = czarny ekran w PowerPoincie) i shift/ctrl przed nimi. `alt+f4`, `win+…`, `delete` czy `ctrl+s` są odrzucane przy parsowaniu, bo akcja leci bez potwierdzenia do okna z fokusem.
 - Czas ważności: domyślnie 60 min, najwyżej 8 h. Sytuacja przeżywa restart (`data/situation.json`), ale po czasie znika sama.
-- Podgląd w preferencjach → **Kontekst Wignera** (osobna podstrona, żeby nie zaśmiecać ustawień): opis, ile zostało, frazy → klawisze jako pigułki i przycisk **zakończ teraz**. W ustawieniach jest z tego tylko jedna linijka: „teraz: prezentacja · 42 min · 2 akcji”.
+- Czas ważności: domyślnie 60 min, najwyżej 8 h. Sytuacja przeżywa restart (`data/situation.json`), ale po czasie znika sama.
 
-Testy: `python test_situation.py`, **34/34** (frazy, które mają odpalić, zdania, które **nie** mogą, odrzucane klawisze, wygasanie i restart).
+**Strona „Teraz” w preferencjach:**
 
-### 🪪 Profil: Wigner wie, kim jesteś i jak ma gadać
+<img src="docs/prefs-teraz.png" alt="Strona Teraz: pole „Co teraz robisz?”, karta sytuacji i szybkie akcje" width="100%">
 
-Ta sama podstrona **Kontekst** ma drugą połowę: stały profil, który ląduje w prompcie systemowym mózgu (Claude i Codex), przy każdej sesji.
+- **„Co teraz robisz?”**: piszesz „oglądam zdjęcia”, to idzie do mózgu, a on odpowiada samym tagiem `[SYTUACJA …]` (nic nie mówi na głos) i układa opis oraz akcje: następne → `→`, powiększ → `Ctrl++`, pełny ekran → `F11`. Na zoom są klawisze `plus` / `minus` (z Ctrl wolno).
+- **Karta sytuacji**: opis (pisze go Wigner), ile minut zostało, **+15 min**, **+1 h** i **Zakończ teraz**.
+- **Szybkie akcje**: frazy w fioletowych pigułkach → klawisz narysowany jak klawisz. Każdą akcję można osobno edytować (frazy po przecinku, klawisz z listy albo wpisany, zły klawisz od razu dostaje czerwoną podpowiedź) albo wywalić. Jest też „+ dodaj akcję”. Edycja idzie przez te same bezpieczniki co tag (`set_situation`, [situation.py](situation.py) `from_ui`).
+- **Pusty stan**: trzy gotowce do kliknięcia (Prezentacja, Film, Gotowanie).
 
-| pole | przykład |
+Testy: `python test_situation.py`, **39/39** (frazy, które mają odpalić, zdania, które **nie** mogą, odrzucane klawisze, edycja z okna, wygasanie i restart).
+
+### 🪪 Personalizacja: Wigner wie, kim jesteś i jak ma gadać
+
+<img src="docs/prefs-personalizacja.png" alt="Strona Personalizacja: szybkie wybory, podgląd odpowiedzi, imię" width="100%">
+
+Strona **Personalizacja** to stały profil, który ląduje w prompcie systemowym mózgu (Claude i Codex) przy każdej sesji.
+
+| co | opcje |
 |---|---|
-| **o mnie i moim domu** | „Mieszkam w Krakowie. W domu jest jeszcze Tomek i kot Mruczek. Pracuję z domu, w gabinecie.” |
-| **jak ma gadać** | „Mów na ty, luźno i krótko. Temperatury bez „około”. Żartuj, ale nie przy pracy.” |
+| **Ton** | domyślny · ciepły · rzeczowy · zabawny · bezpośredni |
+| **Entuzjazm** | mniej · domyślnie · więcej |
+| **Zwięzłość** | zwięźle (zwykle jedno zdanie) · domyślnie · szczegółowo (do 4–5 zdań, gdy temat tego wymaga) |
+| **Forma** | na ty · per pan · per pani |
+| **Twoje imię** | jak Wigner ma się do Ciebie zwracać |
+| **Ty i Twój dom** | „Mieszkam w Krakowie. W domu jest jeszcze Tomek i kot Mruczek. Pracuję z domu, w gabinecie.” |
+| **Własne instrukcje** | wszystko, czego nie ma w szybkich wyborach („temperatury bez »około«, przy pracy bez żartów”) |
 
-- **Zapisz** startuje nową sesję mózgu w tle (tak jak zmiana imienia), więc profil działa od następnego pytania.
+- Szybkie wybory zapisują się od razu, pola tekstowe przyciskiem **Zapisz** (albo **Cofnij**). Pod wyborami jest podgląd: na „Jaka jutro pogoda?” Wigner odpowiada inaczej przy każdym kliknięciu.
+- Zmiana startuje nową sesję mózgu w tle, ale dopiero po 2 s spokoju, więc klikanie po opcjach nie restartuje sesji pięć razy. Profil działa od następnego pytania.
 - Profil **nie zmienia zasad**: Wigner dalej milczy, gdy to nie do niego, i dopytuje przed rzeczami nieodwracalnymi. Prompt mówi to wprost.
 - Plik: `data/profile.json`, najwyżej 2000 znaków na pole. Bramka profilu nie widzi (każdy token to opóźnienie przy każdej wypowiedzi), więc to kontekst dla mózgu, nie dla „czy to do mnie”.
 
@@ -481,7 +505,7 @@ Odpowiedź zaczyna się od krótkiego „Już sprawdzam.” (pierwsze słowo ~0,
 
 **Widać, że AI steruje:** dookoła ekranu świeci cyjanowa ramka z błyskiem, który obiega obwód, a u góry jest pigułka „Wigner steruje komputerem · Esc albo klik = stop” ([takeover.py](takeover.py)). Nakładka jest przezroczysta dla myszy i **wyłączona z przechwytywania ekranu**, więc model jej nie widzi na zrzutach.
 
-Ramka przeszkadza (nagrywasz ekran, prezentujesz, po prostu wkurza)? Preferencje → **zaawansowane** → **▢ ramka sterowania**. Wyłączona chowa ramkę i pigułkę, ale **hamulec zostaje**: hooki dalej chodzą w tle (`takeover.py --headless`), więc twój klik albo Esc nadal zatrzymuje AI. Ustawienie siedzi w `data/settings.json` → `"takeover_overlay": false`.
+Ramka przeszkadza (nagrywasz ekran, prezentujesz, po prostu wkurza)? Preferencje → **Asystent** → **Sterowanie komputerem** → **Ramka „Wigner steruje komputerem”**. Wyłączona chowa ramkę i pigułkę, ale **hamulec zostaje**: hooki dalej chodzą w tle (`takeover.py --headless`), więc twój klik albo Esc nadal zatrzymuje AI. Ustawienie siedzi w `data/settings.json` → `"takeover_overlay": false`.
 
 **Kropka w trayu:** dopóki operator trzyma pulpit, ikonka Wignera w trayu ma czerwoną kropkę (jak „nagrywanie”), a dymek mówi „steruje komputerem — klik albo Esc = stop”. Działa też z wyłączoną ramką. Podmiana ikony to jedno `Shell_NotifyIcon`, natychmiastowe. Opóźnienie to najwyżej jedna klatka widgetu (przy schowanej chmurze 0,5 s), a operator i tak myśli kilka sekund przed pierwszym ruchem.
 
@@ -639,8 +663,9 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `tts_start` → `tts_end` | `text` |
 | `timer` / `timer_ring` | `secs`, `what` / `what`, `id`, `kind`, `late_s` |
 | `reminders` | `items[{id,text,due,repeat,kind,label}]`, po każdej zmianie pliku (sticky) |
-| `situation` | `text` (puste = brak), `until`, `actions[{phrases,keys}]` — sytuacja od mózgu (sticky) |
-| `profile` | `about`, `style` — profil z okna „Kontekst” (sticky) |
+| `situation` | `text` (puste = brak), `until`, `since`, `actions[{phrases,keys}]` — sytuacja od mózgu (sticky) |
+| `profile` | `name`, `about`, `style`, `tone`, `enthusiasm`, `length`, `address` — Personalizacja (sticky) |
+| `situation_asking` | `text` — mózg układa sytuację z „Co teraz robisz?” (puste = skończył) |
 | `operator_start` → `operator_end` | `task`, `brain`, `model` → `secs`, `interrupted` (czerwona kropka w trayu) |
 | `mcp` / `mcp_status` | serwery `[{name,builtin,enabled,status,description,tools}]` (sticky) / surowy stan z mózgu |
 | `log` / `error` | lustro konsoli / `msg` |
@@ -658,7 +683,9 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `add_reminder` + `text`, `at` (`GG:MM` albo `RRRR-MM-DD GG:MM`), `repeat` | dodaj przypomnienie z UI |
 | `remove_reminder` + `id` | usuń przypomnienie |
 | `clear_situation` | zakończ bieżącą sytuację przed czasem |
-| `set_profile` + `about`, `style` | zapisz profil (`data/profile.json`) i odśwież sesję mózgu |
+| `set_profile` + pola `profile` | zapisz Personalizację (`data/profile.json`); nowa sesja mózgu po 2 s spokoju |
+| `set_situation` + `text`, `minutes`, `actions` | edycja sytuacji z okna (te same bezpieczniki klawiszy co tag) |
+| `ask_situation` + `text` | „Co teraz robisz?”: mózg sam ustawia sytuację tagiem, bez mówienia |
 | `set_overlay` + `enabled` | pokaż / schowaj ramkę „Wigner steruje komputerem” (hamulec klik/Esc działa zawsze) |
 | `set_mcp` + `name`, `enabled` / `reload_mcp` | włącz/wyłącz własny serwer MCP / przeczytaj `data/mcp_servers.json` od nowa |
 
@@ -764,7 +791,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] tryb debug z czasami etapów i podgrzewanie bramki / sesji w tle (koniec zimnych startów po przerwie)
 - [x] mniej gadania: filtr grzeczności, bramka w oknie rozmowy, twarde [CISZA]; „Wigner?” wraca do przegapionej prośby
 - [x] sytuacja ustawiana przez mózg (prezentacja): kontekst dla bramki + ciche szybkie akcje „dalej” → →
-- [x] okno „Kontekst”: podgląd sytuacji i szybkich akcji + stały profil (o mnie / jak ma gadać)
+- [x] preferencje z paskiem nawigacji: Asystent, Personalizacja (szybkie wybory jak w ChatGPT), Teraz (sytuacja i akcje do edycji), Przypomnienia, Integracje, Wygląd, System
 - [x] czerwona kropka w trayu, gdy operator trzyma pulpit; ramkę można schować (hamulec zostaje)
 - [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)
 - [ ] więcej komend z UI: wycisz, próg bramki
