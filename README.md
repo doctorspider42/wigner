@@ -314,7 +314,8 @@ To jedna linia, ale robi trzy rzeczy:
 Polecenia skaczą wysoko ponad próg 0,3, a gadka do sali zostaje pod nim. Uczciwie: zapowiedź „na następnym slajdzie…” podskoczyła do 0,25, czyli blisko progu. Przy kalibracji na prawdziwych logach trzeba na to patrzeć (`gate_log.jsonl` ma teraz pole `situation`).
 
 **Bezpieczniki** ([situation.py](situation.py)):
-- Całe zdanie musi być frazą, poza imieniem i wypełniaczami („proszę”, „teraz”). „Na następnym slajdzie zobaczymy…” nie odpali strzałki. „Nie” i „czy” blokują jak w szybkich komendach.
+- Fraza musi być całym zdaniem **albo jego ostatnim członem** (po ostatniej kropce czy przecinku), poza imieniem i wypełniaczami („proszę”, „dobrze, komputer”). Na prezentacji polecenie zwykle leci na końcu gadki do sali: „…ale tam przejdziemy za chwilę. Dobrze, komputer, następny slajd proszę.” odpala strzałkę od razu, a „Na następnym slajdzie zobaczymy…” czy „i tak dalej” nie. „Nie”, „czy” i znak zapytania blokują jak w szybkich komendach.
+- Gdy polecenie i tak dotrze do mózgu (innymi słowami, „cofnij o dwa”), mózg odpowiada tagiem : klawisz leci od razu, po cichu. Wcześniej wołał do tego operatora na Opusie (zrzuty ekranu, 10–15 s), a spóźniona strzałka potrafiła przeskoczyć dwa slajdy.
 - **Tylko bezpieczne klawisze**: strzałki, PgUp/PgDn, Home/End, spacja, Enter, Esc, F1–F12, pojedyncza litera lub cyfra (np. `b` = czarny ekran w PowerPoincie) i shift/ctrl przed nimi. `alt+f4`, `win+…`, `delete` czy `ctrl+s` są odrzucane przy parsowaniu, bo akcja leci bez potwierdzenia do okna z fokusem.
 - Czas ważności: domyślnie 60 min, najwyżej 8 h. Sytuacja przeżywa restart (`data/situation.json`), ale po czasie znika sama.
 - Czas ważności: domyślnie 60 min, najwyżej 8 h. Sytuacja przeżywa restart (`data/situation.json`), ale po czasie znika sama.
@@ -328,7 +329,7 @@ Polecenia skaczą wysoko ponad próg 0,3, a gadka do sali zostaje pod nim. Uczci
 - **Szybkie akcje**: frazy w fioletowych pigułkach → klawisz narysowany jak klawisz. Każdą akcję można osobno edytować (frazy po przecinku, klawisz z listy albo wpisany, zły klawisz od razu dostaje czerwoną podpowiedź) albo wywalić. Jest też „+ dodaj akcję”. Edycja idzie przez te same bezpieczniki co tag (`set_situation`, [situation.py](situation.py) `from_ui`).
 - **Pusty stan**: trzy gotowce do kliknięcia (Prezentacja, Film, Gotowanie).
 
-Testy: `python test_situation.py`, **39/39** (frazy, które mają odpalić, zdania, które **nie** mogą, odrzucane klawisze, edycja z okna, wygasanie i restart).
+Testy: `python test_situation.py`, **48/48** (frazy, które mają odpalić, polecenie na końcu gadki do sali, zdania, które **nie** mogą, odrzucane klawisze, edycja z okna, wygasanie i restart).
 
 ### 🪪 Personalizacja: Wigner wie, kim jesteś i jak ma gadać
 

@@ -18,6 +18,11 @@ YES = [
     ("dalej", "right"), ("Dalej.", "right"), ("Wigner, następny slajd.", "right"), ("Wiktor dalej", "right"),
     ("Następny slajd, proszę.", "right"), ("dale", "right"), ("Teraz dalej.", "right"),
     ("Wstecz.", "left"), ("Poprzedni slajd.", "left"), ("Czarny ekran.", "b"), ("Start.", "shift+f5"),
+    # prawdziwe z prezentacji: polecenie na końcu gadki do sali (wcześniej 4–16 s przez mózg i operatora)
+    ("Też na następnych slajdach będzie to wytłuszczone, ale tam przejdziemy za chwilę. Dobrze, komputer, następny slajd proszę.", "right"),
+    ("No i tutaj proszę proszę, sraty pierdaty, przypały są jak widać gęste, ale następny slajd.", "right"),
+    ("Oj, dwa się przełączyły, poprzedni slajd.", "left"),
+    ("Dobra, wstecz", "left"),
 ]
 NO = [
     "Na następnym slajdzie zobaczymy wyniki.",   # zapowiedź do sali — dodatkowe słowa
@@ -27,6 +32,11 @@ NO = [
     "Zamknij.",                                  # alt+f4 odrzucone przy parsowaniu
     "Zapisz.",                                   # ctrl+litera odrzucone
     "Dziękuję.",
+    "Pokażę wam wykres, a potem i tak dalej.",   # „i tak dalej” to nie polecenie
+    "Tu jest tabela. Na następnym slajdzie wykres.",
+    "Pytanie z sali: co dalej?",
+    "Tego nie zrobimy, następny slajd nie.",
+    "No i tutaj mamy slajd, w którym będziemy mówić co to jest fentanyl.",
 ]
 
 fails = 0

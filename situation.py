@@ -84,9 +84,21 @@ class Situation:
         return f"{self.text} (wygasa za {mins} min" + (f"; szybkie akcje: {acts}" if acts else "") + ")"
 
     def match(self, text: str, name: str) -> Action | None:
-        """Całe zdanie to jedna z fraz (poza imieniem i wypełniaczami)? Jak w fast.match: przeczenie
-        albo pytanie to nie polecenie, a każde dodatkowe słowo oddaje decyzję bramce i mózgowi."""
-        words = fast.norm_words(text)
+        """Całe zdanie albo jego OSTATNI człon to jedna z fraz (poza imieniem i wypełniaczami).
+
+        Ostatni człon, bo na prezentacji polecenie leci na końcu gadki do sali: „…ale tam przejdziemy
+        za chwilę. Dobrze, komputer, następny slajd proszę.” Bez tego szło przez bramkę i mózg (4–16 s).
+        Człon = tekst po ostatniej kropce / przecinku / wykrzykniku; dalej musi być SAMĄ frazą, więc
+        „na następnym slajdzie zobaczymy…” czy „i tak dalej” nic nie odpalą. Przeczenie albo pytanie
+        w członie to nie polecenie."""
+        if text.rstrip().endswith("?"):
+            return None
+        for part in (text, re.split(r"[.,!;:…]+", text.strip().rstrip(".,!;:… ").strip())[-1]):
+            if a := self._match_words(fast.norm_words(part), name):
+                return a
+        return None
+
+    def _match_words(self, words: list[str], name: str) -> Action | None:
         if not words or "nie" in words or "czy" in words:
             return None
         nm = fast.norm_words(name)[:1]
@@ -105,7 +117,8 @@ class Situation:
 
 
 # Wypełniacze jak w fast.py, ale bez „dalej”/„to”/„na”, które same bywają poleceniem albo jego częścią.
-FILLERS = {"prosze", "hej", "ej", "ok", "okej", "dobra", "no", "teraz", "juz", "mozesz", "jeszcze", "szybko"}
+FILLERS = {"prosze", "hej", "ej", "ok", "okej", "dobra", "dobrze", "no", "teraz", "juz", "mozesz", "jeszcze", "szybko",
+           "ale", "a", "i", "oj", "komputer", "komputerze", "asystent", "asystencie"}
 
 TAG = re.compile(r"\[\s*SYTUACJA\s+(.*)\]\s*$", re.I | re.S)
 

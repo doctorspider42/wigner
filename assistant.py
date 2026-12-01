@@ -1090,6 +1090,22 @@ class Assistant:
                 log("🎬", f"Sytuacja na {s.left_s() / 60:.0f} min: {s.text} [{acts}]")
             self.emit_situation()
             return
+        if k := re.fullmatch(r"\[\s*KLAWISZ\s+([^\]]+)\]", tag.strip(), re.I):
+            keys = situation.safe_keys(k.group(1).strip())
+            if not keys:
+                log("❓", f"Klawisz spoza bezpiecznej listy, pomijam: {tag}")
+                return
+            t0 = time.perf_counter()
+            try:
+                import pc_tools
+                pc_tools.press(keys)
+                log("⌨️", f"Klawisz od mózgu: {keys} ({(time.perf_counter() - t0) * 1000:.0f} ms)")
+                self.store.add(f"(wcisnąłem {keys})", who="asystent")
+                if (ct := getattr(self, "cur_trace", None)) is not None:
+                    ct.setdefault("action", ("klawisze", time.time(), time.perf_counter() - t0))
+            except Exception as e:  # noqa: BLE001
+                log("💥", f"klawisz {keys}: {e}")
+            return
         if op := re.fullmatch(r"\[\s*STERUJ\s+([^\]]+)\]", tag.strip(), re.I):
             if self.operating:
                 log("🖱️", "Operator chciał zlecić kolejnego operatora — pomijam")
