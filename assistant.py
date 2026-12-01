@@ -388,6 +388,7 @@ class Assistant:
         self.voice_pref: dict = dict(load_settings().get("voice") or {})   # {"style","speed","steps"}
         # szybkie komendy (fast.py): proste polecenia od razu, bez mózgu — opcja, domyślnie wyłączona
         self.fast_on = bool(load_settings().get("fast_actions", False))
+        self.voice_on = bool(load_settings().get("voice_replies", True))   # wył. = odpowiedzi tylko jako napisy
         # Philips Hue (jeśli sparowane: python hue.py pair) — opis domu trafia do promptu mózgu
         self.hue = None
         self.hue_state: dict = {"state": "idle"}
@@ -416,6 +417,7 @@ class Assistant:
         threading.Thread(target=self.keep_warm, daemon=True, name="keep-warm").start()
         events.bus.emit("fast_config", enabled=self.fast_on)
         events.bus.emit("overlay_config", enabled=bool(load_settings().get("takeover_overlay", True)))
+        events.bus.emit("voice_replies_config", enabled=self.voice_on)
         events.bus.emit("profile", **brain.load_profile())
         self.emit_situation()
         events.bus.emit("ready")
@@ -983,8 +985,10 @@ class Assistant:
             events.bus.emit("warm", what="mózg", why=why)
             sess._refresh()
 
-    def say_stream(self, sentences):
-        """Mówi zdania z iteratora (może się jeszcze zapełniać). Nic nie robi, jeśli nic nie przyjdzie."""
+    def say_stream(self, sentences, always: bool = False):
+        """Mówi zdania z iteratora (może się jeszcze zapełniać). Nic nie robi, jeśli nic nie przyjdzie.
+        Głos wyłączony (tray / preferencje): te same zdania lecą tylko jako napisy pod chmurą.
+        `always` = mów mimo to (dzwonek przypomnienia nie może być cichy)."""
         it = iter(sentences)
         first = next(it, None)
         if first is None:
@@ -992,6 +996,18 @@ class Assistant:
         if self.args.no_tts:
             for _ in it:
                 pass
+            return
+        if not self.voice_on and not always:
+            spoken = [first]
+            events.bus.emit("tts_start", text=first, silent=True)
+            events.bus.emit("tts_text", text=first)
+            for s in it:
+                spoken.append(s)
+                events.bus.emit("tts_text", text=" ".join(spoken))
+            events.bus.emit("tts_end")
+            self.last_spoke_end = time.time()   # okno rozmowy działa tak samo
+            self.last_reply = " ".join(spoken)[-200:]
+            self.played = spoken
             return
 
         def chain():
@@ -1097,9 +1113,9 @@ class Assistant:
         log("✋", f"Przerwane: {why}")
         events.bus.emit("interrupted", why=why, played=" ".join(self.played))
 
-    def say(self, text: str):
+    def say(self, text: str, always: bool = False):
         """Cały tekst naraz (np. dzwonek minutnika) — tnie na zdania i mówi jak strumień."""
-        self.say_stream(split_sentences(text))
+        self.say_stream(split_sentences(text), always)
 
     def speak(self, sentences, on_play=lambda s: None):
         """Serwer TTS (Supertonic/Chatterbox), jeśli stoi (i nie wybrano --tts sapi); inaczej Paulina z SAPI.
@@ -1302,7 +1318,7 @@ class Assistant:
         log("⏰", msg)
         events.bus.emit("timer_ring", what=what, id=r["id"], kind=r.get("kind"), late_s=round(late_s))
         self.store.add(msg, who="asystent")
-        self.say(msg)
+        self.say(msg, always=True)   # przypomnienie mówi zawsze, też przy wyłączonym głosie
 
     def _reminder_loop(self):
         """Co sekundę: co już wybiło — powiedz i usuń (albo przesuń powtarzane). Zmiany pliku → UI."""
@@ -1546,7 +1562,7 @@ class Assistant:
             self.set_voice(cmd.get("voice"), cmd.get("speed"), cmd.get("steps"))
         elif c == "preview_voice":
             sample = f"Cześć, jestem {gate.ASSISTANT_NAME}. Tak teraz brzmię — szybko, wyraźnie i po polsku."
-            threading.Thread(target=self.say, args=(sample,), daemon=True, name="preview").start()
+            threading.Thread(target=self.say, args=(sample, True), daemon=True, name="preview").start()   # odsłuch: zawsze
         elif c == "save_integration":
             name = integrations.save(cmd)
             log("🔌", f"Integracja zapisana: {name} — nowa sesja mózgu")
@@ -1625,6 +1641,11 @@ class Assistant:
                 raise ValueError("napisz, co teraz robisz")
             log("🎬", f"Z okna „Teraz”: {text} — mózg dobiera sytuację i akcje")
             threading.Thread(target=self.ask_situation, args=(text,), daemon=True, name="ask-situation").start()
+        elif c == "set_voice_replies":
+            self.voice_on = bool(cmd.get("enabled"))
+            save_settings(voice_replies=self.voice_on)
+            log("🔊" if self.voice_on else "🔇", f"Odpowiedzi głosem: {'włączone' if self.voice_on else 'wyłączone (tylko napisy; przypomnienia dalej mówią)'}")
+            events.bus.emit("voice_replies_config", enabled=self.voice_on)
         elif c == "set_overlay":
             on = bool(cmd.get("enabled"))
             save_settings(takeover_overlay=on)   # pc_tools czyta to przy starcie nakładki

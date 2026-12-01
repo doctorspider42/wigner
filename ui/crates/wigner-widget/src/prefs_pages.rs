@@ -388,6 +388,20 @@ impl State {
         }
         ui.add_space(gap);
 
+        if let Some(on) = self.model.voice_replies {
+            let mut flip = false;
+            look::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                flip = look::setting_row(ui, "Odpowiadaj głosem",
+                    "Wyłączone: odpowiedzi tylko jako napisy pod chmurą (napisy włączysz w Wyglądzie). Przypomnienia i minutniki dalej mówią. To samo jest w menu traya.",
+                    on, true).clicked();
+            });
+            if flip {
+                self.send(Command::SetVoiceReplies { enabled: !on }, if on { "bez głosu, same napisy" } else { "odpowiedzi głosem" });
+            }
+            ui.add_space(34.0);
+        }
         look::section(ui, "sterowanie komputerem");
         ui.add_space(6.0);
         let mut cmd = None;

@@ -12,6 +12,7 @@ pub enum TrayAction {
     Prefs,
     ToggleVisible,
     ToggleLocked,
+    ToggleVoice,
     Debug,
     Quit,
 }
@@ -20,10 +21,12 @@ pub struct Tray {
     _icon: TrayIcon,
     pub visible: CheckMenuItem,
     pub locked: CheckMenuItem,
+    pub voice: CheckMenuItem,
     rx: Receiver<TrayAction>,
     /// Ostatnio ustawione: Shell_NotifyIcon kosztuje ~1 ms, więc wołamy tylko przy zmianie.
     tooltip: std::cell::RefCell<String>,
     checks: std::cell::Cell<Option<(bool, bool)>>,
+    voice_check: std::cell::Cell<Option<bool>>,
     busy: std::cell::Cell<bool>,
     icons: [Icon; 2],
 }
@@ -68,6 +71,7 @@ impl Tray {
         let prefs = MenuItem::new("⚙ Preferencje…", true, None);
         let vis = CheckMenuItem::new("Pokaż chmurę", true, visible, None);
         let mov = CheckMenuItem::new("Zablokuj pozycję", true, locked, None);
+        let voice = CheckMenuItem::new("Odpowiadaj głosem", false, true, None);   // aktywne, gdy asystent powie, jak jest
         let debug = MenuItem::new("Okno debug", true, None);
         let quit = MenuItem::new("Zakończ", true, None);
 
@@ -77,6 +81,7 @@ impl Tray {
         e(menu.append(&PredefinedMenuItem::separator()))?;
         e(menu.append(&vis))?;
         e(menu.append(&mov))?;
+        e(menu.append(&voice))?;
         e(menu.append(&PredefinedMenuItem::separator()))?;
         e(menu.append(&debug))?;
         e(menu.append(&quit))?;
@@ -86,6 +91,7 @@ impl Tray {
             (prefs.id().clone(), TrayAction::Prefs),
             (vis.id().clone(), TrayAction::ToggleVisible),
             (mov.id().clone(), TrayAction::ToggleLocked),
+            (voice.id().clone(), TrayAction::ToggleVoice),
             (debug.id().clone(), TrayAction::Debug),
             (quit.id().clone(), TrayAction::Quit),
         ];
@@ -119,9 +125,11 @@ impl Tray {
             _icon: icon,
             visible: vis,
             locked: mov,
+            voice,
             rx,
             tooltip: Default::default(),
             checks: Default::default(),
+            voice_check: Default::default(),
             busy: Default::default(),
             icons: [self::icon(false), self::icon(true)],
         })
@@ -144,6 +152,20 @@ impl Tray {
         if self.busy.get() != busy {
             let _ = self._icon.set_icon(Some(self.icons[busy as usize].clone()));
             self.busy.set(busy);
+        }
+    }
+
+    /// Po kliknięciu menu samo przestawiło ptaszek — wymuś ponowne ustawienie ze stanu asystenta.
+    pub fn voice_check_reset(&self) {
+        self.voice_check.set(None);
+    }
+
+    /// „Odpowiadaj głosem”: ptaszek ze stanu asystenta; bez połączenia pozycja jest wyszarzona.
+    pub fn set_voice(&self, on: Option<bool>) {
+        if self.voice_check.get() != on {
+            self.voice.set_enabled(on.is_some());
+            self.voice.set_checked(on.unwrap_or(true));
+            self.voice_check.set(on);
         }
     }
 

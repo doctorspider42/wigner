@@ -273,6 +273,12 @@ impl State {
                 TrayAction::Prefs => self.prefs_open = true,
                 TrayAction::ToggleVisible => self.prefs.visible = !self.prefs.visible,
                 TrayAction::ToggleLocked => self.prefs.locked = !self.prefs.locked,
+                TrayAction::ToggleVoice => {
+                    // menu samo przestawia ptaszek; prawdę mówi asystent (voice_replies_config)
+                    let on = !self.model.voice_replies.unwrap_or(true);
+                    tray.voice_check_reset();
+                    self.send(Command::SetVoiceReplies { enabled: on }, if on { "odpowiedzi głosem" } else { "bez głosu, same napisy" });
+                }
                 TrayAction::Debug => {
                     let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("wigner-debug.exe")));
                     let r = match exe {
@@ -802,6 +808,7 @@ impl State {
             let name = self.model.name.as_deref().unwrap_or("Wigner");
             let mood = if self.model.connected.is_some() { assistant::mood_from(&self.model) } else { Mood::Dormant };
             t.set_busy(self.model.operating);
+            t.set_voice(if self.model.connected.is_some() { self.model.voice_replies } else { None });
             if self.model.operating {
                 t.set_tooltip(&format!("🔴 {name} steruje komputerem — klik albo Esc = stop"));
             } else {

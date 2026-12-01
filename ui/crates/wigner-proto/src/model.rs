@@ -181,6 +181,8 @@ pub struct AssistantModel {
     pub fast_on: Option<bool>,
     /// Ramka „Wigner steruje komputerem” widoczna (None = asystent jeszcze nie powiedział).
     pub overlay_on: Option<bool>,
+    /// Odpowiedzi głosem (None = asystent jeszcze nie powiedział).
+    pub voice_replies: Option<bool>,
     /// Personalizacja. `None` = asystent jeszcze nie powiedział.
     pub profile: Option<crate::event::Profile>,
     /// Operator trzyma teraz pulpit (mysz i klawiatura) — czerwona kropka w trayu.
@@ -423,6 +425,7 @@ impl AssistantModel {
             ),
             EventKind::FastConfig { enabled } => self.fast_on = Some(*enabled),
             EventKind::OverlayConfig { enabled } => self.overlay_on = Some(*enabled),
+            EventKind::VoiceRepliesConfig { enabled } => self.voice_replies = Some(*enabled),
             EventKind::Profile(p) => self.profile = Some(p.clone()),
             EventKind::OperatorStart { .. } => self.operating = true,
             EventKind::OperatorEnd => self.operating = false,

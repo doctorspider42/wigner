@@ -243,7 +243,7 @@ Zamiast jednej długiej ściany jest **pasek nawigacji po lewej**: na górze ży
 
 | strona | co tam jest |
 |---|---|
-| **Asystent** | mózg (Claude / Codex, model, ✦ myślenie), głos (kropka = głos, ▶ odsłuch, tempo, jakość) i **sterowanie komputerem**: ramka „Wigner steruje komputerem” i szybkie komendy jako wiersze z przełącznikiem |
+| **Asystent** | mózg (Claude / Codex, model, ✦ myślenie), głos (kropka = głos, ▶ odsłuch, tempo, jakość), **Odpowiadaj głosem** (wyłączone = same napisy pod chmurą; przypomnienia i odsłuch mówią zawsze; to samo jest w menu traya) i **sterowanie komputerem**: ramka „Wigner steruje komputerem” i szybkie komendy jako wiersze z przełącznikiem |
 | **Personalizacja** | szybkie wybory jak w ChatGPT (ton, entuzjazm, zwięzłość, forma), podgląd „Jaka jutro pogoda?” na żywo, imię, „Ty i Twój dom”, własne instrukcje ([niżej](#-personalizacja-wigner-wie-kim-jesteś-i-jak-ma-gadać)) |
 | **Teraz** | chwilowy kontekst: „Co teraz robisz?”, karta sytuacji, szybkie akcje do edycji ([niżej](#-sytuacja-wigner-sam-ustawia-sobie-kontekst-np-prowadzę-prezentację)) |
 | **Przypomnienia** | kolorowa godzina (bursztyn = minutnik, cyjan = cykliczne, fiolet = jednorazowe), × po najechaniu i wiersz dodawania z palca: godzina, treść, ↻ powtarzanie, „+” albo Enter |
@@ -700,6 +700,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `set_profile` + pola `profile` | zapisz Personalizację (`data/profile.json`); nowa sesja mózgu po 2 s spokoju |
 | `set_situation` + `text`, `minutes`, `actions` | edycja sytuacji z okna (te same bezpieczniki klawiszy co tag) |
 | `ask_situation` + `text` | „Co teraz robisz?”: mózg sam ustawia sytuację tagiem, bez mówienia |
+| `set_voice_replies` + `enabled` | odpowiedzi głosem albo same napisy (`data/settings.json` → `voice_replies`) |
 | `set_overlay` + `enabled` | pokaż / schowaj ramkę „Wigner steruje komputerem” (hamulec klik/Esc działa zawsze) |
 | `set_mcp` + `name`, `enabled` / `reload_mcp` | włącz/wyłącz własny serwer MCP / przeczytaj `data/mcp_servers.json` od nowa |
 

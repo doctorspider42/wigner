@@ -160,6 +160,8 @@ pub enum Command {
     SetFast { enabled: bool },
     /// Ramka „Wigner steruje komputerem” przy operatorze (wyłączona = bez ramki, klik/Esc dalej hamuje).
     SetOverlay { enabled: bool },
+    /// Odpowiedzi głosem (wyłączone = tylko napisy; przypomnienia mówią zawsze).
+    SetVoiceReplies { enabled: bool },
     /// Mózg: "claude" albo "codex", model z listy, effort (tylko Codex).
     SetBrain { brain: String, model: Option<String>, effort: Option<String>, thinking: Option<bool> },
     /// Głos syntezatora: styl (np. "F3"), tempo 0,7–2,0, jakość (kroki syntezy 5–12). Wszystko opcjonalne.
@@ -275,6 +277,8 @@ pub enum EventKind {
     FastConfig { enabled: bool },
     /// Czy ramka sterowania pulpitem jest widoczna (sticky).
     OverlayConfig { enabled: bool },
+    /// Czy Wigner odpowiada głosem (sticky).
+    VoiceRepliesConfig { enabled: bool },
     /// Personalizacja (sticky).
     Profile(Profile),
     /// Operator przejął pulpit / oddał go.
@@ -388,6 +392,7 @@ impl EventKind {
             EventKind::Latency { .. } => "latency",
             EventKind::FastConfig { .. } => "fast_config",
             EventKind::OverlayConfig { .. } => "overlay_config",
+            EventKind::VoiceRepliesConfig { .. } => "voice_replies_config",
             EventKind::Profile(_) => "profile",
             EventKind::OperatorStart { .. } => "operator_start",
             EventKind::OperatorEnd => "operator_end",
@@ -482,6 +487,9 @@ mod tests {
         assert_eq!(serde_json::to_string(&Command::SetFast { enabled: false }).unwrap(), r#"{"cmd":"set_fast","enabled":false}"#);
         let e = Event::parse(r#"{"t":9,"type":"overlay_config","enabled":false}"#).unwrap();
         assert!(matches!(e.kind, EventKind::OverlayConfig { enabled: false }));
+        let e = Event::parse(r#"{"t":9,"type":"voice_replies_config","enabled":false}"#).unwrap();
+        assert!(matches!(e.kind, EventKind::VoiceRepliesConfig { enabled: false }));
+        assert_eq!(serde_json::to_string(&Command::SetVoiceReplies { enabled: true }).unwrap(), r#"{"cmd":"set_voice_replies","enabled":true}"#);
         let e = Event::parse(r#"{"t":9,"type":"operator_start","task":"bilet","brain":"claude","model":"opus"}"#).unwrap();
         assert!(matches!(&e.kind, EventKind::OperatorStart { task } if task == "bilet"));
         let e = Event::parse(r#"{"t":9,"type":"operator_end","task":"bilet","secs":3.2,"interrupted":false}"#).unwrap();
