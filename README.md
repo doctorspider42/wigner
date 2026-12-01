@@ -510,7 +510,7 @@ Odpowiedź zaczyna się od krótkiego „Już sprawdzam.” (pierwsze słowo ~0,
 
 ### 🖱️ Sterowanie pulpitem: operator na mocniejszym modelu
 
-„Wigner, znajdź mi w przeglądarce rozkład pociągów do Krakowa” → szybki mózg (Sonnet) mówi „Dobra, przejmuję pulpit” i dodaje tag `[STERUJ …]`. Pulpit przejmuje wtedy **operator**, czyli osobna sesja na **mocniejszym modelu**: **Opus** u Claude'a, a u Codexa pierwszy model z „sol” w nazwie z listy twojego konta. Model zmienisz w `data/settings.json` → `"operator": {"claude": "opus", "codex": "gpt-6.1-sol"}`. Operator jedzie w pętli `look_at_screen` → `mouse` / `key` / `type_text` → `look_at_screen` i mówi tylko na starcie, przy ważnych momentach i na koniec.
+„Wigner, znajdź mi w przeglądarce rozkład pociągów do Krakowa” → szybki mózg (Sonnet) mówi „Dobra, przejmuję pulpit” i dodaje tag `[STERUJ …]`. Pulpit przejmuje wtedy **operator**, czyli osobna sesja na **mocniejszym modelu**: **Opus** u Claude'a, a u Codexa pierwszy model z „sol” w nazwie z listy twojego konta. Model wybierasz w preferencjach → **Asystent** → **Sterowanie komputerem** → **Osobny model do sterowania pulpitem**: z ptaszkiem operator jedzie na wybranym modelu (domyślnie Opus), bez ptaszka na tym samym co rozmowa (np. Sonnet: szybciej i taniej, ale gorzej celuje myszą). W pliku: `data/settings.json` → `"operator_separate"` i `"operator": {"claude": "opus", "codex": "gpt-6.1-sol"}`. Operator jedzie w pętli `look_at_screen` → `mouse` / `key` / `type_text` → `look_at_screen` i mówi tylko na starcie, przy ważnych momentach i na koniec.
 
 | narzędzie | co robi |
 |---|---|
@@ -700,6 +700,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `set_profile` + pola `profile` | zapisz Personalizację (`data/profile.json`); nowa sesja mózgu po 2 s spokoju |
 | `set_situation` + `text`, `minutes`, `actions` | edycja sytuacji z okna (te same bezpieczniki klawiszy co tag) |
 | `ask_situation` + `text` | „Co teraz robisz?”: mózg sam ustawia sytuację tagiem, bez mówienia |
+| `set_operator` + `separate`, `model` | operator pulpitu: osobny model czy ten sam co rozmowa; `model` dla bieżącego mózgu |
 | `set_voice_replies` + `enabled` | odpowiedzi głosem albo same napisy (`data/settings.json` → `voice_replies`) |
 | `set_overlay` + `enabled` | pokaż / schowaj ramkę „Wigner steruje komputerem” (hamulec klik/Esc działa zawsze) |
 | `set_mcp` + `name`, `enabled` / `reload_mcp` | włącz/wyłącz własny serwer MCP / przeczytaj `data/mcp_servers.json` od nowa |

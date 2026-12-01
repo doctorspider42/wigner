@@ -427,6 +427,31 @@ impl State {
                 }
                 first = false;
             }
+            if let Some((separate, model)) = self.model.operator.clone() {
+                if look::setting_row(ui, "Osobny model do sterowania pulpitem",
+                    "Gdy Wigner przejmuje mysz i klawiaturę (klikanie po programach), robi to wybrany model: mocniejszy lepiej celuje, ale jest wolniejszy i droższy. Wyłączone: ten sam model co w rozmowie.",
+                    separate, first).clicked()
+                {
+                    cmd = Some(Command::SetOperator { separate: Some(!separate), model: None });
+                }
+                first = false;
+                if separate {
+                    let brain_kind = self.model.brain.as_ref().map(|b| b.brain.clone()).unwrap_or_default();
+                    let opts = self.model.brain.as_ref().and_then(|b| b.options.get(&brain_kind).cloned()).unwrap_or_default();
+                    egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 0, bottom: 12 }).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("model operatora").size(12.5).color(look::DIM));
+                            ui.add_space(4.0);
+                            for m in &opts {
+                                let short = m.strip_prefix("gpt-6-").unwrap_or(m).to_owned();
+                                if look::text_choice(ui, &short, *m == model).on_hover_text(m.as_str()).clicked() && *m != model {
+                                    cmd = Some(Command::SetOperator { separate: None, model: Some(m.clone()) });
+                                }
+                            }
+                        });
+                    });
+                }
+            }
             if first {
                 egui::Frame::new().inner_margin(18).show(ui, |ui| ui.label(egui::RichText::new("czekam na asystenta").color(look::FAINT)));
             }
@@ -436,7 +461,10 @@ impl State {
                 Command::SetFast { enabled: true } => "szybkie komendy wł.",
                 Command::SetFast { .. } => "szybkie komendy wył.",
                 Command::SetOverlay { enabled: true } => "ramka sterowania wł.",
-                _ => "ramka sterowania wył.",
+                Command::SetOverlay { .. } => "ramka sterowania wył.",
+                Command::SetOperator { separate: Some(true), .. } => "osobny model operatora",
+                Command::SetOperator { separate: Some(false), .. } => "operator na modelu rozmowy",
+                _ => "model operatora zmieniony",
             };
             self.send(c, what);
         }

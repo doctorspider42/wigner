@@ -1212,6 +1212,9 @@ class Assistant:
 
     # --- operator: mocniejszy model przejmuje pulpit (mysz, klawiatura, zrzuty)
     def operator_model(self, kind: str) -> str:
+        """Model operatora pulpitu. `operator_separate` = false (ptaszek w preferencjach): ten sam co w rozmowie."""
+        if not load_settings().get("operator_separate", True):
+            return self.session.model
         want = (load_settings().get("operator") or {}).get(kind)
         if want:
             return want
@@ -1527,6 +1530,14 @@ class Assistant:
         events.bus.emit("brain_config", brain=s.kind, model=s.model, effort=getattr(s, "effort", None), thinking=s.thinking,
                         options={"claude": brain.CLAUDE_MODELS, "codex": self.codex_models or ["gpt-6-luna"]},
                         efforts={"claude": [], "codex": brain.CODEX_EFFORTS})
+        self.emit_operator()
+
+    def emit_operator(self):
+        """Ustawienie operatora dla bieżącego mózgu (zmienia się razem z Claude ↔ Codex)."""
+        kind = self.session.kind
+        separate = bool(load_settings().get("operator_separate", True))
+        events.bus.emit("operator_config", separate=separate, brain=kind,
+                         model=self.operator_model(kind) if separate else self.session.model)
 
     def _fetch_codex_models(self):
         try:
@@ -1641,6 +1652,17 @@ class Assistant:
                 raise ValueError("napisz, co teraz robisz")
             log("🎬", f"Z okna „Teraz”: {text} — mózg dobiera sytuację i akcje")
             threading.Thread(target=self.ask_situation, args=(text,), daemon=True, name="ask-situation").start()
+        elif c == "set_operator":
+            kind = self.session.kind
+            if "separate" in cmd and cmd["separate"] is not None:
+                save_settings(operator_separate=bool(cmd["separate"]))
+            if cmd.get("model"):
+                op = dict(load_settings().get("operator") or {})
+                op[kind] = str(cmd["model"])
+                save_settings(operator=op)
+            separate = bool(load_settings().get("operator_separate", True))
+            log("🖱️", f"Operator pulpitu ({kind}): " + (self.operator_model(kind) if separate else f"ten sam model co rozmowa ({self.session.model})"))
+            self.emit_operator()
         elif c == "set_voice_replies":
             self.voice_on = bool(cmd.get("enabled"))
             save_settings(voice_replies=self.voice_on)

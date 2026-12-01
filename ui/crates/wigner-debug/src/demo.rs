@@ -93,7 +93,7 @@ impl Demo {
                 let effort = if brain == "codex" { Some(effort.clone().unwrap_or_else(|| "low".into())) } else { None };
                 self.emit_brain(brain, &model, effort, thinking.unwrap_or(false));
             }
-            Command::RemoveReminder { .. } | Command::AddReminder { .. } | Command::SaveIntegration { .. } | Command::RemoveIntegration { .. } | Command::HueDiscover | Command::HuePair { .. } | Command::HueRemove | Command::SetMcp { .. } | Command::ReloadMcp | Command::Shutdown | Command::SetFast { .. } | Command::SetOverlay { .. } | Command::SetVoiceReplies { .. } | Command::SetProfile(_) | Command::SetSituation { .. } | Command::AskSituation { .. } => {
+            Command::RemoveReminder { .. } | Command::AddReminder { .. } | Command::SaveIntegration { .. } | Command::RemoveIntegration { .. } | Command::HueDiscover | Command::HuePair { .. } | Command::HueRemove | Command::SetMcp { .. } | Command::ReloadMcp | Command::Shutdown | Command::SetFast { .. } | Command::SetOverlay { .. } | Command::SetVoiceReplies { .. } | Command::SetOperator { .. } | Command::SetProfile(_) | Command::SetSituation { .. } | Command::AskSituation { .. } => {
                 self.emit(json!({"t": now, "type": "log", "icon": "🧪", "msg": format!("Demo: {cmd:?} (bez efektu)")}));
             }
             Command::ClearSituation => {
