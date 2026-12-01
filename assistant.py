@@ -36,6 +36,11 @@ from transcript import Transcript
 SR = 16000
 CHUNK = 512                     # 32 ms — rozmiar ramki Silero VAD przy 16 kHz
 MAX_SEGMENT_S = 25
+# Wczesny podgląd szybkich akcji (tylko w trakcie sytuacji): przy krótkiej pauzie w środku wypowiedzi
+# Whisper bierze samą końcówkę (od poprzedniej pauzy) i sprawdza frazy. Bramka i mózg dalej dostają
+# całe wypowiedzi po zwykłej ciszy (--silence-ms), więc ich kontekst się nie zmienia.
+PEEK_SILENCE_MS = 280
+PEEK_MAX_S = 3.0
 DATA = Path(__file__).parent / "data"
 
 # Whisper lubi zmyślać w ciszy / szumie — to są jego klasyki po polsku
@@ -363,6 +368,9 @@ class Assistant:
         self.last_spoke_end = 0.0      # kiedy asystent skończył mówić — okno rozmowy
         self.handoff: list | None = None   # dźwięk z końcówki mówienia, oddawany zwykłemu słuchaniu
         self.last_reply = ""
+        self.seg_no = 0          # numer bieżącego segmentu mowy (wczesny podgląd ↔ pełny segment)
+        self.seg_closed = 0      # ostatni segment, który poszedł już do on_segment
+        self.peek_fired = 0      # segment, w którym podgląd już wcisnął klawisz (bez dubla na końcu)
         self.situations = situation.Store(DATA / "situation.json")   # [SYTUACJA] od mózgu — kontekst bramki + szybkie akcje
         # przerywanie: w trakcie mówienia mikrofon zbiera ostatnie ~2,5 s do pierścienia
         self.stop_speaking = threading.Event()
@@ -419,6 +427,8 @@ class Assistant:
         cur: list[np.ndarray] | None = None
         lvl: list[np.ndarray] = []
         handed, quiet = False, 0   # segment zaczęty z dźwięku przekazanego po mówieniu asystenta
+        peek_from, peeked = 0, False   # wczesny podgląd: od którego kawałka końcówka, czy ta pauza już sprawdzona
+        peek_samples = PEEK_SILENCE_MS * SR / 1000
         while True:
             chunk = self.audio_q.get()
             if chunk is None:
@@ -433,6 +443,8 @@ class Assistant:
                 if self.handoff:   # ktoś zaczął mówić pod koniec odpowiedzi — kontynuujemy jego zdanie
                     cur, self.handoff = list(self.handoff), None
                     handed, quiet = True, 0
+                    self.seg_no += 1
+                    peek_from, peeked = 0, False
                     events.bus.emit("vad", active=True)
             lvl.append(chunk)
             if len(lvl) >= 2:  # ~64 ms => ~15 Hz dla UI
@@ -453,6 +465,8 @@ class Assistant:
                 preroll = (preroll + [chunk])[-10:]
                 if ev and "start" in ev:
                     cur = preroll[:]
+                    self.seg_no += 1
+                    peek_from, peeked = 0, False
                     events.bus.emit("vad", active=True)
             else:
                 cur.append(chunk)
@@ -463,10 +477,67 @@ class Assistant:
                     handoff_end = quiet * CHUNK / SR * 1000 >= self.args.silence_ms
                 else:
                     handoff_end = False
+                v = self.vad
+                if v.triggered and v.temp_end:   # cisza w środku wypowiedzi (jeszcze nie jej koniec)
+                    if not peeked and v.current_sample - v.temp_end >= peek_samples and not (ev and "end" in ev):
+                        peeked = True
+                        self.maybe_peek(cur, peek_from)
+                        peek_from = len(cur)
+                else:
+                    peeked = False
                 if (ev and "end" in ev) or handoff_end or len(cur) * CHUNK / SR > MAX_SEGMENT_S:
                     events.bus.emit("vad", active=False)
+                    self.seg_closed = self.seg_no
                     self.on_segment(np.concatenate(cur))
                     cur, preroll, handed = None, [], False
+
+    # --- wczesny podgląd szybkich akcji
+    def maybe_peek(self, cur: list, start: int):
+        """Krótka pauza w środku wypowiedzi: jeśli trwa sytuacja z akcjami, sprawdź w tle samą końcówkę."""
+        sit = self.situations.get()
+        if not sit or not sit.actions or start >= len(cur) or getattr(self, "peeking", False):
+            return   # poprzedni podgląd jeszcze mieli — przy ciągłej gadce do sali nie robimy Whisperowi korka
+        tail = np.concatenate(cur[start:])[-int(PEEK_MAX_S * SR):]
+        self.peeking = True
+        threading.Thread(target=self.peek, args=(tail, self.seg_no, start == 0, time.time()),
+                         daemon=True, name="peek").start()
+
+    def peek(self, audio: np.ndarray, seg: int, whole: bool, t_pause: float):
+        """Whisper na końcówce i dopasowanie fraz. Jednowyrazowe („dalej”) tylko, gdy to cała dotychczasowa
+        wypowiedź — w środku gadki do sali („idziemy… dalej… z tematem”) czeka na jej pełny koniec."""
+        try:
+            self._peek(audio, seg, whole, t_pause)
+        finally:
+            self.peeking = False
+
+    def _peek(self, audio: np.ndarray, seg: int, whole: bool, t_pause: float):
+        t0 = time.perf_counter()
+        with self.asr_lock:   # pełny segment czeka na ten sam zamek, więc zawsze widzi, czy podgląd już wcisnął
+            if self.seg_closed >= seg:
+                return   # wypowiedź się już skończyła — zajmie się nią zwykła ścieżka
+            text = transcribe(self.whisper, audio, None)
+            sit = self.situations.get()
+            if not text or not sit:
+                return
+            act = sit.match(text, gate.ASSISTANT_NAME)
+            if not act:
+                return
+            core = [w for w in fast.norm_words(re.split(r"[.,!;:…]+", text.strip().rstrip(".,!;:… "))[-1])
+                    if w not in situation.FILLERS and not (len(w) >= 4 and fast._like(w, fast.norm_words(gate.ASSISTANT_NAME)[:1], 0.6))]
+            if len(core) < 2 and not whole:
+                log("  ", f"👀 podgląd: „{text}” → {act.keys}, ale jedno słowo w środku wypowiedzi — czekam na jej koniec")
+                return
+            try:
+                import pc_tools
+                pc_tools.press(act.keys)
+            except Exception as e:  # noqa: BLE001
+                log("💥", f"podgląd {act.keys}: {e}")
+                return
+            self.peek_fired = seg
+        ms = (time.time() - t_pause) * 1000 + PEEK_SILENCE_MS
+        log("🎬", f"podgląd: „{text}” → {act.keys}  [{ms:.0f} ms od końca polecenia, whisper {(time.perf_counter() - t0) * 1000:.0f} ms]")
+        events.bus.emit("fast", what=f"{act.phrases[0]} → {act.keys}", say="", kind="situation")
+        self.store.add(f"(wcisnąłem {act.keys})", who="asystent")
 
     # --- segment -> tekst -> bramka -> (może) Claude
     def in_conversation(self) -> float | None:
@@ -520,6 +591,10 @@ class Assistant:
         # klawisze od razu, bez bramki, bez mózgu i bez mówienia. Działa niezależnie od przełącznika
         # szybkich komend — te akcje mózg ustawił sam, na wyraźną sytuację, i same wygasają.
         if sit and (act := sit.match(text, gate.ASSISTANT_NAME)):
+            if self.peek_fired == self.seg_closed:
+                log("🎤", text)
+                log("  ", f"🎬 {act.keys} już wciśnięte podglądem — bez dubla")
+                return
             self.run_situation_action(text, act, dur, asr_ms)
             return
         # Skrót: „Wigner, …” (też przekręcone przez Whispera) => bez bramki, od razu do mózgu.

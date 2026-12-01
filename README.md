@@ -319,6 +319,19 @@ Polecenia skaczą wysoko ponad próg 0,3, a gadka do sali zostaje pod nim. Uczci
 - **Tylko bezpieczne klawisze**: strzałki, PgUp/PgDn, Home/End, spacja, Enter, Esc, F1–F12, pojedyncza litera lub cyfra (np. `b` = czarny ekran w PowerPoincie) i shift/ctrl przed nimi. `alt+f4`, `win+…`, `delete` czy `ctrl+s` są odrzucane przy parsowaniu, bo akcja leci bez potwierdzenia do okna z fokusem.
 - Czas ważności: domyślnie 60 min, najwyżej 8 h. Sytuacja przeżywa restart (`data/situation.json`), ale po czasie znika sama.
 - Czas ważności: domyślnie 60 min, najwyżej 8 h. Sytuacja przeżywa restart (`data/situation.json`), ale po czasie znika sama.
+- **Wczesny podgląd:** w trakcie sytuacji Wigner nie czeka na pełne 0,7 s ciszy końca wypowiedzi. Przy każdej krótkiej pauzie (0,28 s) Whisper bierze samą końcówkę, czyli to, co padło od poprzedniej pauzy (max 3 s), i sprawdza frazy. Bramka i mózg dalej dostają całe wypowiedzi, jak wcześniej. Gdy pełna wypowiedź dojdzie na końcu, klawisz drugi raz się nie wciśnie. Jednowyrazowe „dalej” w środku gadki („idziemy… dalej… z tematem”) czeka na jej pełny koniec, żeby nie przeskakiwało. Gdy poprzedni podgląd jeszcze mieli, następna pauza go nie odpala, więc ciągła gadka do sali nie robi Whisperowi korka.
+
+  Zmierzone na nagraniach z prawdziwej prezentacji (`python tools/test_peek.py data/segments/….wav`, RTX 2070 dzielony z Wignerem i bramką):
+
+  | wypowiedź | wcześniej | z podglądem |
+  |---|:-:|:-:|
+  | „Następny, proszę.” | 1,3 s | **0,88 s** |
+  | „No następny.” | 1,3 s | **0,78 s** |
+  | „…ale tam przejdziemy za chwilę. Dobrze, komputer, następny slajd proszę.” | 3,8 s (mózg + operator) | **0,83 s** |
+  | „…przypały są, jak widać, gęste, ale następny slajd.” | 4,3 s + 15 s operatora | **0,95 s** |
+  | „No i tutaj mamy slajd, w którym będziemy mówić…” | nic | nic |
+
+  Czas liczony od końca mowy do klawisza. Większość to Whisper na końcówce (~0,4–0,5 s).
 
 **Strona „Teraz” w preferencjach:**
 
@@ -746,6 +759,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 | [mcp_servers.example.json](mcp_servers.example.json) | przykład własnych serwerów MCP → skopiuj do `data/mcp_servers.json` |
 | [hue.py](hue.py) | Philips Hue: wyszukiwanie mostka, parowanie, pokoje/lampy, kolory → tag `[ŚWIATŁO …]` |
 | [tools/show_log.py](tools/show_log.py) | podgląd logu sesji (`data/logs/*.jsonl`) |
+| [tools/test_peek.py](tools/test_peek.py) | wczesny podgląd szybkich akcji na nagraniach: segmenter + VAD + Whisper, bez mózgu i bez wciskania klawiszy |
 | [ui/](ui) | widget na pulpicie + okno debug, chmura cząsteczek w Rust (wgpu + egui) |
 
 ## 🪤 Miny, na które już wdepnąłem (żebyś ty nie musiał)
@@ -792,6 +806,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] tryb debug z czasami etapów i podgrzewanie bramki / sesji w tle (koniec zimnych startów po przerwie)
 - [x] mniej gadania: filtr grzeczności, bramka w oknie rozmowy, twarde [CISZA]; „Wigner?” wraca do przegapionej prośby
 - [x] sytuacja ustawiana przez mózg (prezentacja): kontekst dla bramki + ciche szybkie akcje „dalej” → →
+- [x] wczesny podgląd szybkich akcji: slajd przeskakuje ~0,8 s po poleceniu, także na końcu gadki do sali
 - [x] preferencje z paskiem nawigacji: Asystent, Personalizacja (szybkie wybory jak w ChatGPT), Teraz (sytuacja i akcje do edycji), Przypomnienia, Integracje, Wygląd, System
 - [x] czerwona kropka w trayu, gdy operator trzyma pulpit; ramkę można schować (hamulec zostaje)
 - [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)
