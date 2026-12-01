@@ -88,6 +88,19 @@ for bad, why in [(("", 30, []), "pusty opis"), (("x", 0, []), "zero minut"),
     except ValueError as e:
         check(True, f"from_ui odrzuca: {why} ({e})")
 
+# typy akcji
+for spec, want in [("muzyka:pauza", "muzyka:pauza"), ("Muzyka: wznów", "muzyka:pauza"), ("muzyka:dalej", "muzyka:następny"),
+                   ("głośność:-10", "głośność:-10"), ("glosnosc: +5 %", "głośność:+5"), ("głośność:wycisz", "głośność:wycisz"),
+                   ("głośność:40", "głośność:40"), ("głośność:+80", None), ("głośność:120", None),
+                   ("światło:przyciemnij", "światło:przyciemnij"), ("Światło: zgaś @ salon", "światło:zgaś@salon"),
+                   ("światło:jasność 30", "światło:jasność 30"), ("światło:podpal", None), ("światło:zgaś@salon; rm -rf", None),
+                   ("klawisz:right", "right"), ("right", "right"), ("skrypt:demo.ps1", None), ("otwórz:https://x", None),
+                   ("muzyka:usuń", None)]:
+    check(situation.safe_action(spec) == want, f"safe_action({spec!r}) = {situation.safe_action(spec)!r}")
+film = situation.parse_tag("[SYTUACJA 120 | ogląda film | pauza, stop = muzyka:pauza; ciszej = głośność:-10; ciemno = światło:przyciemnij; dalej = right; skasuj = skrypt:x]")
+check([a.keys for a in film.actions] == ["muzyka:pauza", "głośność:-10", "światło:przyciemnij", "right"], f"tag z typami, skrypt odrzucony: {[a.keys for a in film.actions]}")
+check(situation.split_action("głośność:-10") == ("głośność", "-10") and situation.split_action("ctrl+plus") == ("klawisz", "ctrl+plus"), "split_action")
+
 # zapis i wygaśnięcie
 with tempfile.TemporaryDirectory() as d:
     p = Path(d) / "situation.json"

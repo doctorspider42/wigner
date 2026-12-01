@@ -333,6 +333,21 @@ Polecenia skaczą wysoko ponad próg 0,3, a gadka do sali zostaje pod nim. Uczci
 
   Czas liczony od końca mowy do klawisza. Większość to Whisper na końcówce (~0,4–0,5 s).
 
+**Nie tylko klawisze.** Akcja to jeden z bezpiecznych typów, więc może ją ustawiać sam mózg:
+
+| typ | zapis | przykład |
+|---|---|---|
+| ⌨️ klawisz | `right`, `shift+f5`, `ctrl+plus`, `left left` | slajdy, zoom, czarny ekran |
+| 🎵 muzyka | `muzyka:pauza` · `muzyka:następny` · `muzyka:poprzedni` | „stop” przy filmie |
+| 🔊 głośność | `głośność:-10` · `głośność:+10` · `głośność:wycisz` · `głośność:40` | „ciszej” |
+| 💡 światło | `światło:przyciemnij` · `światło:zgaś@salon` · `światło:jasność 30` | „ciemniej” na film |
+
+Kliki w konkretne miejsce i skrypty są celowo poza listą. Taka akcja leci od razu, bez potwierdzenia, a mózg mógłby się nabrać na tekst ze strony czy ekranu. Jeśli się pojawią, to tylko jako zakładane ręcznie przez człowieka.
+
+**Basal jako drugie sito.** Frazy porównuje tekst, bez modelu, więc 0 ms, ale bez synonimów. Gdy wypowiedź nie trafi dosłownie, a i tak idzie przez bramkę, basal dostaje w tym samym żądaniu piąte pytanie wyboru: „która szybka akcja, albo żadna?”. Akcja leci bez mózgu, jeśli pewność wyboru ≥ 0,6 i pewność + 0,3 × p(do mnie) ≥ 0,85. Zapowiedzi typu „na następnym slajdzie zobaczymy…” mają niskie oba i przechodzą do mózgu. Zysk: ~0,5–0,6 s basala zamiast ~3–4 s mózgu dla „poproszę następne przeźrocze”, „możesz przejść do kolejnego?”, „zatrzymaj na sekundę”, „podgłośnij”.
+
+`python tools/eval_actions.py`: **23/23** na parafrazach i gadce, która nic nie może odpalić (prezentacja + film), mediana basala z 5 pytaniami 0,62 s. Uczciwie: próg dobrany na tym samym zestawie, a margines jest wąski (najgorsza fałszywa 0,81, najsłabsza prawdziwa 0,90). Do sprawdzenia na prawdziwych logach.
+
 **Strona „Teraz” w preferencjach:**
 
 <img src="docs/prefs-teraz.png" alt="Strona Teraz: pole „Co teraz robisz?”, karta sytuacji i szybkie akcje" width="100%">
@@ -342,7 +357,7 @@ Polecenia skaczą wysoko ponad próg 0,3, a gadka do sali zostaje pod nim. Uczci
 - **Szybkie akcje**: frazy w fioletowych pigułkach → klawisz narysowany jak klawisz. Każdą akcję można osobno edytować (frazy po przecinku, klawisz z listy albo wpisany, zły klawisz od razu dostaje czerwoną podpowiedź) albo wywalić. Jest też „+ dodaj akcję”. Edycja idzie przez te same bezpieczniki co tag (`set_situation`, [situation.py](situation.py) `from_ui`).
 - **Pusty stan**: trzy gotowce do kliknięcia (Prezentacja, Film, Gotowanie).
 
-Testy: `python test_situation.py`, **53/53** (frazy, które mają odpalić, polecenie na końcu gadki do sali, zdania, które **nie** mogą, odrzucane klawisze, edycja z okna, wygasanie i restart).
+Testy: `python test_situation.py`, **74/74** (frazy, które mają odpalić, polecenie na końcu gadki do sali, zdania, które **nie** mogą, odrzucane klawisze, edycja z okna, wygasanie i restart).
 
 ### 🪪 Personalizacja: Wigner wie, kim jesteś i jak ma gadać
 
@@ -761,6 +776,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 | [mcp_servers.example.json](mcp_servers.example.json) | przykład własnych serwerów MCP → skopiuj do `data/mcp_servers.json` |
 | [hue.py](hue.py) | Philips Hue: wyszukiwanie mostka, parowanie, pokoje/lampy, kolory → tag `[ŚWIATŁO …]` |
 | [tools/show_log.py](tools/show_log.py) | podgląd logu sesji (`data/logs/*.jsonl`) |
+| [tools/eval_actions.py](tools/eval_actions.py) | basal jako dopasowanie szybkich akcji: parafrazy i gadka, która nic nie może odpalić |
 | [tools/test_peek.py](tools/test_peek.py) | wczesny podgląd szybkich akcji na nagraniach: segmenter + VAD + Whisper, bez mózgu i bez wciskania klawiszy |
 | [ui/](ui) | widget na pulpicie + okno debug, chmura cząsteczek w Rust (wgpu + egui) |
 
@@ -808,6 +824,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] tryb debug z czasami etapów i podgrzewanie bramki / sesji w tle (koniec zimnych startów po przerwie)
 - [x] mniej gadania: filtr grzeczności, bramka w oknie rozmowy, twarde [CISZA]; „Wigner?” wraca do przegapionej prośby
 - [x] sytuacja ustawiana przez mózg (prezentacja): kontekst dla bramki + ciche szybkie akcje „dalej” → →
+- [x] szybkie akcje: klawisz, muzyka, głośność, światło; basal łapie parafrazy („poproszę następne przeźrocze”)
 - [x] wczesny podgląd szybkich akcji: slajd przeskakuje ~0,8 s po poleceniu, także na końcu gadki do sali
 - [x] preferencje z paskiem nawigacji: Asystent, Personalizacja (szybkie wybory jak w ChatGPT), Teraz (sytuacja i akcje do edycji), Przypomnienia, Integracje, Wygląd, System
 - [x] czerwona kropka w trayu, gdy operator trzyma pulpit; ramkę można schować (hamulec zostaje)

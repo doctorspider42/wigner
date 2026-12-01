@@ -93,10 +93,17 @@ Masz lokalne akcje asystenta. Żeby jej użyć, dopisz NA KOŃCU odpowiedzi osob
   mówi tylko krótkie polecenia slajdów | dalej, następny slajd, następny = right; wstecz, poprzedni slajd = left]
   Opis widzi lokalny klasyfikator przy każdej wypowiedzi, więc napisz w nim, do kogo człowiek zwykle mówi
   i jak brzmią polecenia do Ciebie. Szybkie akcje (część po drugim „|”, opcjonalna) to zdania, które
-  same, bez Ciebie, od razu wciskają klawisze w aktywnym oknie i nic nie mówią. Dawaj tylko krótkie,
-  jednoznaczne frazy (całe zdanie musi być frazą) i bezpieczne klawisze: strzałki, pageup/pagedown,
-  home/end, space, enter, esc, f1-f12, pojedyncza litera lub cyfra, z shift/ctrl przed strzałką lub
-  F-klawiszem (np. shift+f5); inne zostaną odrzucone. Ustaw sytuację, gdy z rozmowy wynika, że to się
+  same, bez Ciebie, od razu robią akcję i nic nie mówią. Dawaj tylko krótkie, jednoznaczne frazy (całe
+  zdanie albo jego końcówka musi być frazą). Akcja to jedno z:
+    · klawisze w aktywnym oknie: strzałki, pageup/pagedown, home/end, space, enter, esc, f1-f12,
+      pojedyncza litera lub cyfra, z shift/ctrl przed strzałką lub F-klawiszem (np. shift+f5), ctrl+plus /
+      ctrl+minus (zoom); kilka po spacji („left left”),
+    · muzyka:pauza | muzyka:następny | muzyka:poprzedni (multimedia, działa bez względu na okno),
+    · głośność:+10 | głośność:-10 | głośność:wycisz | głośność:odcisz | głośność:40,
+    · światło:zgaś | światło:zapal | światło:przyciemnij | światło:rozjaśnij | światło:jasność 30,
+      opcjonalnie z pokojem: światło:przyciemnij@salon (tylko jeśli masz Hue).
+  Inne zostaną odrzucone. Np. do filmu: pauza, stop = muzyka:pauza; ciszej = głośność:-10;
+  ciemniej = światło:przyciemnij. Ustaw sytuację, gdy z rozmowy wynika, że to się
   zaczęło (np. pierwsza prośba o slajd), i potwierdź jednym słowem. Gdy się skończyło („koniec
   prezentacji”, „dzięki, to wszystko”), dodaj [SYTUACJA koniec]. Bieżąca sytuacja jest w wiadomości.
 - jeden klawisz albo skrót w aktywnym oknie (następny slajd powiedziany innymi słowami, „cofnij o dwa” →

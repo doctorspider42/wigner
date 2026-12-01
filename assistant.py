@@ -537,8 +537,7 @@ class Assistant:
                 self.peek_fired = seg
                 return
             try:
-                import pc_tools
-                pc_tools.press(act.keys)
+                self.do_action(act.keys)
             except Exception as e:  # noqa: BLE001
                 log("💥", f"podgląd {act.keys}: {e}")
                 return
@@ -642,7 +641,8 @@ class Assistant:
         thr = gate.threshold_for(conv is not None)
         try:
             v = gate.judge(history, line, client=self.gate_http, conversation=conv is not None,
-                           situation=sit.text if sit else None)
+                           situation=sit.text if sit else None,
+                           actions=[f"{' / '.join(a.phrases)} → {a.keys}" for a in sit.actions] if sit and sit.actions else None)
             self.gate_at = time.time()
             self.trace.update(gate_s=v.latency_ms / 1000, gate_at=time.time(),
                               route=f"bramka p={v.p:.2f}" + (" (rozmowa)" if conv is not None else ""))
@@ -672,6 +672,18 @@ class Assistant:
             f.write(json.dumps({"t": line.t, "text": text, "p": v.p, "signals": s, "situation": sit.text if sit else None,
                                 "context": [(round(line.t - h.t), h.who, h.text) for h in history]},
                                ensure_ascii=False) + "\n")
+        # Basal w tym samym żądaniu wskazał szybką akcję („poproszę następne przeźrocze”, „podgłośnij”) —
+        # wykonujemy od razu, bez mózgu (~0,5 s basala zamiast ~3 s mózgu). Próg: gate.action_fires.
+        if sit and v.action is not None and v.action < len(sit.actions):
+            act = sit.actions[v.action]
+            if gate.action_fires(v):
+                if self.peek_fired == self.seg_closed:
+                    log("  ", f"🎬 basal: {act.keys} — już wciśnięte podglądem, bez dubla")
+                    return
+                log("  ", f"🎬 basal: „{text}” → {act.keys} (akcja {v.action_p:.2f}, do mnie {v.p:.2f}) — bez mózgu")
+                self.run_situation_action(text, act, dur, asr_ms, via="basal")
+                return
+            log("  ", f"👀 basal: może {act.keys} (akcja {v.action_p:.2f}, do mnie {v.p:.2f}) — za mało pewne, decyduje zwykła ścieżka")
         lp = getattr(transcribe, "last_lp", 0.0)
         if not v.directed and conv is not None and lp < UNSURE_LP and len(norm_words(text)) >= 2:
             log("  ", f"↪️ okno rozmowy + niepewny Whisper (pewność {lp:.2f}) — niech mózg oceni po brzmieniu")
@@ -867,7 +879,8 @@ class Assistant:
                       "Ustaw sytuację tagiem [SYTUACJA <minuty> | <opis> | <fraza>, <fraza> = <klawisze>; …]. "
                       "Opis pisz jak zwykle (do kogo zwykle mówi i jak brzmią polecenia do Ciebie). Dobierz krótkie, "
                       "jednoznaczne frazy i bezpieczne klawisze do programów, których się do tego zwykle używa w Windows "
-                      "(do zoomu: ctrl+plus / ctrl+minus). Jeśli szybkie akcje nie mają tu sensu, daj sam opis. "
+                      "(do zoomu: ctrl+plus / ctrl+minus); jeśli pasuje, użyj też muzyka:… / głośność:… / światło:… "
+                      "z listy w zasadach. Jeśli szybkie akcje nie mają tu sensu, daj sam opis. "
                       "Odpowiedz WYŁĄCZNIE tym jednym tagiem, bez żadnego zdania — nic nie zostanie powiedziane na głos.")
             try:
                 self.answer_streaming(1, prompt=prompt)
@@ -888,6 +901,30 @@ class Assistant:
         self._refresh_timer.start()
         log("  ", f"↻ nowa sesja mózgu za {delay:.0f} s ({why})")
 
+    def do_action(self, spec: str):
+        """Szybka akcja sytuacji (postać kanoniczna z situation.safe_action): klawisz, muzyka, głośność, światło."""
+        import pc_tools
+        kind, arg = situation.split_action(spec)
+        if kind == "klawisz":
+            pc_tools.press(arg)
+        elif kind == "muzyka":
+            pc_tools.media({"pauza": "play_pause", "następny": "next", "poprzedni": "previous"}[arg])
+        elif kind == "głośność":
+            if arg in ("wycisz", "odcisz"):
+                pc_tools.volume(mute=arg == "wycisz")
+            elif arg[0] in "+-":
+                pc_tools.volume(change=int(arg))
+            else:
+                pc_tools.volume(set=int(arg))
+        elif kind == "światło":
+            cmd, _, room = arg.partition("@")
+            command = {"zgaś": "wyłącz", "zapal": "włącz", "przyciemnij": "jasność 30", "rozjaśnij": "jasność 100"}.get(cmd, cmd)
+            if self.hue is None:
+                raise RuntimeError("Hue niesparowane")
+            threading.Thread(target=self.light, args=(room or "wszystkie", command), daemon=True, name="hue").start()
+        else:
+            raise ValueError(f"nieznana akcja {spec}")
+
     def dup_of_brain(self, keys: str) -> bool:
         """Mózg wcisnął te same klawisze w trakcie bieżącej wypowiedzi (odpowiadając na jej początek)?"""
         t, k, src = self.last_press
@@ -899,19 +936,20 @@ class Assistant:
     def emit_situation(self):
         events.bus.emit("situation", **self.situations.event())
 
-    def run_situation_action(self, text: str, act, dur: float, asr_ms: float):
-        """Fraza z bieżącej sytuacji => klawisze w aktywnym oknie. Po cichu: na prezentacji z głośników
-        nie ma lecieć „Dalej.”. Do transkrypcji trafia notka, żeby mózg i bramka widziały, że zrobione."""
-        log("🎤", text)
-        log("  ", f"🎬 akcja sytuacji: {act.keys}  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms, bez bramki i mózgu]")
-        events.bus.emit("gate", text=text, p=1.0, directed=True, threshold=gate.THRESHOLD,
-                        signals={"sytuacja": 1.0}, ms=0.0)
+    def run_situation_action(self, text: str, act, dur: float, asr_ms: float, via: str = "tekst"):
+        """Fraza z bieżącej sytuacji => akcja (klawisz, muzyka, głośność, światło). Po cichu: na prezentacji
+        z głośników nie ma lecieć „Dalej.”. Do transkrypcji trafia notka, żeby mózg i bramka widziały, że zrobione.
+        `via` = „tekst” (fraza pasuje dosłownie, bez bramki) albo „basal” (wskazał ją w bramce)."""
+        if via == "tekst":
+            log("🎤", text)
+            log("  ", f"🎬 akcja sytuacji: {act.keys}  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms, bez bramki i mózgu]")
+            events.bus.emit("gate", text=text, p=1.0, directed=True, threshold=gate.THRESHOLD,
+                            signals={"sytuacja": 1.0}, ms=0.0)
         if self.dup_of_brain(act.keys):
             return
         t0 = time.perf_counter()
         try:
-            import pc_tools
-            pc_tools.press(act.keys)
+            self.do_action(act.keys)
         except Exception as e:  # noqa: BLE001
             log("💥", f"akcja sytuacji {act.keys}: {e}")
             events.bus.emit("error", msg=f"akcja sytuacji {act.keys}: {e}")

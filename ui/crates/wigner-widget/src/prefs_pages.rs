@@ -126,7 +126,103 @@ const SAFE_KEYS: [&str; 27] = [
     "left", "right", "up", "down", "pageup", "pagedown", "home", "end", "space", "enter", "esc", "escape", "tab", "plus", "minus",
     "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
 ];
-const KEY_OPTS: [&str; 9] = ["right", "left", "space", "enter", "esc", "pagedown", "pageup", "b", "f5"];
+/// Gotowce w edycji akcji: (akcja, napis na klawiszu).
+const ACTION_OPTS: [(&str, &str); 13] = [
+    ("right", "→"), ("left", "←"), ("space", "spacja"), ("enter", "Enter"), ("esc", "Esc"), ("pagedown", "PgDn"), ("b", "B"), ("f5", "F5"),
+    ("muzyka:pauza", "muzyka · pauza"), ("głośność:+10", "głośniej"), ("głośność:-10", "ciszej"),
+    ("światło:przyciemnij", "światło · ciemniej"), ("światło:rozjaśnij", "światło · jaśniej"),
+];
+
+fn plain(s: &str) -> String {
+    let t: String = s
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'ą' => 'a', 'ć' => 'c', 'ę' => 'e', 'ł' => 'l', 'ń' => 'n', 'ó' => 'o', 'ś' => 's', 'ź' | 'ż' => 'z',
+            c => c,
+        })
+        .collect();
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// To samo co situation.safe_action: klawisze albo muzyka / głośność / światło → postać kanoniczna.
+pub fn safe_action(spec: &str) -> Option<String> {
+    let spec = spec.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some((kind, arg)) = spec.split_once(':') else { return safe_keys(&spec) };
+    let arg = arg.trim();
+    match plain(kind).as_str() {
+        "klawisz" | "klawisze" => safe_keys(arg),
+        "muzyka" | "media" => {
+            let v = match plain(arg).as_str() {
+                "pauza" | "play" | "wznow" | "stop" => "pauza",
+                "nastepny" | "nastepna" | "dalej" => "następny",
+                "poprzedni" | "poprzednia" | "wstecz" => "poprzedni",
+                _ => return None,
+            };
+            Some(format!("muzyka:{v}"))
+        }
+        "glosnosc" => {
+            let a: String = arg.chars().filter(|c| !c.is_whitespace() && *c != '%').collect::<String>().to_lowercase();
+            match plain(&a).as_str() {
+                "wycisz" | "mute" => return Some("głośność:wycisz".into()),
+                "odcisz" | "unmute" => return Some("głośność:odcisz".into()),
+                _ => {}
+            }
+            if let Some(rest) = a.strip_prefix('+').or_else(|| a.strip_prefix('-')) {
+                let n: i32 = rest.parse().ok()?;
+                return (rest.len() <= 2 && (1..=50).contains(&n)).then(|| format!("głośność:{}{n}", if a.starts_with('-') { "-" } else { "+" }));
+            }
+            let n: i32 = a.parse().ok()?;
+            (a.len() <= 3 && (0..=100).contains(&n)).then(|| format!("głośność:{n}"))
+        }
+        "swiatlo" | "swiatla" => {
+            let (cmd, room) = arg.split_once('@').unwrap_or((arg, ""));
+            let c = plain(cmd);
+            let c = if let Some(n) = c.strip_prefix("jasnosc ") {
+                let n: i32 = n.trim().parse().ok()?;
+                if !(1..=100).contains(&n) {
+                    return None;
+                }
+                format!("jasność {n}")
+            } else {
+                match c.as_str() {
+                    "zgas" | "wylacz" => "zgaś",
+                    "zapal" | "wlacz" => "zapal",
+                    "przyciemnij" | "sciemnij" => "przyciemnij",
+                    "rozjasnij" => "rozjaśnij",
+                    _ => return None,
+                }
+                .to_owned()
+            };
+            let room = room.split_whitespace().collect::<Vec<_>>().join(" ");
+            if room.chars().count() > 30 || !room.chars().all(|ch| ch.is_alphanumeric() || ch == ' ' || ch == '-') {
+                return None;
+            }
+            Some(if room.is_empty() { format!("światło:{c}") } else { format!("światło:{c}@{room}") })
+        }
+        _ => None,
+    }
+}
+
+/// Napis akcji w oknie: klawisze jak na klawiaturze, reszta słowami.
+pub fn action_label(spec: &str) -> String {
+    match spec.split_once(':') {
+        Some(("muzyka", a)) => format!("muzyka · {a}"),
+        Some(("głośność", a)) => match a {
+            "wycisz" => "wycisz dźwięk".into(),
+            "odcisz" => "dźwięk z powrotem".into(),
+            a if a.starts_with('+') => format!("głośniej {a}"),
+            a if a.starts_with('-') => format!("ciszej {}", a.replacen('-', "−", 1)),
+            a => format!("głośność {a}%"),
+        },
+        Some(("światło", a)) => {
+            let (c, r) = a.split_once('@').unwrap_or((a, ""));
+            if r.is_empty() { format!("światło · {c}") } else { format!("światło · {c} · {r}") }
+        }
+        Some(("klawisz", k)) => key_label(k),
+        _ => key_label(spec),
+    }
+}
 
 pub fn safe_keys(k: &str) -> Option<String> {
     let combos: Vec<String> = k.split_whitespace().map(|c| c.to_lowercase()).collect();
@@ -756,25 +852,27 @@ impl State {
             ui.spacing_mut().item_spacing.y = 6.0;
             look::field(ui, "Frazy, po przecinku", &mut self.sit_draft_phr, false, false, "np. dalej, następny slajd");
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("Klawisz").size(12.0).color(look::DIM));
+            ui.label(egui::RichText::new("Co zrobić").size(12.0).color(look::DIM));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let cur = self.sit_draft_key.trim().to_lowercase();
-                for k in KEY_OPTS {
-                    if look::keycap(ui, &key_label(k), cur == k, true).on_hover_text(k).clicked() {
+                let cur = safe_action(&self.sit_draft_key).unwrap_or_default();
+                for (k, label) in ACTION_OPTS {
+                    if look::keycap(ui, label, cur == k, true).on_hover_text(k).clicked() {
                         self.sit_draft_key = k.to_owned();
                     }
                 }
                 egui::Frame::new().fill(look::FIELD).stroke(egui::Stroke::new(1.0, Color32::from_rgb(42, 49, 70))).corner_radius(8)
                     .inner_margin(egui::Margin::symmetric(10, 6))
                     .show(ui, |ui| {
-                        ui.add(look::bare_edit(&mut self.sit_draft_key, egui::FontId::monospace(12.0), 96.0, "inny, np. shift+f5"));
+                        ui.add(look::bare_edit(&mut self.sit_draft_key, egui::FontId::monospace(12.0), 150.0, "inny, np. shift+f5, głośność:30"));
                     });
             });
-            let ok = safe_keys(&self.sit_draft_key);
+            let ok = safe_action(&self.sit_draft_key);
             let (hint, col) = match &ok {
-                Some(k) => (format!("Wciśnie: {}", key_label(k)), look::FAINT),
-                None => ("Tego klawisza nie można przypiąć: tylko strzałki, PgUp/PgDn, spacja, Enter, Esc, F1–F12, +/− i pojedyncze litery.".to_owned(), look::RED),
+                Some(k) if !k.contains(':') => (format!("Wciśnie: {}", key_label(k)), look::FAINT),
+                Some(k) => (format!("Zrobi: {}", action_label(k)), look::FAINT),
+                None => ("Tego nie można przypiąć. Klawisze: strzałki, PgUp/PgDn, spacja, Enter, Esc, F1–F12, +/−, pojedyncze litery. \
+                          Albo muzyka:pauza / głośność:-10 / światło:przyciemnij.".to_owned(), look::RED),
             };
             ui.add(egui::Label::new(egui::RichText::new(hint).size(12.0).color(col)).wrap());
             ui.add_space(6.0);
@@ -1083,7 +1181,7 @@ fn action_row(ui: &mut egui::Ui, a: &SituationAction) -> Option<RowAct> {
     let mut out = None;
     egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 10, top: 10, bottom: 10 }).show(ui, |ui| {
         ui.horizontal(|ui| {
-            let keys: Vec<String> = a.keys.split_whitespace().map(key_label).collect();
+            let keys: Vec<String> = if a.keys.contains(':') { vec![action_label(&a.keys)] } else { a.keys.split_whitespace().map(key_label).collect() };
             let right_w = keys.iter().map(|k| k.chars().count() as f32 * 8.0 + 26.0).sum::<f32>() + 30.0 + 76.0;
             let w = (ui.available_width() - right_w).max(60.0);
             ui.allocate_ui_with_layout(egui::vec2(w, 30.0), egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
@@ -1140,6 +1238,17 @@ mod tests {
         assert_eq!(key_label("ctrl+plus"), "Ctrl++");
         assert_eq!(key_label("right"), "→");
         assert_eq!(key_label("b"), "B");
+        assert_eq!(safe_action("Muzyka: wznów").as_deref(), Some("muzyka:pauza"));
+        assert_eq!(safe_action("glosnosc: +5 %").as_deref(), Some("głośność:+5"));
+        assert_eq!(safe_action("głośność:-10").as_deref(), Some("głośność:-10"));
+        assert_eq!(safe_action("Światło: zgaś @ salon").as_deref(), Some("światło:zgaś@salon"));
+        assert_eq!(safe_action("światło:jasność 30").as_deref(), Some("światło:jasność 30"));
+        assert!(safe_action("głośność:+80").is_none());
+        assert!(safe_action("skrypt:demo.ps1").is_none());
+        assert!(safe_action("światło:zgaś@salon; rm -rf").is_none());
+        assert_eq!(safe_action("right").as_deref(), Some("right"));
+        assert_eq!(action_label("głośność:-10"), "ciszej −10");
+        assert_eq!(action_label("światło:przyciemnij@salon"), "światło · przyciemnij · salon");
     }
 
     #[test]

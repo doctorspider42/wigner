@@ -60,6 +60,8 @@ class Verdict:
     addressee_probs: dict
     latency_ms: float
     signals: dict | None = None
+    action: int | None = None      # indeks szybkiej akcji wskazanej przez basala (None = żadna)
+    action_p: float = 0.0
 
 
 def build_state(history: list[Line], last: Line, now: float | None = None, situation: str | None = None) -> str:
@@ -120,12 +122,41 @@ QUESTIONS = {
 }
 
 
+ACTION_MIN_P = 0.6     # poniżej tej pewności wyboru akcji — nic
+ACTION_SCORE = 0.85    # pewność akcji + 0,3 × p(do mnie): zapowiedź „na następnym slajdzie…” ma niskie oba
+                       # (0,69 + 0,3×0,39), a „dawaj dalej” wysoką akcję (0,79 + 0,3×0,35) — tools/eval_actions.py
+
+
+def action_fires(v: "Verdict") -> bool:
+    """Czy basal wskazał szybką akcję na tyle pewnie, żeby wykonać ją bez mózgu."""
+    return v.action is not None and v.action_p >= ACTION_MIN_P and v.action_p + 0.3 * v.p >= ACTION_SCORE
+
+
+def action_question(actions: list[str]) -> dict:
+    """Pytanie wyboru „która szybka akcja?”. `actions` = opisy („dalej / następny slajd → strzałka w prawo”)."""
+    crit = {f"akcja{i + 1}": f"polecenie: {d}" for i, d in enumerate(actions)}
+    crit["zadna"] = ("żadna: to nie jest prośba ani polecenie, tylko opis, opowieść albo zapowiedź (np. „na następnym "
+                     "slajdzie zobaczymy…”, „w kolejnej części…”), rozmowa z kimś innym albo prośba o coś innego")
+    return {
+        "type": "choice",
+        "instructions": "Czy OSTATNIA wypowiedź (albo jej końcówka) to PROŚBA lub POLECENIE do asystenta (tryb rozkazujący, "
+                        "„poproszę…”, „możesz…?”), które oznacza jedną z szybkich akcji poniżej, nawet innymi słowami? "
+                        "Samo wspomnienie słowa („następny”, „poprzedni”) w opisie albo zapowiedzi to NIE polecenie.",
+        "criteria": crit,
+    }
+
+
 def judge(history: list[Line], last: Line, client: httpx.Client | None = None, conversation: bool = False,
-          situation: str | None = None) -> Verdict:
+          situation: str | None = None, actions: list[str] | None = None) -> Verdict:
+    """`actions` (w trakcie sytuacji): opisy szybkich akcji — basal w tym samym żądaniu wskazuje, która
+    pasuje, gdy tekst nie trafił dosłownie we frazę („poproszę następne przeźrocze”)."""
     state = build_state(history, last, situation=situation)
     c = client or httpx.Client(timeout=30)
     t0 = time.perf_counter()
-    r = c.post(BASAL_URL, json={"state": state, "questions": QUESTIONS, "lang": "pl"})
+    qs = dict(QUESTIONS)
+    if actions:
+        qs["action"] = action_question(actions)
+    r = c.post(BASAL_URL, json={"state": state, "questions": qs, "lang": "pl"})
     dt = (time.perf_counter() - t0) * 1000
     r.raise_for_status()
     a = r.json()["answers"]
@@ -138,6 +169,13 @@ def judge(history: list[Line], last: Line, client: httpx.Client | None = None, c
         "assistant_last": 1.0 if history and history[-1].who == "asystent" else 0.0,
     }
     p = combine(sig)
+    act, act_p = None, 0.0
+    if actions and "action" in a:
+        probs = a["action"]["probabilities"]
+        best = max(probs, key=probs.get)
+        if best.startswith("akcja"):
+            act, act_p = int(best[5:]) - 1, float(probs[best])
+        sig["action"] = float(probs.get(best, 0.0)) if act is not None else 0.0
     return Verdict(
         directed=p >= threshold_for(conversation),
         p=p,
@@ -145,6 +183,8 @@ def judge(history: list[Line], last: Line, client: httpx.Client | None = None, c
         addressee_probs=a["addressee"]["probabilities"],
         latency_ms=dt,
         signals=sig,
+        action=act,
+        action_p=act_p,
     )
 
 

@@ -58,10 +58,75 @@ def safe_keys(keys: str) -> str | None:
     return " ".join(combos)
 
 
+# ---------------------------------------------------------------- typy akcji
+# Akcja to „<typ>:<argument>” albo same klawisze (stary zapis): „right”, „muzyka:pauza”, „głośność:-10”,
+# „światło:przyciemnij@salon”. Wszystkie tu są bezpieczne: nic nie da się nimi zepsuć ani wysłać, więc może
+# je ustawiać mózg. Kliki i skrypty (gdy będą) zakłada tylko człowiek.
+MEDIA = {"pauza": "pauza", "play": "pauza", "wznow": "pauza", "stop": "pauza",
+         "nastepny": "następny", "nastepna": "następny", "dalej": "następny",
+         "poprzedni": "poprzedni", "poprzednia": "poprzedni", "wstecz": "poprzedni"}
+LIGHT = {"zgas": "zgaś", "wylacz": "zgaś", "zapal": "zapal", "wlacz": "zapal",
+         "przyciemnij": "przyciemnij", "sciemnij": "przyciemnij", "rozjasnij": "rozjaśnij"}
+KINDS = {"klawisz": "klawisz", "klawisze": "klawisz", "muzyka": "muzyka", "media": "muzyka",
+         "glosnosc": "głośność", "swiatlo": "światło", "swiatla": "światło"}
+
+
+def _plain(s: str) -> str:
+    return " ".join(fast.norm_words(s))
+
+
+def safe_action(spec: str) -> str | None:
+    """Akcja z tagu albo okna → postać kanoniczna; coś spoza bezpiecznych typów → None."""
+    spec = " ".join(str(spec).split())
+    kind, sep, arg = spec.partition(":")
+    if not sep:
+        return safe_keys(spec)
+    k = KINDS.get(_plain(kind))
+    arg = arg.strip()
+    if k == "klawisz":
+        return safe_keys(arg)
+    if k == "muzyka":
+        v = MEDIA.get(_plain(arg))
+        return f"muzyka:{v}" if v else None
+    if k == "głośność":
+        a = arg.replace(" ", "").replace("%", "").lower()
+        if _plain(a) in ("wycisz", "mute"):
+            return "głośność:wycisz"
+        if _plain(a) in ("odcisz", "unmute"):
+            return "głośność:odcisz"
+        if re.fullmatch(r"[+-]\d{1,2}", a) and 0 < abs(int(a)) <= 50:
+            return f"głośność:{int(a):+d}"
+        if re.fullmatch(r"\d{1,3}", a) and 0 <= int(a) <= 100:
+            return f"głośność:{int(a)}"
+        return None
+    if k == "światło":
+        cmd, _, room = arg.partition("@")
+        c = _plain(cmd)
+        if m := re.fullmatch(r"jasnosc (\d{1,3})", c):
+            if not 1 <= int(m.group(1)) <= 100:
+                return None
+            c = f"jasność {int(m.group(1))}"
+        else:
+            c = LIGHT.get(c)
+            if not c:
+                return None
+        room = " ".join(room.split())
+        if room and not re.fullmatch(r"[\w ąćęłńóśźżĄĆĘŁŃÓŚŹŻ-]{1,30}", room):
+            return None
+        return f"światło:{c}" + (f"@{room}" if room else "")
+    return None
+
+
+def split_action(spec: str) -> tuple[str, str]:
+    """Kanoniczna akcja → (typ, argument); same klawisze → („klawisz”, klawisze)."""
+    kind, sep, arg = spec.partition(":")
+    return (kind, arg) if sep and kind in ("muzyka", "głośność", "światło", "klawisz") else ("klawisz", spec)
+
+
 @dataclass
 class Action:
     phrases: list[str]        # tak jak napisał mózg („następny slajd”)
-    keys: str
+    keys: str                 # akcja w postaci kanonicznej (nazwa pola z czasów, gdy były tylko klawisze)
 
     def words(self) -> list[list[str]]:
         return [w for p in self.phrases if (w := fast.norm_words(p))]
@@ -146,7 +211,7 @@ def parse_tag(tag: str, now: float | None = None) -> Situation | None | str:
         if "=" not in chunk:
             continue
         phrases, keys = chunk.rsplit("=", 1)
-        k = safe_keys(keys.strip())
+        k = safe_action(keys.strip())
         ph = [p.strip() for p in phrases.split(",") if fast.norm_words(p)]
         if k and ph:
             actions.append(Action(ph[:6], k))
@@ -165,11 +230,11 @@ def from_ui(text: str, minutes: float, actions: list, now: float | None = None, 
     out: list[Action] = []
     for i, a in enumerate(actions[:MAX_ACTIONS], 1):
         ph = [p.strip() for p in (a.get("phrases") or []) if fast.norm_words(str(p))]
-        k = safe_keys(str(a.get("keys") or ""))
+        k = safe_action(str(a.get("keys") or ""))
         if not ph:
             raise ValueError(f"akcja {i}: brak frazy")
         if not k:
-            raise ValueError(f"akcja {i}: klawisz „{a.get('keys')}” spoza bezpiecznej listy")
+            raise ValueError(f"akcja {i}: „{a.get('keys')}” to ani bezpieczny klawisz, ani muzyka / głośność / światło")
         out.append(Action(ph[:6], k))
     now = time.time() if now is None else now
     return Situation(text, now + minutes * 60, out, since=since or now)
