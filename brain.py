@@ -820,6 +820,10 @@ class ReplyStream:
     - zdanie kończy się na . ! ? … po którym jest biały znak (albo koniec odpowiedzi)."""
 
     END = re.compile(r"[.!?…]+[\"'”»)]*\s")
+    # Pierwszy kawałek tniemy już na przecinku / średniku / myślniku (po co najmniej 3 słowach): synteza rusza,
+    # zanim Claude dopisze długie pierwsze zdanie. „18,5 stopnia” zostaje w całości (po przecinku nie ma spacji).
+    FIRST_CUT = re.compile(r"[,;:]\s|\s[—–-]\s")
+    FIRST_MIN_WORDS = 3
 
     def __init__(self, on_sentence: Callable[[str], None], on_tag: Callable[[str], None]):
         self.on_sentence = on_sentence
@@ -860,6 +864,16 @@ class ReplyStream:
         self._emit_sentences()
 
     def _emit_sentences(self, final: bool = False):
+        if not self.spoken and not final:
+            end = self.END.search(self.buf)
+            for c in self.FIRST_CUT.finditer(self.buf):
+                if end and c.start() > end.start():
+                    break   # zdanie skończy się wcześniej — tniemy normalnie
+                head = self.buf[:c.end()]
+                if len(head.split()) >= self.FIRST_MIN_WORDS:
+                    self.buf = self.buf[c.end():]
+                    self._say(head.strip())
+                    break
         while m := self.END.search(self.buf):
             s, self.buf = self.buf[:m.end()].strip(), self.buf[m.end():]
             self._say(s)

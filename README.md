@@ -474,7 +474,7 @@ Na prawdziwej odpowiedzi („Jasne, już sprawdzam. Jutro w Krakowie… Wieczore
 
 ## 🧠 Mózg: Claude albo Codex, strumieniem i z przerywaniem
 
-Mózg to **jeden proces, który chodzi cały czas**, a nie nowy `claude -p` przy każdym pytaniu. Start CLI kosztował 3–6 s. Odpowiedź przychodzi **strumieniem**: pierwsze zdanie leci do Supertonica, zanim model skończy pisać resztę. `[CISZA]` i tagi `[MINUTNIK …]` są wycinane w locie.
+Mózg to **jeden proces, który chodzi cały czas**, a nie nowy `claude -p` przy każdym pytaniu. Start CLI kosztował 3–6 s. Odpowiedź przychodzi **strumieniem**: pierwszy kawałek leci do Supertonica, zanim model skończy pisać resztę. Pierwszy kawałek jest cięty już na przecinku, średniku albo myślniku (po co najmniej 3 słowach), więc długie pierwsze zdanie („Jutro w Krakowie będzie słonecznie, około osiemnastu stopni…”) nie blokuje dźwięku. Dalej synteza idzie zdaniami: gdy gra jedno, następne już się generuje. „18,5 stopnia” zostaje w całości. `[CISZA]` i tagi `[MINUTNIK …]` są wycinane w locie.
 
 | mózg | jak | pierwsze słowo (kolejne pytania) | pierwsza tura |
 |---|---|---|---|
