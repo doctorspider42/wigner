@@ -278,6 +278,42 @@ Proste polecenia rozpoznaje lokalnie [fast.py](fast.py) i wykonuje od razu. Asys
 
 Testy: `python test_fast.py`, **38/38** (22 komendy i 16 zdań, które **nie** mogą niczego odpalić, w tym prawdziwe zdania z logów). Potwierdzenie trafia do transkrypcji, więc mózg wie, że to już zrobione.
 
+### 🎬 Sytuacja: Wigner sam ustawia sobie kontekst (np. „prowadzę prezentację”)
+
+Bramka przy każdej wypowiedzi widzi tylko ostatnie 90 s i działa jak złota rybka. Przy prezentacji to nie wystarcza: przez dwie minuty mówisz do sali, potem rzucasz „przełącz na następny”. Okno rozmowy (12 s) dawno się zamknęło, a basal widzi same „mówi do osoby”. Dlatego mózg ustawia **sytuację**, gdy z rozmowy wynika, że coś się zaczęło:
+
+```
+[SYTUACJA 60 | prowadzi prezentację w PowerPoincie i mówi głównie do publiczności; do asystenta mówi
+ tylko krótkie polecenia slajdów | dalej, następny slajd, następny = right; wstecz, poprzedni slajd = left]
+```
+
+To jedna linia, ale robi trzy rzeczy:
+
+1. **Opis trafia do bramki** jako „Bieżąca sytuacja” nad transkrypcją ([gate.py](gate.py) `build_state`). Basal to LLM, a nie regex, więc odróżni polecenie od gadki do sali.
+2. **Szybkie akcje** to frazy przypięte do klawiszy. „Dalej” wciska strzałkę w prawo w aktywnym oknie **od razu: bez bramki, bez mózgu i bez gadania** (na prezentacji z głośników nie ma lecieć „Dalej.”). Działają niezależnie od przełącznika ⚡ szybkich komend, bo mózg ustawił je sam, na wyraźną sytuację, i same wygasają.
+3. **Mózg widzi sytuację** w każdym pytaniu, więc wie, co ustawił. „Koniec prezentacji” czyści ją tagiem `[SYTUACJA koniec]`.
+
+**A/B na bramce** (`eval_gate.py`, te same sceny z opisem sytuacji i bez niego, gadka do sali przez ostatnie 90 s):
+
+| wypowiedź | do asystenta? | p bez sytuacji | p z sytuacją |
+|---|:-:|:-:|:-:|
+| „Dobra, przełącz na następny.” | ✅ | 0,48 | **0,86** |
+| „Cofnij o dwa slajdy.” | ✅ | 0,72 | **0,89** |
+| „Pokaż slajd z wykresem sprzedaży.” | ✅ | 0,76 | **0,86** |
+| „Na następnym slajdzie zobaczymy wyniki za trzeci kwartał.” | ❌ | 0,05 | 0,25 |
+| „Czy ktoś ma pytania do tej części?” | ❌ | 0,07 | 0,08 |
+| „Wróćmy na chwilę do tego, co mówiłem o kosztach.” | ❌ | 0,05 | 0,09 |
+
+Polecenia skaczą wysoko ponad próg 0,3, a gadka do sali zostaje pod nim. Uczciwie: zapowiedź „na następnym slajdzie…” podskoczyła do 0,25, czyli blisko progu. Przy kalibracji na prawdziwych logach trzeba na to patrzeć (`gate_log.jsonl` ma teraz pole `situation`).
+
+**Bezpieczniki** ([situation.py](situation.py)):
+- Całe zdanie musi być frazą, poza imieniem i wypełniaczami („proszę”, „teraz”). „Na następnym slajdzie zobaczymy…” nie odpali strzałki. „Nie” i „czy” blokują jak w szybkich komendach.
+- **Tylko bezpieczne klawisze**: strzałki, PgUp/PgDn, Home/End, spacja, Enter, Esc, F1–F12, pojedyncza litera lub cyfra (np. `b` = czarny ekran w PowerPoincie) i shift/ctrl przed nimi. `alt+f4`, `win+…`, `delete` czy `ctrl+s` są odrzucane przy parsowaniu, bo akcja leci bez potwierdzenia do okna z fokusem.
+- Czas ważności: domyślnie 60 min, najwyżej 8 h. Sytuacja przeżywa restart (`data/situation.json`), ale po czasie znika sama.
+- Widać ją w preferencjach widgetu (sekcja **sytuacja**: opis, frazy → klawisze, ile zostało), a ✕ kończy ją przed czasem.
+
+Testy: `python test_situation.py`, **34/34** (frazy, które mają odpalić, zdania, które **nie** mogą, odrzucane klawisze, wygasanie i restart).
+
 ### ⏱ Tryb debug: na którym etapie czkawka
 
 Preferencje → **zaawansowane** → **⏱ czasy etapów**. Pod kulą pojawia się rozkład ostatnich odpowiedzi: od końca twojej mowy do pierwszego dźwięku albo akcji (np. zgaszenia światła). Każdy etap ma swój kolor, a czerwona ramka i ⚠ znaczą, że przekroczył budżet. Obok stoi przyczyna, jeśli asystent ją zna („zimna: basal wczytywał model do VRAM”, „zimny start sesji”). Na pulpicie, nad chmurą, przez 20 s po odpowiedzi wisi skrót: `⏱ 3.7 s  whisper 0.7  bramka 0.6  mózg 1.4  głos 0.9`.
@@ -586,6 +622,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `tts_start` → `tts_end` | `text` |
 | `timer` / `timer_ring` | `secs`, `what` / `what`, `id`, `kind`, `late_s` |
 | `reminders` | `items[{id,text,due,repeat,kind,label}]`, po każdej zmianie pliku (sticky) |
+| `situation` | `text` (puste = brak), `until`, `actions[{phrases,keys}]` — sytuacja od mózgu (sticky) |
 | `mcp` / `mcp_status` | serwery `[{name,builtin,enabled,status,description,tools}]` (sticky) / surowy stan z mózgu |
 | `log` / `error` | lustro konsoli / `msg` |
 
@@ -601,6 +638,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `set_name` + `name` | zmień imię asystenta (bramka i prompt Claude'a od następnej wypowiedzi) |
 | `add_reminder` + `text`, `at` (`GG:MM` albo `RRRR-MM-DD GG:MM`), `repeat` | dodaj przypomnienie z UI |
 | `remove_reminder` + `id` | usuń przypomnienie |
+| `clear_situation` | zakończ bieżącą sytuację przed czasem |
 | `set_mcp` + `name`, `enabled` / `reload_mcp` | włącz/wyłącz własny serwer MCP / przeczytaj `data/mcp_servers.json` od nowa |
 
 Mikrofon i imię zmienione z UI lądują w `data/settings.json` i przeżywają restart. Jawne `--device` / `--name` z linii poleceń wygrywają, więc jak chcesz, żeby wybór z UI się trzymał, odpalaj bez `-Device`.
@@ -634,6 +672,7 @@ python tools\show_log.py --last 10  # ostatnie 10 minut
 ```powershell
 .venv\Scripts\python eval_gate.py                          # bramka na scenariuszach + tabela progów
 .venv\Scripts\python test_fast.py                          # szybkie komendy: co odpala, a co musi iść do mózgu
+.venv\Scripts\python test_situation.py                     # sytuacja: tag, bezpieczne klawisze, frazy, wygasanie
 .venv\Scripts\python assistant.py --wav data\scena.wav --no-tts   # cały pipeline z pliku zamiast mikrofonu
 cd ui; cargo test                                           # protokół, model stanu, walidacja WGSL nagą
 cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6   # zrzut okna i wyjście
@@ -645,6 +684,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 |---|---|
 | [assistant.py](assistant.py) | pętla główna: audio → VAD → Whisper → bramka → Claude → TTS + akcje |
 | [gate.py](gate.py) | bramka basala: stan rozmowy, 4 pytania, `combine()` |
+| [situation.py](situation.py) | sytuacja od mózgu (`[SYTUACJA …]`): opis dla bramki, szybkie akcje fraza → klawisze, wygasanie |
 | [brain.py](brain.py) | mózg: trwała sesja Claude Code albo `codex app-server`, strumień, przerywanie, cięcie odpowiedzi na zdania |
 | [transcript.py](transcript.py) | bufor transkrypcji w SQLite, retencja 45 min |
 | [scenarios.py](scenarios.py) · [eval_gate.py](eval_gate.py) | zestaw testowy i ewaluacja |
@@ -702,6 +742,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] szybkie komendy (światła, muzyka, głośność, minutnik) bez czekania na mózg — opcja
 - [x] tryb debug z czasami etapów i podgrzewanie bramki / sesji w tle (koniec zimnych startów po przerwie)
 - [x] mniej gadania: filtr grzeczności, bramka w oknie rozmowy, twarde [CISZA]; „Wigner?” wraca do przegapionej prośby
+- [x] sytuacja ustawiana przez mózg (prezentacja): kontekst dla bramki + ciche szybkie akcje „dalej” → →
 - [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)
 - [ ] więcej komend z UI: wycisz, próg bramki
 

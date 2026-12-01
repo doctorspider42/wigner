@@ -566,6 +566,13 @@ KEYS = {"enter": 0x0D, "esc": 0x1B, "escape": 0x1B, "tab": 0x09, "space": 0x20, 
 def key(keys: str) -> str:
     """Skrót albo klawisz: 'ctrl+l', 'alt+tab', 'enter', 'ctrl+shift+t', 'f5'. Kilka po spacji: 'tab tab enter'."""
     _takeover_tick()
+    press(keys)
+    time.sleep(0.2)
+    return f"wciśnięto: {keys}"
+
+
+def press(keys: str):
+    """Same naciśnięcia, bez maszynerii operatora (nakładka, limit kroków) — dla szybkich akcji sytuacji."""
     for combo in keys.lower().split():
         parts = combo.split("+")
         vks = []
@@ -586,8 +593,6 @@ def key(keys: str) -> str:
             user32.keybd_event(vk, 0, 2, 0)
             time.sleep(0.02)
         time.sleep(0.08)
-    time.sleep(0.2)
-    return f"wciśnięto: {keys}"
 
 
 # ---------------------------------------------------------------- PowerShell — pełna władza

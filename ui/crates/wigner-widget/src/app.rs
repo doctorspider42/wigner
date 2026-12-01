@@ -920,9 +920,21 @@ impl State {
         }
         ui.add_space(gap);
 
+        let now = now_unix();
+        // ---------------- sytuacja (ustawia mózg: kontekst bramki + szybkie akcje)
+        if let Some((text, until, actions)) = self.model.situation.clone().filter(|s| s.1 > now) {
+            look::section(ui, "sytuacja");
+            let left = ((until - now) / 60.0).ceil() as u64;
+            let acts = actions.iter().map(|a| format!("{} → {}", a.phrases.join(" / "), a.keys)).collect::<Vec<_>>().join(" · ");
+            let line = if acts.is_empty() { text.clone() } else { format!("{text}\n⚡ {acts}") };
+            if look::reminder_row(ui, &format!("{left} min"), &line, look::VIOLET) {
+                self.send(Command::ClearSituation, "zakończ sytuację");
+            }
+            ui.add_space(gap);
+        }
+
         // ---------------- przypomnienia
         look::section(ui, "przypomnienia");
-        let now = now_unix();
         let mut remove = None;
         for r in self.model.reminders.clone().unwrap_or_default() {
             let left = r.due - now;

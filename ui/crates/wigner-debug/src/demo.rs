@@ -96,6 +96,9 @@ impl Demo {
             Command::RemoveReminder { .. } | Command::AddReminder { .. } | Command::SaveIntegration { .. } | Command::RemoveIntegration { .. } | Command::HueDiscover | Command::HuePair { .. } | Command::HueRemove | Command::SetMcp { .. } | Command::ReloadMcp | Command::Shutdown | Command::SetFast { .. } => {
                 self.emit(json!({"t": now, "type": "log", "icon": "🧪", "msg": format!("Demo: {cmd:?} (bez efektu)")}));
             }
+            Command::ClearSituation => {
+                self.emit(json!({"t": now, "type": "situation", "text": "", "until": 0.0, "actions": []}));
+            }
             Command::SetName { name } => {
                 self.emit(json!({"t": now, "type": "log", "icon": "🏷️", "msg": format!("Od teraz mam na imię {name}")}));
                 self.emit(json!({"t": now, "type": "name", "name": name}));

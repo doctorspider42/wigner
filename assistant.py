@@ -26,6 +26,7 @@ import brain
 import fast
 import integrations
 import reminders
+import situation
 import events
 import gate
 from datetime import datetime
@@ -362,6 +363,7 @@ class Assistant:
         self.last_spoke_end = 0.0      # kiedy asystent skończył mówić — okno rozmowy
         self.handoff: list | None = None   # dźwięk z końcówki mówienia, oddawany zwykłemu słuchaniu
         self.last_reply = ""
+        self.situations = situation.Store(DATA / "situation.json")   # [SYTUACJA] od mózgu — kontekst bramki + szybkie akcje
         # przerywanie: w trakcie mówienia mikrofon zbiera ostatnie ~2,5 s do pierścienia
         self.stop_speaking = threading.Event()
         self.interrupted: str | None = None
@@ -405,6 +407,7 @@ class Assistant:
         self.gate_at = time.time()
         threading.Thread(target=self.keep_warm, daemon=True, name="keep-warm").start()
         events.bus.emit("fast_config", enabled=self.fast_on)
+        self.emit_situation()
         events.bus.emit("ready")
         log("🟢", f"Gotowy. Bramka: basal, próg {gate.THRESHOLD}. Mózg: {self.brain_label()} (trwała sesja, strumień)")
 
@@ -510,6 +513,13 @@ class Assistant:
                       "asr_s": asr_ms / 1000, "gate_s": 0.0, "gate_at": time.time(), "route": "po imieniu"}
         history = self.store.since(gate.CONTEXT_SECONDS)
         line = self.store.add(text)
+        sit = self.situations.get()
+        # Sytuacja z szybkimi akcjami (np. prezentacja): całe zdanie to przygotowana fraza („dalej”) =>
+        # klawisze od razu, bez bramki, bez mózgu i bez mówienia. Działa niezależnie od przełącznika
+        # szybkich komend — te akcje mózg ustawił sam, na wyraźną sytuację, i same wygasają.
+        if sit and (act := sit.match(text, gate.ASSISTANT_NAME)):
+            self.run_situation_action(text, act, dur, asr_ms)
+            return
         # Skrót: „Wigner, …” (też przekręcone przez Whispera) => bez bramki, od razu do mózgu.
         # Bramka na zapchanym GPU potrafi liczyć 4-11 s; jeśli to jednak nie do nas, mózg odpowie [CISZA].
         # Tryb rozmowy: tuż po odpowiedzi asystenta zdanie bez imienia to najpewniej ciąg dalszy
@@ -544,7 +554,8 @@ class Assistant:
             return
         thr = gate.threshold_for(conv is not None)
         try:
-            v = gate.judge(history, line, client=self.gate_http, conversation=conv is not None)
+            v = gate.judge(history, line, client=self.gate_http, conversation=conv is not None,
+                           situation=sit.text if sit else None)
             self.gate_at = time.time()
             self.trace.update(gate_s=v.latency_ms / 1000, gate_at=time.time(),
                               route=f"bramka p={v.p:.2f}" + (" (rozmowa)" if conv is not None else ""))
@@ -571,7 +582,7 @@ class Assistant:
                   f"odp {s['reply_to_human']:.2f} tel {s['phone']:.2f})  "
                   f"[audio {dur:.1f}s, whisper {asr_ms:.0f} ms, basal {v.latency_ms:.0f} ms]")
         with open(DATA / "gate_log.jsonl", "a", encoding="utf-8") as f:   # materiał do późniejszej kalibracji
-            f.write(json.dumps({"t": line.t, "text": text, "p": v.p, "signals": s,
+            f.write(json.dumps({"t": line.t, "text": text, "p": v.p, "signals": s, "situation": sit.text if sit else None,
                                 "context": [(round(line.t - h.t), h.who, h.text) for h in history]},
                                ensure_ascii=False) + "\n")
         lp = getattr(transcribe, "last_lp", 0.0)
@@ -632,7 +643,10 @@ class Assistant:
             except Exception:
                 tr["cold"] = None
         self.cur_trace = tr
-        prompt = prompt or brain.build_prompt(self.store, DATA, getattr(self, "route", None))
+        if prompt is None:
+            sit = self.situations.get()
+            prompt = brain.build_prompt(self.store, DATA, getattr(self, "route", None),
+                                        sit.describe() if sit else None)
         sentences: queue.Queue = queue.Queue()
         stream = brain.ReplyStream(on_sentence=sentences.put, on_tag=self.handle_tag)
         self.interrupted = None
@@ -756,6 +770,37 @@ class Assistant:
         finally:
             self.cur_trace = None
             self.busy.release()
+
+    def emit_situation(self):
+        events.bus.emit("situation", **self.situations.event())
+
+    def run_situation_action(self, text: str, act, dur: float, asr_ms: float):
+        """Fraza z bieżącej sytuacji => klawisze w aktywnym oknie. Po cichu: na prezentacji z głośników
+        nie ma lecieć „Dalej.”. Do transkrypcji trafia notka, żeby mózg i bramka widziały, że zrobione."""
+        log("🎤", text)
+        log("  ", f"🎬 akcja sytuacji: {act.keys}  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms, bez bramki i mózgu]")
+        events.bus.emit("gate", text=text, p=1.0, directed=True, threshold=gate.THRESHOLD,
+                        signals={"sytuacja": 1.0}, ms=0.0)
+        t0 = time.perf_counter()
+        try:
+            import pc_tools
+            pc_tools.press(act.keys)
+        except Exception as e:  # noqa: BLE001
+            log("💥", f"akcja sytuacji {act.keys}: {e}")
+            events.bus.emit("error", msg=f"akcja sytuacji {act.keys}: {e}")
+            return
+        ms = (time.perf_counter() - t0) * 1000
+        events.bus.emit("fast", what=f"{act.phrases[0]} → {act.keys}", say="", kind="situation")
+        self.store.add(f"(wcisnąłem {act.keys})", who="asystent")
+        tr = getattr(self, "trace", None)
+        self.trace = None
+        if tr is not None:
+            tr.update(fast=f"sytuacja: {act.keys}", fast_s=0.0, brain_at=time.time(),
+                      action=("klawisze", time.time(), ms / 1000))
+            try:
+                self.emit_latency(tr, {"ttft_s": 0.0}, silent=True)
+            except Exception as e:  # noqa: BLE001
+                log("⚠️", f"pomiar opóźnień: {type(e).__name__}: {e}")
 
     def start_timer(self, secs: int, what: str):
         log("⏲️", f"Minutnik {secs} s: {what}")
@@ -999,6 +1044,19 @@ class Assistant:
         if h := re.fullmatch(r"\[\s*(?:ŚWIATŁO|SWIATLO|ŚWIATLO|SWIATŁO)\s+([^|\]]+)\|([^\]]+)\]", tag.strip(), re.I):
             threading.Thread(target=self.light, args=(h.group(1).strip(), h.group(2).strip()), daemon=True,
                              name="hue").start()
+            return
+        if re.match(r"\[\s*SYTUACJA\b", tag.strip(), re.I):
+            s = situation.parse_tag(tag)
+            if isinstance(s, str):
+                log("❓", f"Tag sytuacji nie do użycia ({s}): {tag}")
+                return
+            self.situations.set(s)
+            if s is None:
+                log("🎬", "Sytuacja: koniec")
+            else:
+                acts = "; ".join(f"{'/'.join(a.phrases)} → {a.keys}" for a in s.actions) or "bez szybkich akcji"
+                log("🎬", f"Sytuacja na {s.left_s() / 60:.0f} min: {s.text} [{acts}]")
+            self.emit_situation()
             return
         if op := re.fullmatch(r"\[\s*STERUJ\s+([^\]]+)\]", tag.strip(), re.I):
             if self.operating:
@@ -1394,6 +1452,10 @@ class Assistant:
             r = reminders.add(text, reminders.parse_when(cmd.get("at"), cmd.get("in_minutes")), str(cmd.get("repeat") or "none"))
             log("⏰", f"Nowe przypomnienie z UI: {reminders.describe(r)}")
             self.emit_reminders()
+        elif c == "clear_situation":
+            self.situations.set(None)
+            log("🎬", "Sytuacja: wyczyszczona z widgetu")
+            self.emit_situation()
         elif c == "remove_reminder":
             gone = reminders.remove(str(cmd.get("id", "")))
             log("🗑️", f"Usunięto przypomnienie: {', '.join(r['text'] for r in gone) or 'nic'}")

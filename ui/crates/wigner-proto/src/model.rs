@@ -179,6 +179,8 @@ pub struct AssistantModel {
     pub latency: VecDeque<LatencyTrace>,
     /// Szybkie komendy włączone (None = asystent jeszcze nie powiedział).
     pub fast_on: Option<bool>,
+    /// Sytuacja ustawiona przez mózg: (opis, do kiedy [unix s], szybkie akcje). `None` = brak.
+    pub situation: Option<(String, f64, Vec<crate::event::SituationAction>)>,
     /// Ostatnie podgrzewanie w tle: (t, co, opis).
     pub last_warm: Option<(f64, String, String)>,
     pub asr_ms: VecDeque<f32>,
@@ -409,6 +411,9 @@ impl AssistantModel {
             ),
             EventKind::FastConfig { enabled } => self.fast_on = Some(*enabled),
             EventKind::Fast { .. } => {}
+            EventKind::Situation { text, until, actions } => {
+                self.situation = (!text.is_empty()).then(|| (text.clone(), *until, actions.clone()));
+            }
             EventKind::Warm { what, ms, why, error } => {
                 let desc = match (error, ms, why) {
                     (Some(err), _, _) => format!("błąd: {err}"),

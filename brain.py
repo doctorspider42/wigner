@@ -86,6 +86,19 @@ Masz lokalne akcje asystenta. Żeby jej użyć, dopisz NA KOŃCU odpowiedzi osob
   „wypełnij ten formularz”, „ustaw coś w aplikacji”): [STERUJ <dokładny opis zadania z kontekstem>]
   Wtedy pulpit przejmuje mocniejszy model-operator. Ty sam myszą nie klikaj, tylko powiedz krótko,
   że zaczynasz (np. „Dobra, przejmuję pulpit.”) i dodaj tag.
+- sytuacja, w której człowiek będzie przez jakiś czas mówił do Ciebie inaczej niż zwykle (prowadzi
+  prezentację i co chwilę prosi o slajd, ogląda film i steruje odtwarzaniem, gotuje według przepisu
+  i woła „następny krok”): [SYTUACJA <minuty> | <opis> | <fraza>, <fraza> = <klawisze>; …]
+  np. [SYTUACJA 60 | prowadzi prezentację w PowerPoincie i mówi głównie do publiczności; do asystenta
+  mówi tylko krótkie polecenia slajdów | dalej, następny slajd, następny = right; wstecz, poprzedni slajd = left]
+  Opis widzi lokalny klasyfikator przy każdej wypowiedzi, więc napisz w nim, do kogo człowiek zwykle mówi
+  i jak brzmią polecenia do Ciebie. Szybkie akcje (część po drugim „|”, opcjonalna) to zdania, które
+  same, bez Ciebie, od razu wciskają klawisze w aktywnym oknie i nic nie mówią. Dawaj tylko krótkie,
+  jednoznaczne frazy (całe zdanie musi być frazą) i bezpieczne klawisze: strzałki, pageup/pagedown,
+  home/end, space, enter, esc, f1-f12, pojedyncza litera lub cyfra, z shift/ctrl przed strzałką lub
+  F-klawiszem (np. shift+f5); inne zostaną odrzucone. Ustaw sytuację, gdy z rozmowy wynika, że to się
+  zaczęło (np. pierwsza prośba o slajd), i potwierdź jednym słowem. Gdy się skończyło („koniec
+  prezentacji”, „dzięki, to wszystko”), dodaj [SYTUACJA koniec]. Bieżąca sytuacja jest w wiadomości.
 Tag nie jest czytany na głos, więc w zdaniu potwierdź krótko, co zrobiłeś.
 Transkrypcja pochodzi z rozpoznawania mowy, mogą w niej być przekręcone słowa (także Twoje imię) —
 domyślaj się sensu. Bełkot czytaj na głos w myślach i dopasuj do tego, co umiesz zrobić: „zgadzisz mi
@@ -222,14 +235,15 @@ def _system(data_dir: Path) -> str:
     return SYSTEM.replace("{full}", str(full)).replace("{name}", gate.ASSISTANT_NAME) + "".join("\n" + t for t in extra)
 
 
-def build_prompt(store: Transcript, data_dir: Path, route: str | None = None) -> str:
+def build_prompt(store: Transcript, data_dir: Path, route: str | None = None, situation: str | None = None) -> str:
     """`route` — którędy zdanie do nas trafiło (po imieniu / okno rozmowy / bramka z p), żeby mózg
-    wiedział, jak bardzo wątpić, czy to w ogóle do niego."""
+    wiedział, jak bardzo wątpić, czy to w ogóle do niego. `situation` — ustawiona przez mózg [SYTUACJA]."""
     store.dump(data_dir / "transcript_full.txt")
     recent = Transcript.fmt(store.since(RECENT_SECONDS))
     how = f"Jak ta wypowiedź do Ciebie trafiła: {route}.\n\n" if route else ""
+    sit = f"Ustawiona sytuacja: {situation}.\n\n" if situation else ""
     return (f"Teraz jest {datetime.now():%A %d.%m.%Y %H:%M}.\n\n"
-            f"Ostatnia minuta transkrypcji:\n{recent}\n\n{how}"
+            f"Ostatnia minuta transkrypcji:\n{recent}\n\n{sit}{how}"
             f"Odpowiedz na ostatnią wypowiedź człowieka albo {SILENT}, jeśli nie ma na co.")
 
 

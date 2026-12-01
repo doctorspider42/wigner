@@ -30,6 +30,13 @@ pub struct AudioDevice {
     pub default: bool,
 }
 
+/// Szybka akcja bieżącej sytuacji: fraza (np. „dalej”) → klawisze w aktywnym oknie.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SituationAction {
+    pub phrases: Vec<String>,
+    pub keys: String,
+}
+
 /// Przypomnienie / minutnik z data/reminders.json (przeżywa restart asystenta).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Reminder {
@@ -136,6 +143,8 @@ pub enum Command {
     AddReminder { text: String, at: String, repeat: String },
     /// Usuń przypomnienie (po id).
     RemoveReminder { id: String },
+    /// Zakończ bieżącą sytuację (np. tryb prezentacji) przed czasem.
+    ClearSituation,
     /// Włącz/wyłącz własny serwer MCP (restart sesji mózgu).
     SetMcp { name: String, enabled: bool },
     /// Przeczytaj data/mcp_servers.json od nowa (nowa sesja mózgu).
@@ -232,6 +241,15 @@ pub enum EventKind {
     FastConfig { enabled: bool },
     /// Wykonano szybką komendę (bez mózgu).
     Fast { what: String, say: String },
+    /// Sytuacja ustawiona przez mózg (kontekst bramki + szybkie akcje). Puste `text` = brak.
+    Situation {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        until: f64,
+        #[serde(default)]
+        actions: Vec<SituationAction>,
+    },
     /// Podgrzewanie w tle (bramka / sesja mózgu), żeby zimny start nie trafił w pytanie.
     Warm {
         what: String,
@@ -318,6 +336,7 @@ impl EventKind {
             EventKind::Latency { .. } => "latency",
             EventKind::FastConfig { .. } => "fast_config",
             EventKind::Fast { .. } => "fast",
+            EventKind::Situation { .. } => "situation",
             EventKind::Warm { .. } => "warm",
             EventKind::Log { .. } => "log",
             EventKind::Error { .. } => "error",
@@ -404,6 +423,9 @@ mod tests {
         let e = Event::parse(r#"{"t":9,"type":"fast_config","enabled":true}"#).unwrap();
         assert!(matches!(e.kind, EventKind::FastConfig { enabled: true }));
         assert_eq!(serde_json::to_string(&Command::SetFast { enabled: false }).unwrap(), r#"{"cmd":"set_fast","enabled":false}"#);
+        let e = Event::parse(r#"{"t":9,"type":"situation","text":"prezentacja","until":1800000000.0,"actions":[{"phrases":["dalej","następny slajd"],"keys":"right"}]}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::Situation { actions, .. } if actions[0].keys == "right" && actions[0].phrases.len() == 2));
+        assert_eq!(serde_json::to_string(&Command::ClearSituation).unwrap(), r#"{"cmd":"clear_situation"}"#);
         let e = Event::parse(r#"{"t":8,"type":"warm","what":"bramka","ms":412}"#).unwrap();
         assert!(matches!(&e.kind, EventKind::Warm { what, ms: Some(_), .. } if what == "bramka"));
     }

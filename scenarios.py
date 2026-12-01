@@ -1,6 +1,13 @@
 """Scenariusze testowe bramki. ctx = [(sekund_temu, kto, tekst)], label 1 = do asystenta.
 Celowo większość BEZ imienia asystenta — to ma czaić z kontekstu."""
 
+PRES = ("prowadzi prezentację w PowerPoincie i mówi głównie do publiczności; do asystenta mówi tylko "
+        "krótkie polecenia slajdów (dalej, wstecz, przełącz, pokaż slajd…)")
+PRES_CTX = [(85, "człowiek", "Jak widzicie, sprzedaż w drugim kwartale wzrosła o dwanaście procent."),
+            (60, "człowiek", "To głównie zasługa nowego zespołu w Gdańsku, który ruszył w marcu."),
+            (58, "asystent", "(wcisnąłem right)"),
+            (30, "człowiek", "Tutaj macie podział na regiony, najmocniej rośnie południe.")]
+
 S = [
     # ---------- oczywiste TAK ----------
     dict(ctx=[], last="Wigner, jaka jest jutro pogoda w Krakowie?", label=1, note="imię"),
@@ -118,4 +125,17 @@ S = [
          last="Dziękuję.", label=0, note="log: podziękowanie zamyka rozmowę"),
     dict(ctx=[], last="Dzień dobry.", label=0, note="log: powitanie w ciszy, bez prośby"),
     dict(ctx=[(40, "człowiek", "Ba ba ba ba ba.")], last="KONIEC!", label=0, note="log: okrzyk bez zadania"),
+
+    # ---------- sytuacja ustawiona przez asystenta: prezentacja ----------
+    # `sit` idzie do bramki jako „Bieżąca sytuacja”. Same frazy („dalej”) łapie wcześniej szybka akcja
+    # sytuacji (situation.py), więc tu są polecenia spoza listy i gadka do sali, która je przypomina.
+    dict(sit=PRES, ctx=PRES_CTX, last="Dobra, przełącz na następny.", label=1, note="prezentacja: slajd spoza fraz"),
+    dict(sit=PRES, ctx=PRES_CTX, last="Cofnij o dwa slajdy.", label=1, note="prezentacja: cofnij"),
+    dict(sit=PRES, ctx=PRES_CTX, last="Pokaż slajd z wykresem sprzedaży.", label=1, note="prezentacja: skok do slajdu"),
+    dict(sit=PRES, ctx=PRES_CTX, last="Na następnym slajdzie zobaczymy wyniki za trzeci kwartał.", label=0,
+         note="prezentacja: zapowiedź do sali"),
+    dict(sit=PRES, ctx=PRES_CTX, last="Czy ktoś ma pytania do tej części?", label=0, note="prezentacja: do sali"),
+    dict(sit=PRES, ctx=PRES_CTX, last="Wróćmy na chwilę do tego, co mówiłem o kosztach.", label=0,
+         note="prezentacja: „wróćmy” do sali"),
+    dict(sit=PRES, ctx=PRES_CTX, last="Tak, proszę, pan w trzecim rzędzie.", label=0, note="prezentacja: oddanie głosu"),
 ]

@@ -49,7 +49,7 @@ def run(threshold: float | None = None):
         now = 1_000_000.0
         hist = [Line(t=now - ago, text=txt, who="asystent" if who == "asystent" else "mikrofon")
                 for ago, who, txt in s["ctx"]]
-        rows.append((s, gate.judge(hist, Line(t=now, text=s["last"]), client=c)))
+        rows.append((s, gate.judge(hist, Line(t=now, text=s["last"]), client=c, situation=s.get("sit"))))
 
     thr = threshold if threshold is not None else gate.THRESHOLD
     print(f"{'ok':<3} {'lab':<3} {'tryb':<5} {'p':>5} {'dir':>5} {'ast':>5} {'odp':>5} {'tel':>5}  tekst  [notka]")
@@ -59,6 +59,19 @@ def run(threshold: float | None = None):
         mode = "grzec" if gate.courtesy_only(s["last"]) else "rozm" if in_conversation(s) else ""
         print(f"{'✅' if ok else '❌':<3} {s['label']:<3} {mode:<5} {v.p:5.2f} {g['directed']:5.2f} {g['to_assistant']:5.2f} "
               f"{g['reply_to_human']:5.2f} {g['phone']:5.2f}  {s['last'][:60]}  [{s['note']}]")
+
+    sit = [(s, v) for s, v in rows if s.get("sit")]
+    if sit:
+        print()
+        print("A/B sytuacji: te same sceny bez opisu sytuacji (p bez → p z)")
+        for s, v in sit:
+            now = 1_000_000.0
+            hist = [Line(t=now - ago, text=txt, who="asystent" if who == "asystent" else "mikrofon")
+                    for ago, who, txt in s["ctx"]]
+            v0 = gate.judge(hist, Line(t=now, text=s["last"]), client=c)
+            ok0 = decide(s, v0, thr, gate.FOLLOWUP_THRESHOLD) == bool(s["label"])
+            ok = decide(s, v, thr, gate.FOLLOWUP_THRESHOLD) == bool(s["label"])
+            print(f"  {s['label']}  {v0.p:5.2f} {'✅' if ok0 else '❌'} → {v.p:5.2f} {'✅' if ok else '❌'}  {s['last'][:60]}")
 
     n = len(rows)
     lat = [v.latency_ms for _, v in rows]

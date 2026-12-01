@@ -1,0 +1,185 @@
+"""Sytuacja: kontekst, który mózg ustawia sobie sam („prowadzi prezentację”), na jakiś czas.
+
+Po co: bramka (basal) przy każdej wypowiedzi widzi tylko ostatnie 90 s transkrypcji. Przy prezentacji
+człowiek przez dwie minuty mówi do sali, a potem rzuca „dalej” — okno rozmowy dawno zamknięte,
+`addressee` krzyczy „osoba”. Z opisem sytuacji basal wie, że krótkie polecenia slajdów są do asystenta,
+a „na następnym slajdzie zobaczymy…” to dalej gadka do sali.
+
+Do tego szybkie akcje, które mózg przygotowuje razem z sytuacją: fraza → klawisze. „Dalej” wciska
+strzałkę w prawo od razu, bez bramki i bez mózgu, i niczego nie mówi (głośniki na prezentacji).
+
+Tag mózgu (osobna linia na końcu odpowiedzi, nie jest czytany na głos):
+    [SYTUACJA <minuty> | <opis> | <fraza>, <fraza> = <klawisze>; <fraza> = <klawisze>]
+    [SYTUACJA koniec]
+
+    python situation.py "[SYTUACJA 45 | prowadzi prezentację | dalej, następny slajd = right; wstecz = left]" "dalej"
+"""
+from __future__ import annotations
+
+import difflib
+import json
+import re
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import fast
+
+MAX_MINUTES = 8 * 60       # dłużej niż dzień pracy nie ma sensu — i tak wygaśnie
+DEFAULT_MINUTES = 60
+MAX_ACTIONS = 12
+MAX_KEYS = 4               # w jednej akcji najwyżej tyle naciśnięć („right right”)
+
+# Klawisze, które wolno przypiąć do frazy. Nawigacja i to, czego używają prezentacje / odtwarzacze
+# (b/w = czarny/biały ekran w PowerPoincie, f5 = start pokazu, esc = koniec). Bez win, alt, delete,
+# backspace i ctrl+litera (zamknięcie okna, zapis, druk) — szybka akcja leci bez potwierdzenia
+# do okna, które akurat ma fokus, więc nic, co da się zepsuć.
+SAFE_KEYS = {"left", "right", "up", "down", "pageup", "pagedown", "home", "end", "space", "enter", "esc", "escape",
+             "tab", *(f"f{i}" for i in range(1, 13))}
+MODIFIERS = {"shift", "ctrl"}
+
+
+def safe_keys(keys: str) -> str | None:
+    """'right', 'shift+f5', 'right right' → znormalizowane; coś spoza listy → None."""
+    combos = keys.lower().split()
+    if not 0 < len(combos) <= MAX_KEYS:
+        return None
+    for combo in combos:
+        parts = combo.split("+")
+        *mods, k = parts
+        if any(m not in MODIFIERS for m in mods) or len(set(mods)) != len(mods):
+            return None
+        if k in SAFE_KEYS:
+            continue
+        if len(k) == 1 and k.isalnum() and "ctrl" not in mods:   # „b” czarny ekran, „1”+enter skok do slajdu
+            continue
+        return None
+    return " ".join(combos)
+
+
+@dataclass
+class Action:
+    phrases: list[str]        # tak jak napisał mózg („następny slajd”)
+    keys: str
+
+    def words(self) -> list[list[str]]:
+        return [w for p in self.phrases if (w := fast.norm_words(p))]
+
+
+@dataclass
+class Situation:
+    text: str
+    until: float
+    actions: list[Action] = field(default_factory=list)
+    since: float = 0.0
+
+    def left_s(self, now: float | None = None) -> float:
+        return self.until - (now or time.time())
+
+    def describe(self) -> str:
+        """Jedna linia dla mózgu: co ustawił i ile jeszcze."""
+        mins = max(1, round(self.left_s() / 60))
+        acts = "; ".join(f"{', '.join(a.phrases)} = {a.keys}" for a in self.actions)
+        return f"{self.text} (wygasa za {mins} min" + (f"; szybkie akcje: {acts}" if acts else "") + ")"
+
+    def match(self, text: str, name: str) -> Action | None:
+        """Całe zdanie to jedna z fraz (poza imieniem i wypełniaczami)? Jak w fast.match: przeczenie
+        albo pytanie to nie polecenie, a każde dodatkowe słowo oddaje decyzję bramce i mózgowi."""
+        words = fast.norm_words(text)
+        if not words or "nie" in words or "czy" in words:
+            return None
+        nm = fast.norm_words(name)[:1]
+        if nm:
+            words = [w for j, w in enumerate(words) if not (j < 2 and len(w) >= 4
+                     and difflib.SequenceMatcher(None, w, nm[0]).ratio() >= (0.5 if j == 0 else 0.66))]
+        words = [w for w in words if w not in FILLERS]
+        if not words:
+            return None
+        for a in self.actions:
+            for p in a.words():
+                p = [w for w in p if w not in FILLERS] or p
+                if len(p) == len(words) and all(fast._like(w, [q], 0.8) for w, q in zip(words, p)):
+                    return a
+        return None
+
+
+# Wypełniacze jak w fast.py, ale bez „dalej”/„to”/„na”, które same bywają poleceniem albo jego częścią.
+FILLERS = {"prosze", "hej", "ej", "ok", "okej", "dobra", "no", "teraz", "juz", "mozesz", "jeszcze", "szybko"}
+
+TAG = re.compile(r"\[\s*SYTUACJA\s+(.*)\]\s*$", re.I | re.S)
+
+
+def parse_tag(tag: str, now: float | None = None) -> Situation | None | str:
+    """Tag → Situation; „koniec” → None; śmieci → str z powodem (do logu)."""
+    m = TAG.fullmatch(tag.strip())
+    if not m:
+        return "to nie tag SYTUACJA"
+    body = m.group(1).strip()
+    if fast.norm_words(body)[:1] in (["koniec"], ["stop"], ["wyczysc"], ["brak"]):
+        return None
+    parts = [p.strip() for p in body.split("|")]
+    mins = DEFAULT_MINUTES
+    if parts and re.fullmatch(r"\d+(?:[.,]\d+)?", parts[0]):
+        mins = float(parts.pop(0).replace(",", "."))
+    mins = max(1.0, min(mins, MAX_MINUTES))
+    if not parts or not parts[0]:
+        return "brak opisu sytuacji"
+    text = parts[0][:400]
+    actions: list[Action] = []
+    for chunk in "|".join(parts[1:]).split(";"):
+        if "=" not in chunk:
+            continue
+        phrases, keys = chunk.rsplit("=", 1)
+        k = safe_keys(keys.strip())
+        ph = [p.strip() for p in phrases.split(",") if fast.norm_words(p)]
+        if k and ph:
+            actions.append(Action(ph[:6], k))
+    now = time.time() if now is None else now
+    return Situation(text, now + mins * 60, actions[:MAX_ACTIONS], since=now)
+
+
+class Store:
+    """Bieżąca sytuacja, z plikiem — przeżyje restart asystenta (TTL i tak pilnuje końca)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.cur: Situation | None = None
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+            s = Situation(d["text"], d["until"], [Action(**a) for a in d.get("actions", [])], d.get("since", 0.0))
+            if s.left_s() > 0:
+                self.cur = s
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def get(self) -> Situation | None:
+        if self.cur and self.cur.left_s() <= 0:
+            self.set(None)
+        return self.cur
+
+    def set(self, s: Situation | None):
+        self.cur = s
+        try:
+            if s is None:
+                self.path.unlink(missing_ok=True)
+            else:
+                self.path.write_text(json.dumps(asdict(s), ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def event(self) -> dict:
+        """Pola zdarzenia „situation” dla widgetu (puste `text` = brak sytuacji)."""
+        s = self.get()
+        if s is None:
+            return {"text": "", "until": 0.0, "actions": []}
+        return {"text": s.text, "until": s.until, "actions": [{"phrases": a.phrases, "keys": a.keys} for a in s.actions]}
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    s = parse_tag(sys.argv[1])
+    print(s)
+    if isinstance(s, Situation):
+        for t in sys.argv[2:]:
+            print(t, "→", s.match(t, "Wigner"))

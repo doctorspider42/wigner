@@ -62,16 +62,20 @@ class Verdict:
     signals: dict | None = None
 
 
-def build_state(history: list[Line], last: Line, now: float | None = None) -> str:
+def build_state(history: list[Line], last: Line, now: float | None = None, situation: str | None = None) -> str:
+    """`situation` — kontekst ustawiony przez asystenta (situation.py), np. „prowadzi prezentację;
+    do asystenta mówi tylko krótkie polecenia slajdów”. Bez niego bramka nie wie, że po dwóch
+    minutach mówienia do sali „dalej” jest do asystenta."""
     now = now or last.t
     out = [
         f"Transkrypcja z mikrofonu w pokoju (bez podziału na mówców). W pokoju działa asystent "
         f"głosowy AI o imieniu {ASSISTANT_NAME}, który słucha cały czas. Ludzie w pokoju rozmawiają "
         "ze sobą, przez telefon, mówią do siebie, może grać telewizja lub muzyka. Czasem mówią do "
         "asystenta, także bez użycia jego imienia.",
-        "",
-        "Wcześniejsze wypowiedzi:",
     ]
+    if situation:
+        out += ["", f"Bieżąca sytuacja (ustalona wcześniej z asystentem): {situation}"]
+    out += ["", "Wcześniejsze wypowiedzi:"]
     ctx = [l for l in history if now - l.t <= CONTEXT_SECONDS]
     if not ctx:
         out.append("(cisza, brak wcześniejszych wypowiedzi)")
@@ -116,8 +120,9 @@ QUESTIONS = {
 }
 
 
-def judge(history: list[Line], last: Line, client: httpx.Client | None = None, conversation: bool = False) -> Verdict:
-    state = build_state(history, last)
+def judge(history: list[Line], last: Line, client: httpx.Client | None = None, conversation: bool = False,
+          situation: str | None = None) -> Verdict:
+    state = build_state(history, last, situation=situation)
     c = client or httpx.Client(timeout=30)
     t0 = time.perf_counter()
     r = c.post(BASAL_URL, json={"state": state, "questions": QUESTIONS, "lang": "pl"})
