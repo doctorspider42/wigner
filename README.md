@@ -342,7 +342,7 @@ Polecenia skaczą wysoko ponad próg 0,3, a gadka do sali zostaje pod nim. Uczci
 - **Szybkie akcje**: frazy w fioletowych pigułkach → klawisz narysowany jak klawisz. Każdą akcję można osobno edytować (frazy po przecinku, klawisz z listy albo wpisany, zły klawisz od razu dostaje czerwoną podpowiedź) albo wywalić. Jest też „+ dodaj akcję”. Edycja idzie przez te same bezpieczniki co tag (`set_situation`, [situation.py](situation.py) `from_ui`).
 - **Pusty stan**: trzy gotowce do kliknięcia (Prezentacja, Film, Gotowanie).
 
-Testy: `python test_situation.py`, **48/48** (frazy, które mają odpalić, polecenie na końcu gadki do sali, zdania, które **nie** mogą, odrzucane klawisze, edycja z okna, wygasanie i restart).
+Testy: `python test_situation.py`, **53/53** (frazy, które mają odpalić, polecenie na końcu gadki do sali, zdania, które **nie** mogą, odrzucane klawisze, edycja z okna, wygasanie i restart).
 
 ### 🪪 Personalizacja: Wigner wie, kim jesteś i jak ma gadać
 

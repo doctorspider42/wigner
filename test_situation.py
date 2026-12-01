@@ -23,6 +23,9 @@ YES = [
     ("No i tutaj proszę proszę, sraty pierdaty, przypały są jak widać gęste, ale następny slajd.", "right"),
     ("Oj, dwa się przełączyły, poprzedni slajd.", "left"),
     ("Dobra, wstecz", "left"),
+    ("Pozostawię, pozostawię jakby do przyglądnięcia się, a ja poproszę następny slajd...", "right"),
+    ("No i tutaj będzie demo. Sraty pierdaty. A ja poproszę następny.", "right"),
+    ("Tyle, następny.", "right"),
 ]
 NO = [
     "Na następnym slajdzie zobaczymy wyniki.",   # zapowiedź do sali — dodatkowe słowa
@@ -37,6 +40,8 @@ NO = [
     "Pytanie z sali: co dalej?",
     "Tego nie zrobimy, następny slajd nie.",
     "No i tutaj mamy slajd, w którym będziemy mówić co to jest fentanyl.",
+    "A tak to już wiecie, następny raz pokażę wam więcej.",
+    "Tak to wygląda.",
 ]
 
 fails = 0

@@ -371,6 +371,8 @@ class Assistant:
         self.seg_no = 0          # numer bieżącego segmentu mowy (wczesny podgląd ↔ pełny segment)
         self.seg_closed = 0      # ostatni segment, który poszedł już do on_segment
         self.peek_fired = 0      # segment, w którym podgląd już wcisnął klawisz (bez dubla na końcu)
+        self.seg_start_t = 0.0   # kiedy zaczął się bieżący segment mowy
+        self.last_press = (0.0, "", "")   # (kiedy, klawisze, „fast” | „brain”) — blokada dubla między ścieżkami
         self.situations = situation.Store(DATA / "situation.json")   # [SYTUACJA] od mózgu — kontekst bramki + szybkie akcje
         # przerywanie: w trakcie mówienia mikrofon zbiera ostatnie ~2,5 s do pierścienia
         self.stop_speaking = threading.Event()
@@ -446,6 +448,7 @@ class Assistant:
                     cur, self.handoff = list(self.handoff), None
                     handed, quiet = True, 0
                     self.seg_no += 1
+                    self.seg_start_t = time.time()
                     peek_from, peeked = 0, False
                     events.bus.emit("vad", active=True)
             lvl.append(chunk)
@@ -468,6 +471,7 @@ class Assistant:
                 if ev and "start" in ev:
                     cur = preroll[:]
                     self.seg_no += 1
+                    self.seg_start_t = time.time()
                     peek_from, peeked = 0, False
                     events.bus.emit("vad", active=True)
             else:
@@ -529,12 +533,16 @@ class Assistant:
             if len(core) < 2 and not whole:
                 log("  ", f"👀 podgląd: „{text}” → {act.keys}, ale jedno słowo w środku wypowiedzi — czekam na jej koniec")
                 return
+            if self.dup_of_brain(act.keys):
+                self.peek_fired = seg
+                return
             try:
                 import pc_tools
                 pc_tools.press(act.keys)
             except Exception as e:  # noqa: BLE001
                 log("💥", f"podgląd {act.keys}: {e}")
                 return
+            self.last_press = (time.time(), act.keys, "fast")
             self.peek_fired = seg
         ms = (time.time() - t_pause) * 1000 + PEEK_SILENCE_MS
         log("🎬", f"podgląd: „{text}” → {act.keys}  [{ms:.0f} ms od końca polecenia, whisper {(time.perf_counter() - t0) * 1000:.0f} ms]")
@@ -880,6 +888,14 @@ class Assistant:
         self._refresh_timer.start()
         log("  ", f"↻ nowa sesja mózgu za {delay:.0f} s ({why})")
 
+    def dup_of_brain(self, keys: str) -> bool:
+        """Mózg wcisnął te same klawisze w trakcie bieżącej wypowiedzi (odpowiadając na jej początek)?"""
+        t, k, src = self.last_press
+        if src == "brain" and k == keys and t >= self.seg_start_t - 0.3:
+            log("  ", f"🎬 {keys} pominięte — mózg wcisnął to samo {time.time() - t:.1f} s temu")
+            return True
+        return False
+
     def emit_situation(self):
         events.bus.emit("situation", **self.situations.event())
 
@@ -890,6 +906,8 @@ class Assistant:
         log("  ", f"🎬 akcja sytuacji: {act.keys}  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms, bez bramki i mózgu]")
         events.bus.emit("gate", text=text, p=1.0, directed=True, threshold=gate.THRESHOLD,
                         signals={"sytuacja": 1.0}, ms=0.0)
+        if self.dup_of_brain(act.keys):
+            return
         t0 = time.perf_counter()
         try:
             import pc_tools
@@ -898,6 +916,7 @@ class Assistant:
             log("💥", f"akcja sytuacji {act.keys}: {e}")
             events.bus.emit("error", msg=f"akcja sytuacji {act.keys}: {e}")
             return
+        self.last_press = (time.time(), act.keys, "fast")
         ms = (time.perf_counter() - t0) * 1000
         events.bus.emit("fast", what=f"{act.phrases[0]} → {act.keys}", say="", kind="situation")
         self.store.add(f"(wcisnąłem {act.keys})", who="asystent")
@@ -1186,10 +1205,18 @@ class Assistant:
             if not keys:
                 log("❓", f"Klawisz spoza bezpiecznej listy, pomijam: {tag}")
                 return
+            asked_at = (getattr(self, "heard", None) or (0.0, ""))[0]
+            t_fast, k_fast, src = self.last_press
+            if src == "fast" and k_fast == keys and t_fast >= asked_at - 0.3:
+                # „…a ja poproszę następny… slajd”: mózg odpowiada na pierwszą połowę, a podgląd już
+                # przełączył na drugiej — bez tego slajd przeskakiwał o dwa
+                log("⌨️", f"Klawisz od mózgu {keys} pominięty — szybka akcja już to zrobiła {time.time() - t_fast:.1f} s temu")
+                return
             t0 = time.perf_counter()
             try:
                 import pc_tools
                 pc_tools.press(keys)
+                self.last_press = (time.time(), keys, "brain")
                 log("⌨️", f"Klawisz od mózgu: {keys} ({(time.perf_counter() - t0) * 1000:.0f} ms)")
                 self.store.add(f"(wcisnąłem {keys})", who="asystent")
                 if (ct := getattr(self, "cur_trace", None)) is not None:

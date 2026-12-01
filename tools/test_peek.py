@@ -61,6 +61,8 @@ def main(paths: list[str]):
     o.handoff = None
     o.asr_lock = threading.Lock()
     o.seg_no = o.seg_closed = o.peek_fired = 0
+    o.seg_start_t = 0.0
+    o.last_press = (0.0, '', '')
     o.situations = Situations()
     o.store = Store()
     o.vad = VADIterator(load_silero_vad(onnx=True), threshold=0.5, sampling_rate=A.SR, min_silence_duration_ms=700, speech_pad_ms=200)
@@ -96,7 +98,7 @@ def main(paths: list[str]):
             print(f"   · whisper [{threading.current_thread().name}] {len(audio) / A.SR:.1f} s audio → {(time.perf_counter() - t) * 1000:.0f} ms: „{out}”")
             return out
         A.transcribe = traced
-    for name in ("segmenter", "maybe_peek", "peek", "_peek"):
+    for name in ("segmenter", "maybe_peek", "peek", "_peek", "dup_of_brain"):
         setattr(o, name, types.MethodType(getattr(A.Assistant, name), o))
     A.log = lambda icon, msg: print(f"   {icon} {msg}")
 

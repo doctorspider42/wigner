@@ -118,7 +118,9 @@ class Situation:
 
 # Wypełniacze jak w fast.py, ale bez „dalej”/„to”/„na”, które same bywają poleceniem albo jego częścią.
 FILLERS = {"prosze", "hej", "ej", "ok", "okej", "dobra", "dobrze", "no", "teraz", "juz", "mozesz", "jeszcze", "szybko",
-           "ale", "a", "i", "oj", "komputer", "komputerze", "asystent", "asystencie"}
+           "ale", "a", "i", "oj", "komputer", "komputerze", "asystent", "asystencie",
+           # „a ja poproszę następny” — z prawdziwej prezentacji, szło przez mózg (3,6–3,8 s)
+           "ja", "poprosze", "poprosimy", "prosimy", "prosilbym", "prosilabym", "daj", "dawaj", "to", "tak", "okay"}
 
 TAG = re.compile(r"\[\s*SYTUACJA\s+(.*)\]\s*$", re.I | re.S)
 
