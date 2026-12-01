@@ -9,7 +9,7 @@ use wigner_proto::{now_unix, AssistantModel, ClientMsg, Command, Commander};
 
 use crate::look;
 use crate::prefs::{Layer, Prefs};
-use crate::tray::{Tray, TrayAction};
+use crate::tray::{Tray, TrayAction, TrayLook};
 
 const PREFS_VIEWPORT: &str = "wigner-prefs";
 
@@ -818,7 +818,14 @@ impl State {
         if let Some(t) = tray {
             let name = self.model.name.as_deref().unwrap_or("Wigner");
             let mood = if self.model.connected.is_some() { assistant::mood_from(&self.model) } else { Mood::Dormant };
-            t.set_busy(self.model.operating);
+            let look = match mood {
+                Mood::Dormant => TrayLook::Off,
+                Mood::Hearing | Mood::Pondering => TrayLook::Hearing,
+                Mood::Thinking => TrayLook::Thinking,
+                Mood::Speaking => TrayLook::Speaking,
+                _ => TrayLook::Idle,
+            };
+            t.set_look(look, self.model.operating);
             t.set_voice(if self.model.connected.is_some() { self.model.voice_replies } else { None });
             if self.model.operating {
                 t.set_tooltip(&format!("🔴 {name} steruje komputerem — klik albo Esc = stop"));

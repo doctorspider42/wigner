@@ -559,6 +559,10 @@ Odpowiedź zaczyna się od krótkiego „Już sprawdzam.” (pierwsze słowo ~0,
 
 Ramka przeszkadza (nagrywasz ekran, prezentujesz, po prostu wkurza)? Preferencje → **Asystent** → **Sterowanie komputerem** → **Ramka „Wigner steruje komputerem”**. Wyłączona chowa ramkę i pigułkę, ale **hamulec zostaje**: hooki dalej chodzą w tle (`takeover.py --headless`), więc twój klik albo Esc nadal zatrzymuje AI. Ustawienie siedzi w `data/settings.json` → `"takeover_overlay": false`.
 
+**Ikona w trayu pokazuje stan:** szara = brak połączenia, fioletowa = czeka, zielona z pierścieniem = słucha, bursztynowa z kropkami = myśli, cyjanowa ze słupkami = mówi. Kula wypełnia całą ikonę i ma ciemną obwódkę, więc widać ją i na jasnym, i na ciemnym pasku zadań. Rysowana w kodzie (`tray.rs`, wygładzanie z odległości do krawędzi), podmieniana tylko przy zmianie stanu.
+
+<img src="docs/tray-icons.png" alt="Ikony traya: brak połączenia, czeka, słucha, myśli, mówi — w 32 i 16 px, na ciemnym i jasnym pasku, bez i z czerwoną kropką operatora" width="100%">
+
 **Kropka w trayu:** dopóki operator trzyma pulpit, ikonka Wignera w trayu ma czerwoną kropkę (jak „nagrywanie”), a dymek mówi „steruje komputerem — klik albo Esc = stop”. Działa też z wyłączoną ramką. Podmiana ikony to jedno `Shell_NotifyIcon`, natychmiastowe. Opóźnienie to najwyżej jedna klatka widgetu (przy schowanej chmurze 0,5 s), a operator i tak myśli kilka sekund przed pierwszym ruchem.
 
 **Koniec imprezy jednym ruchem:** twój **klik** albo **Esc**. Hooki niskiego poziomu odróżniają cię od AI, bo ruchy wysłane programowo Windows oznacza flagą *injected*. Po stopie:
