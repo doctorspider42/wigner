@@ -564,6 +564,7 @@ impl State {
             };
             self.send(c, what);
         }
+        self.brain_perms_card(ui);
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
@@ -571,6 +572,62 @@ impl State {
             ui.label(egui::RichText::new("Gdy Wigner trzyma mysz, ikonka w trayu ma czerwoną kropkę. Twój klik albo Esc zawsze go zatrzymuje.")
                 .size(12.0).color(look::FAINT));
         });
+    }
+
+    fn brain_perms_card(&mut self, ui: &mut egui::Ui) {
+        let Some((web, agent, dir, rules)) = self.model.brain_perms.clone() else { return };
+        ui.add_space(34.0);
+        look::section(ui, "uprawnienia mózgu");
+        ui.add_space(6.0);
+        if !self.agent_dir_dirty {
+            self.agent_dir_edit = dir.clone();
+        }
+        let mut cmd: Option<(Command, String)> = None;
+        look::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if look::setting_row(ui, "Internet",
+                "Czytanie stron i API (WebFetch): pogoda, kursy, artykuły. Tylko czytanie, więc bez pytania. Bez tego zostaje sama wyszukiwarka.",
+                web || agent, true).clicked() && !agent
+            {
+                cmd = Some((Command::SetBrainPerms { web: Some(!web), agent: None, dir: None }, if web { "internet wył." } else { "internet wł." }.into()));
+            }
+            if look::setting_row(ui, "Pełny agent",
+                "Bash, zapis i edycja plików, szukanie po dysku, jak Claude Code. Czytanie leci samo, a każde polecenie i zmiana pliku czeka na Twoją zgodę: okienko w rogu ekranu i pytanie głosem. Tylko z Claude'em.",
+                agent, false).clicked()
+            {
+                cmd = Some((Command::SetBrainPerms { web: None, agent: Some(!agent), dir: None }, if agent { "agent wył." } else { "agent wł." }.into()));
+            }
+            if agent {
+                egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 0, bottom: 14 }).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    let r = look::field(ui, "Folder roboczy", &mut self.agent_dir_edit, true, false, "np. F:\\Projects");
+                    if r.changed() {
+                        self.agent_dir_dirty = true;
+                    }
+                    if self.agent_dir_dirty && (r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                        let d = self.agent_dir_edit.trim().to_owned();
+                        if !d.is_empty() && d != dir {
+                            cmd = Some((Command::SetBrainPerms { web: None, agent: None, dir: Some(d.clone()) }, format!("folder agenta: {d}")));
+                        }
+                        self.agent_dir_dirty = false;
+                    }
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Zapamiętane zgody").size(12.0).color(look::DIM));
+                    if rules.is_empty() {
+                        ui.label(egui::RichText::new("brak — „Zawsze” w okienku zgody doda tu wąską regułę (np. tylko „git status”)").size(12.0).color(look::FAINT));
+                    }
+                    for (i, rule) in rules.iter().enumerate() {
+                        if look::reminder_row(ui, "zawsze", rule, look::ACCENT) {
+                            cmd = Some((Command::RemovePermRule { index: i }, "usunięta zgoda".into()));
+                        }
+                    }
+                });
+            }
+        });
+        if let Some((c, what)) = cmd {
+            self.send(c, &what);
+        }
     }
 
     // ------------------------------------------------------------------ Personalizacja

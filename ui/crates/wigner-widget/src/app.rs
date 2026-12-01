@@ -15,6 +15,8 @@ const PREFS_VIEWPORT: &str = "wigner-prefs";
 
 #[path = "prefs_pages.rs"]
 mod pages;
+#[path = "perm_window.rs"]
+mod perm_window;
 use pages::Page;
 
 /// Co pokazuje kula w preferencjach: to, co chmura na pulpicie, pokaz wszystkich stanów po kolei,
@@ -81,6 +83,11 @@ pub struct State {
     sit_draft_key: String,
     /// „Co teraz robisz?”
     ask_text: String,
+    /// Uprawnienia mózgu: folder agenta w edycji.
+    agent_dir_edit: String,
+    agent_dir_dirty: bool,
+    /// Przykładowa prośba o zgodę do zrzutu ekranu (WIGNER_PERM_DEMO).
+    perm_demo: Option<wigner_proto::model::PermReq>,
     integ_sel: IntegSel,
     form: IntegForm,
     form_err_since: f64,
@@ -202,6 +209,9 @@ impl State {
             sit_draft_phr: String::new(),
             sit_draft_key: "right".into(),
             ask_text: String::new(),
+            agent_dir_edit: String::new(),
+            agent_dir_dirty: false,
+            perm_demo: None,
             integ_sel: IntegSel::Gallery,
             form: IntegForm::default(),
             form_err_since: 0.0,
@@ -238,6 +248,7 @@ impl State {
             prefs_signal: crate::prefs_event(),
             shooting,
         }
+        .with_perm_demo()
     }
 
     fn send(&mut self, cmd: Command, what: &str) {
@@ -847,7 +858,7 @@ ENDHDR
         egui::CentralPanel::no_frame().show(ui, |ui| { let _p = crate::prof::span("cloud"); self.cloud(ui) });
         let ctx = ui.ctx().clone();
         // przy otwartych preferencjach zrzut robi panel (osobny viewport), nie chmura
-        if !self.prefs_open {
+        if !self.prefs_open && self.perm_open().is_none() {
             self.take_screenshot(&ctx);
         }
         // nie co vsync, tylko z limitem — przy 60+ FPS sama chmura brała ~14% GPU.
@@ -870,16 +881,20 @@ impl eframe::App for WidgetApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let _p = crate::prof::span("ui_total");
-        let open = match self.st.lock() {
+        let (open, perm) = match self.st.lock() {
             Ok(mut s) => {
                 s.ui(ui);
-                s.prefs_open
+                (s.prefs_open, s.perm_open().is_some())
             }
-            Err(_) => false,
+            Err(_) => (false, false),
         };
         // poza blokadą: przy osadzonych viewportach egui wołałoby callback od razu
         if open {
             self.prefs_window(ui.ctx());
+        }
+        if perm {
+            self.perm_window(ui.ctx());
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 

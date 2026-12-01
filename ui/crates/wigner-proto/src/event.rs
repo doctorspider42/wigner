@@ -164,6 +164,12 @@ pub enum Command {
     SetVoiceReplies { enabled: bool },
     /// Operator pulpitu: osobny (mocniejszy) model czy ten sam co rozmowa; `model` dla bieżącego mózgu.
     SetOperator { separate: Option<bool>, model: Option<String> },
+    /// Odpowiedź na prośbę o zgodę: "allow" | "always" | "deny".
+    PermAnswer { id: String, decision: String },
+    /// Uprawnienia mózgu: internet (WebFetch), pełny agent (Bash, pliki) i jego folder.
+    SetBrainPerms { web: Option<bool>, agent: Option<bool>, dir: Option<String> },
+    /// Usuń zapamiętaną zgodę „zawsze” (indeks z listy `brain_perms.rules`).
+    RemovePermRule { index: usize },
     /// Mózg: "claude" albo "codex", model z listy, effort (tylko Codex).
     SetBrain { brain: String, model: Option<String>, effort: Option<String>, thinking: Option<bool> },
     /// Głos syntezatora: styl (np. "F3"), tempo 0,7–2,0, jakość (kroki syntezy 5–12). Wszystko opcjonalne.
@@ -281,6 +287,38 @@ pub enum EventKind {
     OverlayConfig { enabled: bool },
     /// Czy Wigner odpowiada głosem (sticky).
     VoiceRepliesConfig { enabled: bool },
+    /// Uprawnienia mózgu (sticky).
+    BrainPerms {
+        web: bool,
+        agent: bool,
+        #[serde(default)]
+        dir: String,
+        #[serde(default)]
+        rules: Vec<String>,
+    },
+    /// Mózg (tryb agenta) prosi o zgodę — okienko w widgecie.
+    PermRequest {
+        id: String,
+        #[serde(default)]
+        tool: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        detail: String,
+        #[serde(default)]
+        note: String,
+        /// Napis reguły „zawsze” albo brak, gdy byłaby za szeroka.
+        #[serde(default)]
+        always: Option<String>,
+        #[serde(default)]
+        timeout_s: f32,
+    },
+    /// Prośba rozstrzygnięta (klik, głos, reguła albo czas minął).
+    PermDone {
+        id: String,
+        #[serde(default)]
+        decision: String,
+    },
     /// Operator pulpitu dla bieżącego mózgu (sticky).
     OperatorConfig {
         separate: bool,
@@ -404,6 +442,9 @@ impl EventKind {
             EventKind::OverlayConfig { .. } => "overlay_config",
             EventKind::VoiceRepliesConfig { .. } => "voice_replies_config",
             EventKind::OperatorConfig { .. } => "operator_config",
+            EventKind::BrainPerms { .. } => "brain_perms",
+            EventKind::PermRequest { .. } => "perm_request",
+            EventKind::PermDone { .. } => "perm_done",
             EventKind::Profile(_) => "profile",
             EventKind::OperatorStart { .. } => "operator_start",
             EventKind::OperatorEnd => "operator_end",
@@ -498,6 +539,11 @@ mod tests {
         assert_eq!(serde_json::to_string(&Command::SetFast { enabled: false }).unwrap(), r#"{"cmd":"set_fast","enabled":false}"#);
         let e = Event::parse(r#"{"t":9,"type":"overlay_config","enabled":false}"#).unwrap();
         assert!(matches!(e.kind, EventKind::OverlayConfig { enabled: false }));
+        let e = Event::parse(r#"{"t":9,"type":"perm_request","id":"ab12","tool":"Bash","title":"Uruchomić polecenie?","detail":"du -sh ~","note":"rozmiar","always":"polecenie „du …”","timeout_s":60}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::PermRequest { id, always: Some(_), .. } if id == "ab12"));
+        let e = Event::parse(r#"{"t":9,"type":"perm_done","id":"ab12","decision":"allow","via":"głosem"}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::PermDone { decision, .. } if decision == "allow"));
+        assert_eq!(serde_json::to_string(&Command::PermAnswer { id: "ab12".into(), decision: "deny".into() }).unwrap(), r#"{"cmd":"perm_answer","id":"ab12","decision":"deny"}"#);
         let e = Event::parse(r#"{"t":9,"type":"operator_config","separate":true,"brain":"claude","model":"opus"}"#).unwrap();
         assert!(matches!(&e.kind, EventKind::OperatorConfig { separate: true, model, .. } if model == "opus"));
         assert_eq!(serde_json::to_string(&Command::SetOperator { separate: Some(false), model: None }).unwrap(), r#"{"cmd":"set_operator","separate":false,"model":null}"#);

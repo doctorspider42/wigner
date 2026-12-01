@@ -498,6 +498,29 @@ Kiedy asystent mówi, mikrofon **dalej słucha**. Co ~0,7 s Whisper sprawdza ost
 
 `--no-barge-in` wraca do starego trybu (mikrofon wyciszony na czas mówienia).
 
+## 🛠️ Uprawnienia mózgu: internet i pełny agent (ze zgodami)
+
+Domyślnie mózg ma tylko `Read` i `WebSearch` (snippety z wyszukiwarki) plus nasze narzędzia MCP. Więcej włączysz w preferencjach → **Asystent** → **Uprawnienia mózgu**:
+
+| poziom | co dochodzi | pytanie o zgodę |
+|---|---|---|
+| 🌐 **Internet** | `WebFetch`: czytanie stron i API (pogoda z Open-Meteo, kursy, artykuły) | nie, bo to tylko czytanie |
+| 🛠️ **Pełny agent** | `Bash`, `Write`, `Edit`, `Glob`, `Grep` w wybranym folderze, czyli to, co ma Claude Code | **tak**: każde polecenie i zmiana pliku |
+
+**Jak działa zgoda:** Claude Code w trybie bez okienek ma haczyk `--permission-prompt-tool`. Podpinamy pod niego [perm_server.py](perm_server.py), mały serwer MCP. Przy każdej ryzykownej akcji pyta asystenta przez szynę zdarzeń, a asystent ([perms.py](perms.py)):
+
+<img src="docs/perm-zgoda.png" alt="Okienko „Wigner prosi o zgodę”: polecenie, opis, Pozwól / Zawsze / Odmów" width="480">
+
+- pokazuje **okienko w prawym dolnym rogu**, zawsze na wierzchu i **bez kradzieży fokusu**, żeby klawisze dalej szły tam, gdzie piszesz. Masz w nim polecenie, opis od Claude'a, **Pozwól** (Enter), **Zawsze: …** i **Odmów** (Esc) oraz pasek czasu,
+- **pyta głosem** („Potrzebuję zgody: sprawdzić, ile zajmuje folder Pobrane.”) i łapie odpowiedź **tak / nie / zawsze**. Liczy się pierwsza: klik albo głos,
+- po 60 s bez odpowiedzi odmawia. Gdy asystent nie żyje, serwer zgód też odmawia, nigdy nie przepuszcza sam.
+
+**„Zawsze” jest wąskie:** konkretne polecenie (`git status`, `du`) albo folder dla zmian w plikach. Polecenia złożone (`;` `&&` `|` `>` `` ` `` `$(`) i niebezpieczne (`rm`, `del`, `format`, `powershell`, `curl`, `git push`…) nigdy nie dostają „zawsze”. Zapamiętane zgody widać w preferencjach, każdą można wywalić ✕. Polecenia tylko do odczytu (`ls`, `echo`, `pwd`…) Claude Code przepuszcza sam, bez pytania, tak jak w terminalu.
+
+Sprawdzone na prawdziwym `claude -p`: po „Pozwól” `mkdir` utworzył folder, po „Odmów” folderu nie ma, a Claude odpisał, że nie będzie obchodził decyzji, i zapytał, co zrobić inaczej. Na razie tylko z Claude'em (Codex ma własny system zatwierdzeń).
+
+**Cache promptów:** mózg to jeden proces Claude Code na wiele pytań, więc stały prompt systemowy i dotychczasowa rozmowa idą z cache. Log pokazuje to przy każdej odpowiedzi: `🤖 …  (Claude: pierwsze słowo 0.8 s, całość 4.9 s, sesja, cache 93% z 21430 tok.)`. Nowa sesja (zmiana ustawień, imienia, profilu, uprawnień albo co 20 tur / 30 min) zaczyna cache od nowa.
+
 ## 🖥️ Asystent na kompie: narzędzia (MCP)
 
 Mózg (Claude albo Codex) dostaje **własny serwer narzędzi** [pc_tools.py](pc_tools.py) przez MCP. Woła je ze strukturalnymi parametrami, a wynik wraca do niego:
@@ -694,6 +717,8 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `reminders` | `items[{id,text,due,repeat,kind,label}]`, po każdej zmianie pliku (sticky) |
 | `situation` | `text` (puste = brak), `until`, `since`, `actions[{phrases,keys}]` — sytuacja od mózgu (sticky) |
 | `profile` | `name`, `about`, `style`, `tone`, `enthusiasm`, `length`, `address` — Personalizacja (sticky) |
+| `perm_request` → `perm_done` | `id`, `tool`, `title`, `detail`, `note`, `always`, `timeout_s` → `id`, `decision`, `via` |
+| `brain_perms` | `web`, `agent`, `dir`, `rules` — uprawnienia mózgu (sticky) |
 | `situation_asking` | `text` — mózg układa sytuację z „Co teraz robisz?” (puste = skończył) |
 | `operator_start` → `operator_end` | `task`, `brain`, `model` → `secs`, `interrupted` (czerwona kropka w trayu) |
 | `mcp` / `mcp_status` | serwery `[{name,builtin,enabled,status,description,tools}]` (sticky) / surowy stan z mózgu |
@@ -715,6 +740,8 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `set_profile` + pola `profile` | zapisz Personalizację (`data/profile.json`); nowa sesja mózgu po 2 s spokoju |
 | `set_situation` + `text`, `minutes`, `actions` | edycja sytuacji z okna (te same bezpieczniki klawiszy co tag) |
 | `ask_situation` + `text` | „Co teraz robisz?”: mózg sam ustawia sytuację tagiem, bez mówienia |
+| `set_brain_perms` + `web`, `agent`, `dir` / `remove_perm_rule` + `index` | uprawnienia mózgu i zapamiętane zgody |
+| `perm_answer` + `id`, `decision` | odpowiedź na prośbę o zgodę: `allow` / `always` / `deny` |
 | `set_operator` + `separate`, `model` | operator pulpitu: osobny model czy ten sam co rozmowa; `model` dla bieżącego mózgu |
 | `set_voice_replies` + `enabled` | odpowiedzi głosem albo same napisy (`data/settings.json` → `voice_replies`) |
 | `set_overlay` + `enabled` | pokaż / schowaj ramkę „Wigner steruje komputerem” (hamulec klik/Esc działa zawsze) |
@@ -763,6 +790,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 |---|---|
 | [assistant.py](assistant.py) | pętla główna: audio → VAD → Whisper → bramka → Claude → TTS + akcje |
 | [gate.py](gate.py) | bramka basala: stan rozmowy, 4 pytania, `combine()` |
+| [perm_server.py](perm_server.py) · [perms.py](perms.py) | zgody w trybie agenta: serwer MCP pod `--permission-prompt-tool`, reguły „zawsze”, odpowiedź głosem |
 | [situation.py](situation.py) | sytuacja od mózgu (`[SYTUACJA …]`): opis dla bramki, szybkie akcje fraza → klawisze, wygasanie |
 | [brain.py](brain.py) | mózg: trwała sesja Claude Code albo `codex app-server`, strumień, przerywanie, cięcie odpowiedzi na zdania |
 | [transcript.py](transcript.py) | bufor transkrypcji w SQLite, retencja 45 min |
@@ -824,6 +852,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] tryb debug z czasami etapów i podgrzewanie bramki / sesji w tle (koniec zimnych startów po przerwie)
 - [x] mniej gadania: filtr grzeczności, bramka w oknie rozmowy, twarde [CISZA]; „Wigner?” wraca do przegapionej prośby
 - [x] sytuacja ustawiana przez mózg (prezentacja): kontekst dla bramki + ciche szybkie akcje „dalej” → →
+- [x] uprawnienia mózgu: internet (WebFetch) i pełny agent (Bash, pliki) ze zgodami w okienku i głosem
 - [x] szybkie akcje: klawisz, muzyka, głośność, światło; basal łapie parafrazy („poproszę następne przeźrocze”)
 - [x] wczesny podgląd szybkich akcji: slajd przeskakuje ~0,8 s po poleceniu, także na końcu gadki do sali
 - [x] preferencje z paskiem nawigacji: Asystent, Personalizacja (szybkie wybory jak w ChatGPT), Teraz (sytuacja i akcje do edycji), Przypomnienia, Integracje, Wygląd, System

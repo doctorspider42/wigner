@@ -27,6 +27,7 @@ import fast
 import integrations
 import reminders
 import situation
+import perms
 import events
 import gate
 from datetime import datetime
@@ -40,6 +41,7 @@ MAX_SEGMENT_S = 25
 # Whisper bierze samą końcówkę (od poprzedniej pauzy) i sprawdza frazy. Bramka i mózg dalej dostają
 # całe wypowiedzi po zwykłej ciszy (--silence-ms), więc ich kontekst się nie zmienia.
 PEEK_SILENCE_MS = 280
+PERM_TIMEOUT_S = 60   # prośba o zgodę bez odpowiedzi = odmowa
 # Ile dźwięku SPRZED wykrycia mowy doklejamy do wypowiedzi. Silero łapie start dopiero po kilku ramkach mowy,
 # a ciche początki („no…”, „a ja…”) przy 0,32 s potrafiły się ucinać („aki”, „o i poprzedni”).
 PREROLL_CHUNKS = 16   # 16 × 32 ms ≈ 0,5 s
@@ -376,6 +378,8 @@ class Assistant:
         self.peek_fired = 0      # segment, w którym podgląd już wcisnął klawisz (bez dubla na końcu)
         self.seg_start_t = 0.0   # kiedy zaczął się bieżący segment mowy
         self.last_press = (0.0, "", "")   # (kiedy, klawisze, „fast” | „brain”) — blokada dubla między ścieżkami
+        self.perm_pending: dict[str, dict] = {}   # id → prośba o zgodę (tryb agenta)
+        self.perm_lock = threading.Lock()
         self.situations = situation.Store(DATA / "situation.json")   # [SYTUACJA] od mózgu — kontekst bramki + szybkie akcje
         # przerywanie: w trakcie mówienia mikrofon zbiera ostatnie ~2,5 s do pierścienia
         self.stop_speaking = threading.Event()
@@ -424,6 +428,7 @@ class Assistant:
         events.bus.emit("overlay_config", enabled=bool(load_settings().get("takeover_overlay", True)))
         events.bus.emit("voice_replies_config", enabled=self.voice_on)
         events.bus.emit("profile", **brain.load_profile())
+        self.emit_brain_perms()
         self.emit_situation()
         events.bus.emit("ready")
         log("🟢", f"Gotowy. Bramka: basal, próg {gate.THRESHOLD}. Mózg: {self.brain_label()} (trwała sesja, strumień)")
@@ -597,6 +602,10 @@ class Assistant:
         self.trace = {"text": text, "heard": self.heard_at, "vad_s": self.args.silence_ms / 1000,
                       "asr_s": asr_ms / 1000, "gate_s": 0.0, "gate_at": time.time(), "route": "po imieniu"}
         history = self.store.since(gate.CONTEXT_SECONDS)
+        if self.perm_pending and (d := perms.voice_decision(text)):
+            log("🎤", text)
+            self.perm_resolve(next(iter(self.perm_pending)), d, via="głosem")
+            return
         line = self.store.add(text)
         sit = self.situations.get()
         # Sytuacja z szybkimi akcjami (np. prezentacja): całe zdanie to przygotowana fraza („dalej”) =>
@@ -802,7 +811,10 @@ class Assistant:
                 self.missed = getattr(self, "missed", []) + [self.heard]
                 self.heard = None
         elif spoken:
-            log("🤖", f"{spoken}   (Claude: pierwsze słowo {info.get('ttft_s')} s, całość {secs} s, {info.get('mode')})")
+            u = info.get("usage") or {}
+            fresh, hit, made = u.get("input_tokens", 0), u.get("cache_read_input_tokens", 0), u.get("cache_creation_input_tokens", 0)
+            cache = f", cache {hit / max(1, fresh + hit + made):.0%} z {fresh + hit + made} tok." if (fresh or hit or made) else ""
+            log("🤖", f"{spoken}   (Claude: pierwsze słowo {info.get('ttft_s')} s, całość {secs} s, {info.get('mode')}{cache})")
             self.store.add(spoken, who="asystent")
         speaker.join()
 
@@ -935,6 +947,46 @@ class Assistant:
             log("  ", f"🎬 {keys} pominięte — mózg wcisnął to samo {time.time() - t:.1f} s temu")
             return True
         return False
+
+    # --- zgody dla mózgu w trybie agenta (perm_server.py → tu → widget + głos)
+    def emit_brain_perms(self):
+        bp = brain.brain_perms()
+        events.bus.emit("brain_perms", web=bp["web"], agent=bp["agent"], dir=bp["dir"],
+                        rules=[perms.rule_label(r) for r in bp["rules"]])
+
+    def perm_ask(self, rid: str, tool: str, inp: dict):
+        bp = brain.brain_perms()
+        if any(perms.matches(r, tool, inp) for r in bp["rules"]):
+            log("🔓", f"Zgoda z reguły „zawsze”: {tool} {perms.summary(tool, inp)['detail'][:80]}")
+            events.bus.emit("perm_done", id=rid, decision="allow", why="reguła")
+            return
+        sm = perms.summary(tool, inp)
+        rule = perms.rule_for(tool, inp)
+        req = {"id": rid, "tool": tool, "input": inp, "rule": rule, "t": time.time(), **sm}
+        with self.perm_lock:
+            self.perm_pending[rid] = req
+        log("🔐", f"Prośba o zgodę: {sm['title']} {sm['detail'][:120]}")
+        events.bus.emit("perm_request", id=rid, tool=tool, title=sm["title"], detail=sm["detail"], note=sm["note"],
+                        always=perms.rule_label(rule) if rule else None, timeout_s=PERM_TIMEOUT_S)
+        threading.Thread(target=self.say, args=(f"Potrzebuję zgody: {sm['spoken']}.",), daemon=True, name="perm-say").start()
+        threading.Timer(PERM_TIMEOUT_S, lambda: self.perm_resolve(rid, "deny", via="czas minął")).start()
+
+    def perm_resolve(self, rid: str, decision: str, via: str = "w okienku"):
+        with self.perm_lock:
+            req = self.perm_pending.pop(rid, None)
+        if req is None:
+            return   # już rozstrzygnięte (np. klik po odpowiedzi głosem)
+        if decision == "always" and req.get("rule"):
+            rules = brain.brain_perms()["rules"]
+            if req["rule"] not in rules:
+                save_settings(perm_rules=rules + [req["rule"]])
+            self.emit_brain_perms()
+        elif decision == "always":
+            decision = "allow"
+        icon = "🔓" if decision in ("allow", "always") else "🔒"
+        log(icon, f"Zgoda {via}: {decision} — {req['title']} {req['detail'][:80]}")
+        msg = "Człowiek nie odpowiedział na czas — nie robię tego." if via == "czas minął" else None
+        events.bus.emit("perm_done", id=rid, decision=decision, via=via, **({"message": msg} if msg else {}))
 
     def emit_situation(self):
         events.bus.emit("situation", **self.situations.event())
@@ -1731,6 +1783,38 @@ class Assistant:
             separate = bool(load_settings().get("operator_separate", True))
             log("🖱️", f"Operator pulpitu ({kind}): " + (self.operator_model(kind) if separate else f"ten sam model co rozmowa ({self.session.model})"))
             self.emit_operator()
+        elif c == "perm_ask":
+            self.perm_ask(str(cmd.get("id")), str(cmd.get("tool") or "?"), cmd.get("input") or {})
+        elif c == "perm_answer":
+            d = str(cmd.get("decision"))
+            if d not in ("allow", "always", "deny"):
+                raise ValueError("decyzja: allow / always / deny")
+            self.perm_resolve(str(cmd.get("id")), d)
+        elif c == "set_brain_perms":
+            ch = {}
+            if cmd.get("web") is not None:
+                ch["brain_web"] = bool(cmd["web"])
+            if cmd.get("agent") is not None:
+                ch["brain_agent"] = bool(cmd["agent"])
+            if cmd.get("dir"):
+                d = Path(str(cmd["dir"])).expanduser()
+                if not d.is_dir():
+                    raise ValueError(f"nie ma folderu {d}")
+                ch["agent_dir"] = str(d)
+            if ch:
+                save_settings(**ch)
+                bp = brain.brain_perms()
+                log("🛠️", f"Uprawnienia mózgu: internet {'wł.' if bp['web'] else 'wył.'}, agent {'wł. w ' + bp['dir'] if bp['agent'] else 'wył.'}")
+                self.emit_brain_perms()
+                self.refresh_brain_soon("uprawnienia mózgu", delay=1.0)
+        elif c == "remove_perm_rule":
+            rules = brain.brain_perms()["rules"]
+            i = int(cmd.get("index", -1))
+            if 0 <= i < len(rules):
+                gone = rules.pop(i)
+                save_settings(perm_rules=rules)
+                log("🗑️", f"Usunięta reguła zgody: {perms.rule_label(gone)}")
+            self.emit_brain_perms()
         elif c == "set_voice_replies":
             self.voice_on = bool(cmd.get("enabled"))
             save_settings(voice_replies=self.voice_on)

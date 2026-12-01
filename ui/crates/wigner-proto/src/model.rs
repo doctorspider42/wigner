@@ -93,6 +93,20 @@ pub struct BrainInfo {
     pub efforts: BTreeMap<String, Vec<String>>,
 }
 
+/// Prośba mózgu o zgodę (okienko w widgecie).
+#[derive(Clone, Debug)]
+pub struct PermReq {
+    pub id: String,
+    pub tool: String,
+    pub title: String,
+    pub detail: String,
+    pub note: String,
+    pub always: Option<String>,
+    /// unix s — po tym czasie asystent sam odmawia
+    pub deadline: f64,
+    pub timeout_s: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Timer {
     pub what: String,
@@ -185,6 +199,10 @@ pub struct AssistantModel {
     pub voice_replies: Option<bool>,
     /// Operator pulpitu: (osobny model?, model) dla bieżącego mózgu.
     pub operator: Option<(bool, String)>,
+    /// Uprawnienia mózgu: (internet, agent, folder, reguły „zawsze”).
+    pub brain_perms: Option<(bool, bool, String, Vec<String>)>,
+    /// Otwarte prośby o zgodę (najstarsza pierwsza).
+    pub perm_requests: Vec<PermReq>,
     /// Personalizacja. `None` = asystent jeszcze nie powiedział.
     pub profile: Option<crate::event::Profile>,
     /// Operator trzyma teraz pulpit (mysz i klawiatura) — czerwona kropka w trayu.
@@ -251,6 +269,7 @@ impl AssistantModel {
                 self.thinking = false;
                 self.speaking = false;
                 self.operating = false;   // asystent padł = operator też (pc_tools to jego dziecko)
+                self.perm_requests.clear();
                 self.last_disconnect = Some(reason);
             }
             ClientMsg::BadLine { line, err } => {
@@ -429,6 +448,15 @@ impl AssistantModel {
             EventKind::OverlayConfig { enabled } => self.overlay_on = Some(*enabled),
             EventKind::VoiceRepliesConfig { enabled } => self.voice_replies = Some(*enabled),
             EventKind::OperatorConfig { separate, model, .. } => self.operator = Some((*separate, model.clone())),
+            EventKind::BrainPerms { web, agent, dir, rules } => self.brain_perms = Some((*web, *agent, dir.clone(), rules.clone())),
+            EventKind::PermRequest { id, tool, title, detail, note, always, timeout_s } => {
+                let deadline = t + (*timeout_s).max(1.0) as f64;
+                if deadline > now_unix() && !self.perm_requests.iter().any(|r| r.id == *id) {
+                    self.perm_requests.push(PermReq { id: id.clone(), tool: tool.clone(), title: title.clone(), detail: detail.clone(),
+                        note: note.clone(), always: always.clone(), deadline, timeout_s: *timeout_s });
+                }
+            }
+            EventKind::PermDone { id, .. } => self.perm_requests.retain(|r| r.id != *id),
             EventKind::Profile(p) => self.profile = Some(p.clone()),
             EventKind::OperatorStart { .. } => self.operating = true,
             EventKind::OperatorEnd => self.operating = false,
