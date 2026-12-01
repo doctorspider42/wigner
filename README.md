@@ -315,7 +315,7 @@ Polecenia skaczą wysoko ponad próg 0,3, a gadka do sali zostaje pod nim. Uczci
 
 **Bezpieczniki** ([situation.py](situation.py)):
 - Fraza musi być całym zdaniem **albo jego ostatnim członem** (po ostatniej kropce czy przecinku), poza imieniem i wypełniaczami („proszę”, „dobrze, komputer”). Na prezentacji polecenie zwykle leci na końcu gadki do sali: „…ale tam przejdziemy za chwilę. Dobrze, komputer, następny slajd proszę.” odpala strzałkę od razu, a „Na następnym slajdzie zobaczymy…” czy „i tak dalej” nie. „Nie”, „czy” i znak zapytania blokują jak w szybkich komendach.
-- Gdy polecenie i tak dotrze do mózgu (innymi słowami, „cofnij o dwa”), mózg odpowiada tagiem : klawisz leci od razu, po cichu. Wcześniej wołał do tego operatora na Opusie (zrzuty ekranu, 10–15 s), a spóźniona strzałka potrafiła przeskoczyć dwa slajdy.
+- Gdy polecenie i tak dotrze do mózgu (innymi słowami, „cofnij o dwa”), mózg odpowiada tagiem `[KLAWISZ left left]`: klawisz leci od razu, po cichu. Wcześniej wołał do tego operatora na Opusie (zrzuty ekranu, 10–15 s), a spóźniona strzałka potrafiła przeskoczyć dwa slajdy.
 - **Tylko bezpieczne klawisze**: strzałki, PgUp/PgDn, Home/End, spacja, Enter, Esc, F1–F12, pojedyncza litera lub cyfra (np. `b` = czarny ekran w PowerPoincie) i shift/ctrl przed nimi. `alt+f4`, `win+…`, `delete` czy `ctrl+s` są odrzucane przy parsowaniu, bo akcja leci bez potwierdzenia do okna z fokusem.
 - Czas ważności: domyślnie 60 min, najwyżej 8 h. Sytuacja przeżywa restart (`data/situation.json`), ale po czasie znika sama.
 - Czas ważności: domyślnie 60 min, najwyżej 8 h. Sytuacja przeżywa restart (`data/situation.json`), ale po czasie znika sama.
