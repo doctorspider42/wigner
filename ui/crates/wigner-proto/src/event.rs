@@ -147,6 +147,8 @@ pub enum Command {
     RemoveReminder { id: String },
     /// Zakończ bieżącą sytuację (np. tryb prezentacji) przed czasem.
     ClearSituation,
+    /// Profil: stały kontekst dla mózgu (o domownikach / jak ma gadać). Nowa sesja mózgu.
+    SetProfile { about: String, style: String },
     /// Włącz/wyłącz własny serwer MCP (restart sesji mózgu).
     SetMcp { name: String, enabled: bool },
     /// Przeczytaj data/mcp_servers.json od nowa (nowa sesja mózgu).
@@ -243,6 +245,19 @@ pub enum EventKind {
     FastConfig { enabled: bool },
     /// Czy ramka sterowania pulpitem jest widoczna (sticky).
     OverlayConfig { enabled: bool },
+    /// Profil użytkownika (okno „Kontekst”), sticky.
+    Profile {
+        #[serde(default)]
+        about: String,
+        #[serde(default)]
+        style: String,
+    },
+    /// Operator przejął pulpit / oddał go.
+    OperatorStart {
+        #[serde(default)]
+        task: String,
+    },
+    OperatorEnd,
     /// Wykonano szybką komendę (bez mózgu).
     Fast { what: String, say: String },
     /// Sytuacja ustawiona przez mózg (kontekst bramki + szybkie akcje). Puste `text` = brak.
@@ -340,6 +355,9 @@ impl EventKind {
             EventKind::Latency { .. } => "latency",
             EventKind::FastConfig { .. } => "fast_config",
             EventKind::OverlayConfig { .. } => "overlay_config",
+            EventKind::Profile { .. } => "profile",
+            EventKind::OperatorStart { .. } => "operator_start",
+            EventKind::OperatorEnd => "operator_end",
             EventKind::Fast { .. } => "fast",
             EventKind::Situation { .. } => "situation",
             EventKind::Warm { .. } => "warm",
@@ -430,6 +448,12 @@ mod tests {
         assert_eq!(serde_json::to_string(&Command::SetFast { enabled: false }).unwrap(), r#"{"cmd":"set_fast","enabled":false}"#);
         let e = Event::parse(r#"{"t":9,"type":"overlay_config","enabled":false}"#).unwrap();
         assert!(matches!(e.kind, EventKind::OverlayConfig { enabled: false }));
+        let e = Event::parse(r#"{"t":9,"type":"operator_start","task":"bilet","brain":"claude","model":"opus"}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::OperatorStart { task } if task == "bilet"));
+        let e = Event::parse(r#"{"t":9,"type":"operator_end","task":"bilet","secs":3.2,"interrupted":false}"#).unwrap();
+        assert_eq!(e.kind, EventKind::OperatorEnd);
+        let e = Event::parse(r#"{"t":9,"type":"profile","about":"Kraków","style":"na ty"}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::Profile { about, .. } if about == "Kraków"));
         assert_eq!(serde_json::to_string(&Command::SetOverlay { enabled: true }).unwrap(), r#"{"cmd":"set_overlay","enabled":true}"#);
         let e = Event::parse(r#"{"t":9,"type":"situation","text":"prezentacja","until":1800000000.0,"actions":[{"phrases":["dalej","następny slajd"],"keys":"right"}]}"#).unwrap();
         assert!(matches!(&e.kind, EventKind::Situation { actions, .. } if actions[0].keys == "right" && actions[0].phrases.len() == 2));

@@ -181,6 +181,10 @@ pub struct AssistantModel {
     pub fast_on: Option<bool>,
     /// Ramka „Wigner steruje komputerem” widoczna (None = asystent jeszcze nie powiedział).
     pub overlay_on: Option<bool>,
+    /// Profil z okna „Kontekst” (o mnie, styl). `None` = asystent jeszcze nie powiedział.
+    pub profile: Option<(String, String)>,
+    /// Operator trzyma teraz pulpit (mysz i klawiatura) — czerwona kropka w trayu.
+    pub operating: bool,
     /// Sytuacja ustawiona przez mózg: (opis, do kiedy [unix s], szybkie akcje). `None` = brak.
     pub situation: Option<(String, f64, Vec<crate::event::SituationAction>)>,
     /// Ostatnie podgrzewanie w tle: (t, co, opis).
@@ -238,6 +242,7 @@ impl AssistantModel {
                 self.gate_busy = false;
                 self.thinking = false;
                 self.speaking = false;
+                self.operating = false;   // asystent padł = operator też (pc_tools to jego dziecko)
                 self.last_disconnect = Some(reason);
             }
             ClientMsg::BadLine { line, err } => {
@@ -278,6 +283,7 @@ impl AssistantModel {
         match &e.kind {
             EventKind::Hello { pid, version, config, state } => {
                 self.pid = Some(*pid);
+                self.operating = false;   // powtórka zaraz po hello odtworzy operator_start, jeśli trwa
                 self.version = version.clone();
                 self.config = config.clone();
                 let HelloState { ready, vad, thinking, speaking, muted } = state.clone();
@@ -413,6 +419,9 @@ impl AssistantModel {
             ),
             EventKind::FastConfig { enabled } => self.fast_on = Some(*enabled),
             EventKind::OverlayConfig { enabled } => self.overlay_on = Some(*enabled),
+            EventKind::Profile { about, style } => self.profile = Some((about.clone(), style.clone())),
+            EventKind::OperatorStart { .. } => self.operating = true,
+            EventKind::OperatorEnd => self.operating = false,
             EventKind::Fast { .. } => {}
             EventKind::Situation { text, until, actions } => {
                 self.situation = (!text.is_empty()).then(|| (text.clone(), *until, actions.clone()));

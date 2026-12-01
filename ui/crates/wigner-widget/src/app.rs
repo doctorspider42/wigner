@@ -67,6 +67,11 @@ pub struct State {
     rem_text: String,
     rem_repeat: usize,
     integ_open: bool,
+    /// Podstrona „Kontekst”: sytuacja od mózgu + profil (o mnie / styl).
+    ctx_open: bool,
+    prof_about: String,
+    prof_style: String,
+    prof_dirty: bool,
     integ_sel: IntegSel,
     form: IntegForm,
     form_err_since: f64,
@@ -177,6 +182,10 @@ impl State {
             rem_text: String::new(),
             rem_repeat: 0,
             integ_open: false,
+            ctx_open: false,
+            prof_about: String::new(),
+            prof_style: String::new(),
+            prof_dirty: false,
             integ_sel: IntegSel::Gallery,
             form: IntegForm::default(),
             form_err_since: 0.0,
@@ -407,6 +416,10 @@ impl State {
         let _p = crate::prof::span("prefs_ui");
         if self.integ_open {
             self.integrations_ui(ui);
+            return;
+        }
+        if self.ctx_open {
+            self.context_ui(ui);
             return;
         }
         let wide = ui.available_width() >= 760.0;
@@ -921,17 +934,23 @@ impl State {
         ui.add_space(gap);
 
         let now = now_unix();
-        // ---------------- sytuacja (ustawia mózg: kontekst bramki + szybkie akcje)
-        if let Some((text, until, actions)) = self.model.situation.clone().filter(|s| s.1 > now) {
-            look::section(ui, "sytuacja");
-            let left = ((until - now) / 60.0).ceil() as u64;
-            let acts = actions.iter().map(|a| format!("{} → {}", a.phrases.join(" / "), a.keys)).collect::<Vec<_>>().join(" · ");
-            let line = if acts.is_empty() { text.clone() } else { format!("{text}\n⚡ {acts}") };
-            if look::reminder_row(ui, &format!("{left} min"), &line, look::VIOLET) {
-                self.send(Command::ClearSituation, "zakończ sytuację");
-            }
-            ui.add_space(gap);
+        // ---------------- kontekst (osobna podstrona: sytuacja od mózgu + profil)
+        look::section(ui, "kontekst");
+        let sit = self.model.situation.clone().filter(|s| s.1 > now);
+        let has_prof = self.model.profile.as_ref().is_some_and(|(a, b)| !a.is_empty() || !b.is_empty());
+        let sub = match (&sit, has_prof) {
+            (Some((t, until, acts)), _) => format!("teraz: {} · {} min · {} akcji", short(t, 34), ((until - now) / 60.0).ceil() as u64, acts.len()),
+            (None, true) => "profil ustawiony · brak sytuacji".to_owned(),
+            (None, false) => "brak sytuacji · profil pusty".to_owned(),
+        };
+        let dot = if sit.is_some() { look::VIOLET } else if has_prof { look::GREEN } else { Color32::from_rgb(58, 64, 84) };
+        if look::list_row(ui, "mem", look::VIOLET, "Kontekst Wignera", &sub, dot, false)
+            .on_hover_text("co Wigner ustawił sobie sam (np. prezentacja i jej szybkie akcje)\noraz Twój stały profil: o Tobie i jak ma gadać")
+            .clicked()
+        {
+            self.ctx_open = true;
         }
+        ui.add_space(gap);
 
         // ---------------- przypomnienia
         look::section(ui, "przypomnienia");
@@ -1244,7 +1263,12 @@ impl State {
         if let Some(t) = tray {
             let name = self.model.name.as_deref().unwrap_or("Wigner");
             let mood = if self.model.connected.is_some() { assistant::mood_from(&self.model) } else { Mood::Dormant };
-            t.set_tooltip(&format!("{name} — {}", mood.label()));
+            t.set_busy(self.model.operating);
+            if self.model.operating {
+                t.set_tooltip(&format!("🔴 {name} steruje komputerem — klik albo Esc = stop"));
+            } else {
+                t.set_tooltip(&format!("{name} — {}", mood.label()));
+            }
         }
     }
 
@@ -1326,6 +1350,16 @@ impl eframe::App for WidgetApp {
 }
 
 /// Komenda po ludzku — do krótkiego statusu pod mikrofonem.
+/// Skrót do jednej linijki (po znakach, nie bajtach).
+fn short(s: &str, n: usize) -> String {
+    let s = s.split(['\n', ';']).next().unwrap_or(s).trim();
+    if s.chars().count() <= n {
+        s.to_owned()
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>().trim_end())
+    }
+}
+
 fn human(c: &Command) -> String {
     match c {
         Command::SetBrain { brain, model, thinking: Some(t), .. } => format!("{brain} {} · myślenie {}", model.as_deref().unwrap_or(""), if *t { "wł." } else { "wył." }),
@@ -1431,6 +1465,109 @@ impl State {
             _ => {}
         }
         self.integ_sel = sel;
+    }
+
+    fn context_ui(&mut self, ui: &mut egui::Ui) {
+        // profil z asystenta wchodzi do pól, dopóki ich nie ruszasz
+        if !self.prof_dirty {
+            if let Some((a, b)) = &self.model.profile {
+                self.prof_about = a.clone();
+                self.prof_style = b.clone();
+            }
+        }
+        egui::ScrollArea::vertical().id_salt("ctx").auto_shrink([false, false]).show(ui, |ui| {
+            let side = if ui.available_width() >= 760.0 { 64 } else { 26 };
+            egui::Frame::new().inner_margin(egui::Margin { left: side, right: side, top: 36, bottom: 36 }).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
+                ui.horizontal(|ui| {
+                    if look::back_button(ui).on_hover_text("wróć do ustawień").clicked() {
+                        self.ctx_open = false;
+                    }
+                    ui.add_space(6.0);
+                    look::title(ui, "Kontekst", 30.0);
+                });
+                ui.add_space(22.0);
+                self.context_situation(ui);
+                ui.add_space(30.0);
+                self.context_profile(ui);
+            });
+        });
+    }
+
+    fn context_situation(&mut self, ui: &mut egui::Ui) {
+        look::section(ui, "teraz · ustawione przez Wignera");
+        ui.add_space(4.0);
+        let now = now_unix();
+        let Some((text, until, actions)) = self.model.situation.clone().filter(|s| s.1 > now) else {
+            ui.label(egui::RichText::new("Brak. Wigner ustawi sytuację sam, gdy z rozmowy wyniknie, że coś się zaczęło, \
+                                          np. pierwsza prośba o slajd na prezentacji. Wtedy zobaczysz tu jej opis i szybkie akcje.")
+                .size(13.5).color(look::FAINT));
+            return;
+        };
+        let left = ((until - now) / 60.0).ceil() as u64;
+        ui.label(egui::RichText::new(&text).size(15.0).color(look::TEXT));
+        ui.label(egui::RichText::new(format!("wygasa za {left} min · ten opis widzi bramka przy każdej wypowiedzi")).size(12.0).color(look::DIM));
+        ui.add_space(12.0);
+        if actions.is_empty() {
+            ui.label(egui::RichText::new("bez szybkich akcji").size(13.0).color(look::FAINT));
+        } else {
+            ui.label(egui::RichText::new("szybkie akcje: całe zdanie = fraza → klawisz od razu, po cichu, bez mózgu").size(12.0).color(look::DIM));
+            ui.add_space(4.0);
+            for a in &actions {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for ph in &a.phrases {
+                        look::tag(ui, &format!("„{ph}”"), look::VIOLET, false);
+                    }
+                    ui.label(egui::RichText::new("→").size(14.0).color(look::FAINT));
+                    for k in a.keys.split_whitespace() {
+                        look::tag(ui, k, look::ACCENT, true);
+                    }
+                });
+            }
+        }
+        ui.add_space(14.0);
+        if look::danger(ui, "zakończ teraz").clicked() {
+            self.send(Command::ClearSituation, "zakończ sytuację");
+        }
+    }
+
+    fn context_profile(&mut self, ui: &mut egui::Ui) {
+        look::section(ui, "profil · zawsze w głowie Wignera");
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Trafia do promptu mózgu (Claude i Codex) przy każdej sesji. Nie zmienia zasad: \
+                                      dalej milczy, gdy to nie do niego, i dopytuje przed rzeczami nieodwracalnymi.")
+            .size(12.5).color(look::FAINT));
+        ui.add_space(10.0);
+        let r1 = look::area_field(ui, "o mnie i moim domu", &mut self.prof_about, 4,
+            "np. Jestem Ola, mieszkam w Krakowie. W domu jest jeszcze Tomek i kot Mruczek. Pracuję z domu, w gabinecie.");
+        ui.add_space(8.0);
+        let r2 = look::area_field(ui, "jak ma gadać", &mut self.prof_style, 3,
+            "np. Mów na ty, luźno i krótko. Temperatury bez „około”. Żartuj, ale nie przy pracy.");
+        if r1.changed() || r2.changed() {
+            self.prof_dirty = true;
+        }
+        let max = 2000;
+        let over = self.prof_about.chars().count() > max || self.prof_style.chars().count() > max;
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if self.prof_dirty && !over && look::primary(ui, "zapisz").clicked() {
+                let (about, style) = (self.prof_about.clone(), self.prof_style.clone());
+                self.send(Command::SetProfile { about, style }, "profil zapisany — nowa sesja mózgu");
+                self.prof_dirty = false;
+            }
+            if self.prof_dirty && look::text_choice(ui, "cofnij", false).clicked() {
+                self.prof_dirty = false; // następna klatka wczyta z asystenta
+            }
+            let msg = if over {
+                format!("za długie — najwyżej {max} znaków na pole")
+            } else if self.prof_dirty {
+                "niezapisane".to_owned()
+            } else {
+                "zapisane".to_owned()
+            };
+            ui.label(egui::RichText::new(msg).size(12.0).color(if over { look::RED } else { look::FAINT }));
+        });
     }
 
     fn integrations_ui(&mut self, ui: &mut egui::Ui) {

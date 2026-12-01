@@ -24,10 +24,13 @@ pub struct Tray {
     /// Ostatnio ustawione: Shell_NotifyIcon kosztuje ~1 ms, więc wołamy tylko przy zmianie.
     tooltip: std::cell::RefCell<String>,
     checks: std::cell::Cell<Option<(bool, bool)>>,
+    busy: std::cell::Cell<bool>,
+    icons: [Icon; 2],
 }
 
-/// Ikona rysowana w kodzie: świecąca fioletowo-niebieska kulka.
-fn icon() -> Icon {
+/// Ikona rysowana w kodzie: świecąca fioletowo-niebieska kulka. `busy` = operator trzyma pulpit:
+/// czerwona kropka z ciemną obwódką w prawym dolnym rogu (jak „nagrywanie”).
+fn icon(busy: bool) -> Icon {
     const N: u32 = 32;
     let mut rgba = Vec::with_capacity((N * N * 4) as usize);
     for y in 0..N {
@@ -41,6 +44,19 @@ fn icon() -> Icon {
             let t = (dx * 0.5 + 0.5).clamp(0.0, 1.0);
             let r = (120.0 + 120.0 * t * core) as u8;
             let g = (90.0 + 150.0 * core) as u8;
+            if busy {
+                // kropka: środek (22.5, 22.5), promień 8.5, obwódka 1.6 px — czytelna nawet w 16×16
+                let (ex, ey) = (x as f32 + 0.5 - 22.5, y as f32 + 0.5 - 22.5);
+                let e = (ex * ex + ey * ey).sqrt();
+                if e <= 8.5 {
+                    rgba.extend_from_slice(&[255, 59, 78, 255]);
+                    continue;
+                }
+                if e <= 10.1 {
+                    rgba.extend_from_slice(&[12, 14, 22, 255]);
+                    continue;
+                }
+            }
             rgba.extend_from_slice(&[r, g, 255, a]);
         }
     }
@@ -96,10 +112,19 @@ impl Tray {
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("Wigner")
-            .with_icon(icon())
+            .with_icon(icon(false))
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Self { _icon: icon, visible: vis, locked: mov, rx, tooltip: Default::default(), checks: Default::default() })
+        Ok(Self {
+            _icon: icon,
+            visible: vis,
+            locked: mov,
+            rx,
+            tooltip: Default::default(),
+            checks: Default::default(),
+            busy: Default::default(),
+            icons: [self::icon(false), self::icon(true)],
+        })
     }
 
     pub fn poll(&self) -> Vec<TrayAction> {
@@ -110,6 +135,15 @@ impl Tray {
         if *self.tooltip.borrow() != s {
             let _ = self._icon.set_tooltip(Some(s));
             *self.tooltip.borrow_mut() = s.to_owned();
+        }
+    }
+
+    /// Czerwona kropka, gdy operator trzyma pulpit. Podmiana ikony to jedno Shell_NotifyIcon(NIM_MODIFY),
+    /// natychmiastowe — wołane tylko przy zmianie.
+    pub fn set_busy(&self, busy: bool) {
+        if self.busy.get() != busy {
+            let _ = self._icon.set_icon(Some(self.icons[busy as usize].clone()));
+            self.busy.set(busy);
         }
     }
 

@@ -215,6 +215,39 @@ def _clean_env() -> dict:
     return env
 
 
+# Profil użytkownika z UI (okno „Kontekst”): stały kontekst o domownikach i o tym, jak ma gadać asystent.
+PROFILE_FILE = Path(__file__).parent / "data" / "profile.json"
+PROFILE_MAX = 2000   # znaków na pole — prompt systemowy idzie przy każdym starcie sesji
+
+
+def load_profile() -> dict:
+    try:
+        d = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
+        return {k: str(d.get(k) or "")[:PROFILE_MAX] for k in ("about", "style")}
+    except (OSError, ValueError, AttributeError):
+        return {"about": "", "style": ""}
+
+
+def save_profile(about: str, style: str) -> dict:
+    p = {"about": about.strip()[:PROFILE_MAX], "style": style.strip()[:PROFILE_MAX]}
+    PROFILE_FILE.parent.mkdir(exist_ok=True)
+    PROFILE_FILE.write_text(json.dumps(p, ensure_ascii=False, indent=2), encoding="utf-8")
+    return p
+
+
+def profile_prompt() -> str:
+    p = load_profile()
+    if not (p["about"] or p["style"]):
+        return ""
+    out = ["\nKONTEKST OD UŻYTKOWNIKA (wpisał go sam w ustawieniach; to jego preferencje i fakty o domu — "
+           f"nie zmieniają zasad wyżej: kiedy {SILENT}, potwierdzanie rzeczy nieodwracalnych, krótkie odpowiedzi na głos):"]
+    if p["about"]:
+        out.append(f"O nim i jego domu:\n{p['about']}")
+    if p["style"]:
+        out.append(f"Jak ma wyglądać Twoja rozmowa z nim:\n{p['style']}")
+    return "\n".join(out)
+
+
 # Dodatkowe moduły (np. Hue) dopisują się do promptu: lista funkcji zwracających tekst.
 EXTRA_PROMPTS: list[Callable[[], str]] = []
 
@@ -232,6 +265,8 @@ def _system(data_dir: Path) -> str:
         extra.append(PC_TOOLS_PROMPT)
     if up := user_mcp_prompt():
         extra.append(up)
+    if pp := profile_prompt():
+        extra.append(pp)
     return SYSTEM.replace("{full}", str(full)).replace("{name}", gate.ASSISTANT_NAME) + "".join("\n" + t for t in extra)
 
 

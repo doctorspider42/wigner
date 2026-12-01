@@ -408,6 +408,7 @@ class Assistant:
         threading.Thread(target=self.keep_warm, daemon=True, name="keep-warm").start()
         events.bus.emit("fast_config", enabled=self.fast_on)
         events.bus.emit("overlay_config", enabled=bool(load_settings().get("takeover_overlay", True)))
+        events.bus.emit("profile", **brain.load_profile())
         self.emit_situation()
         events.bus.emit("ready")
         log("🟢", f"Gotowy. Bramka: basal, próg {gate.THRESHOLD}. Mózg: {self.brain_label()} (trwała sesja, strumień)")
@@ -1483,6 +1484,12 @@ class Assistant:
                 log("💥", f"Nie przełączyłem mikrofonu: {e}")
                 events.bus.emit("error", msg=f"mikrofon: {e}")
                 self.emit_devices()   # UI wraca do faktycznego stanu
+        elif c == "set_profile":
+            p = brain.save_profile(str(cmd.get("about") or ""), str(cmd.get("style") or ""))
+            log("🪪", f"Profil zapisany ({len(p['about'])} + {len(p['style'])} znaków) — nowa sesja mózgu")
+            events.bus.emit("profile", **p)
+            # profil siedzi w prompcie systemowym — nowa sesja + rozgrzewka w tle (jak przy zmianie imienia)
+            threading.Thread(target=self.session._refresh, daemon=True, name="brain-profile").start()
         elif c == "set_overlay":
             on = bool(cmd.get("enabled"))
             save_settings(takeover_overlay=on)   # pc_tools czyta to przy starcie nakładki

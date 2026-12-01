@@ -310,9 +310,22 @@ Polecenia skaczą wysoko ponad próg 0,3, a gadka do sali zostaje pod nim. Uczci
 - Całe zdanie musi być frazą, poza imieniem i wypełniaczami („proszę”, „teraz”). „Na następnym slajdzie zobaczymy…” nie odpali strzałki. „Nie” i „czy” blokują jak w szybkich komendach.
 - **Tylko bezpieczne klawisze**: strzałki, PgUp/PgDn, Home/End, spacja, Enter, Esc, F1–F12, pojedyncza litera lub cyfra (np. `b` = czarny ekran w PowerPoincie) i shift/ctrl przed nimi. `alt+f4`, `win+…`, `delete` czy `ctrl+s` są odrzucane przy parsowaniu, bo akcja leci bez potwierdzenia do okna z fokusem.
 - Czas ważności: domyślnie 60 min, najwyżej 8 h. Sytuacja przeżywa restart (`data/situation.json`), ale po czasie znika sama.
-- Widać ją w preferencjach widgetu (sekcja **sytuacja**: opis, frazy → klawisze, ile zostało), a ✕ kończy ją przed czasem.
+- Podgląd w preferencjach → **Kontekst Wignera** (osobna podstrona, żeby nie zaśmiecać ustawień): opis, ile zostało, frazy → klawisze jako pigułki i przycisk **zakończ teraz**. W ustawieniach jest z tego tylko jedna linijka: „teraz: prezentacja · 42 min · 2 akcji”.
 
 Testy: `python test_situation.py`, **34/34** (frazy, które mają odpalić, zdania, które **nie** mogą, odrzucane klawisze, wygasanie i restart).
+
+### 🪪 Profil: Wigner wie, kim jesteś i jak ma gadać
+
+Ta sama podstrona **Kontekst** ma drugą połowę: stały profil, który ląduje w prompcie systemowym mózgu (Claude i Codex), przy każdej sesji.
+
+| pole | przykład |
+|---|---|
+| **o mnie i moim domu** | „Mieszkam w Krakowie. W domu jest jeszcze Tomek i kot Mruczek. Pracuję z domu, w gabinecie.” |
+| **jak ma gadać** | „Mów na ty, luźno i krótko. Temperatury bez „około”. Żartuj, ale nie przy pracy.” |
+
+- **Zapisz** startuje nową sesję mózgu w tle (tak jak zmiana imienia), więc profil działa od następnego pytania.
+- Profil **nie zmienia zasad**: Wigner dalej milczy, gdy to nie do niego, i dopytuje przed rzeczami nieodwracalnymi. Prompt mówi to wprost.
+- Plik: `data/profile.json`, najwyżej 2000 znaków na pole. Bramka profilu nie widzi (każdy token to opóźnienie przy każdej wypowiedzi), więc to kontekst dla mózgu, nie dla „czy to do mnie”.
 
 ### ⏱ Tryb debug: na którym etapie czkawka
 
@@ -470,6 +483,8 @@ Odpowiedź zaczyna się od krótkiego „Już sprawdzam.” (pierwsze słowo ~0,
 
 Ramka przeszkadza (nagrywasz ekran, prezentujesz, po prostu wkurza)? Preferencje → **zaawansowane** → **▢ ramka sterowania**. Wyłączona chowa ramkę i pigułkę, ale **hamulec zostaje**: hooki dalej chodzą w tle (`takeover.py --headless`), więc twój klik albo Esc nadal zatrzymuje AI. Ustawienie siedzi w `data/settings.json` → `"takeover_overlay": false`.
 
+**Kropka w trayu:** dopóki operator trzyma pulpit, ikonka Wignera w trayu ma czerwoną kropkę (jak „nagrywanie”), a dymek mówi „steruje komputerem — klik albo Esc = stop”. Działa też z wyłączoną ramką. Podmiana ikony to jedno `Shell_NotifyIcon`, natychmiastowe. Opóźnienie to najwyżej jedna klatka widgetu (przy schowanej chmurze 0,5 s), a operator i tak myśli kilka sekund przed pierwszym ruchem.
+
 **Koniec imprezy jednym ruchem:** twój **klik** albo **Esc**. Hooki niskiego poziomu odróżniają cię od AI, bo ruchy wysłane programowo Windows oznacza flagą *injected*. Po stopie:
 - `pc_tools` odmawia kolejnych ruchów („ZATRZYMANE przez człowieka”),
 - asystent przerywa turę operatora i mowę,
@@ -625,6 +640,8 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `timer` / `timer_ring` | `secs`, `what` / `what`, `id`, `kind`, `late_s` |
 | `reminders` | `items[{id,text,due,repeat,kind,label}]`, po każdej zmianie pliku (sticky) |
 | `situation` | `text` (puste = brak), `until`, `actions[{phrases,keys}]` — sytuacja od mózgu (sticky) |
+| `profile` | `about`, `style` — profil z okna „Kontekst” (sticky) |
+| `operator_start` → `operator_end` | `task`, `brain`, `model` → `secs`, `interrupted` (czerwona kropka w trayu) |
 | `mcp` / `mcp_status` | serwery `[{name,builtin,enabled,status,description,tools}]` (sticky) / surowy stan z mózgu |
 | `log` / `error` | lustro konsoli / `msg` |
 
@@ -641,6 +658,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `add_reminder` + `text`, `at` (`GG:MM` albo `RRRR-MM-DD GG:MM`), `repeat` | dodaj przypomnienie z UI |
 | `remove_reminder` + `id` | usuń przypomnienie |
 | `clear_situation` | zakończ bieżącą sytuację przed czasem |
+| `set_profile` + `about`, `style` | zapisz profil (`data/profile.json`) i odśwież sesję mózgu |
 | `set_overlay` + `enabled` | pokaż / schowaj ramkę „Wigner steruje komputerem” (hamulec klik/Esc działa zawsze) |
 | `set_mcp` + `name`, `enabled` / `reload_mcp` | włącz/wyłącz własny serwer MCP / przeczytaj `data/mcp_servers.json` od nowa |
 
@@ -746,6 +764,8 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] tryb debug z czasami etapów i podgrzewanie bramki / sesji w tle (koniec zimnych startów po przerwie)
 - [x] mniej gadania: filtr grzeczności, bramka w oknie rozmowy, twarde [CISZA]; „Wigner?” wraca do przegapionej prośby
 - [x] sytuacja ustawiana przez mózg (prezentacja): kontekst dla bramki + ciche szybkie akcje „dalej” → →
+- [x] okno „Kontekst”: podgląd sytuacji i szybkich akcji + stały profil (o mnie / jak ma gadać)
+- [x] czerwona kropka w trayu, gdy operator trzyma pulpit; ramkę można schować (hamulec zostaje)
 - [ ] Hue: sceny, stan świateł na żywo w prompcie („czy w kuchni się świeci?”)
 - [ ] więcej komend z UI: wycisz, próg bramki
 

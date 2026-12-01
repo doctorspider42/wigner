@@ -484,6 +484,39 @@ pub fn field(ui: &mut Ui, label: &str, text: &mut String, mono: bool, password: 
         .inner
 }
 
+/// Pole wieloliniowe w tym samym stylu co `field` (profil w oknie „Kontekst”).
+pub fn area_field(ui: &mut Ui, label: &str, text: &mut String, rows: usize, hint: &str) -> Response {
+    ui.label(RichText::new(label).size(12.0).color(DIM));
+    egui::Frame::new()
+        .fill(FIELD)
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(egui::Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .frame(egui::Frame::new())
+                    .font(FontId::proportional(14.0))
+                    .text_color(TEXT)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(rows)
+                    .hint_text(RichText::new(hint).color(FAINT))
+                    .margin(egui::Margin::ZERO),
+            )
+        })
+        .inner
+}
+
+/// Mała pigułka „klawisz” / „fraza” (szybkie akcje sytuacji).
+pub fn tag(ui: &mut Ui, text: &str, color: Color32, mono: bool) {
+    let font = if mono { FontId::monospace(12.0) } else { FontId::proportional(13.0) };
+    let g = galley(ui, text, font, color);
+    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 26.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(13), a(color, 0.10));
+    ui.painter().rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0, a(color, 0.35)), StrokeKind::Inside);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
+}
+
 fn pill_button(ui: &mut Ui, label: &str, fill: Option<Color32>, stroke: Color32, color: Color32) -> Response {
     let g = galley(ui, label, FontId::proportional(14.0), color);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 52.0, 44.0), Sense::click());
