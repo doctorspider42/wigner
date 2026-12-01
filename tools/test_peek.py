@@ -98,6 +98,7 @@ def main(paths: list[str]):
             print(f"   · whisper [{threading.current_thread().name}] {len(audio) / A.SR:.1f} s audio → {(time.perf_counter() - t) * 1000:.0f} ms: „{out}”")
             return out
         A.transcribe = traced
+    o.do_action = lambda spec: fake_press(spec)   # w teście każda akcja to tylko zapis „co by poleciało”
     for name in ("segmenter", "maybe_peek", "peek", "_peek", "dup_of_brain"):
         setattr(o, name, types.MethodType(getattr(A.Assistant, name), o))
     A.log = lambda icon, msg: print(f"   {icon} {msg}")

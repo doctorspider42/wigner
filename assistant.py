@@ -40,6 +40,9 @@ MAX_SEGMENT_S = 25
 # Whisper bierze samą końcówkę (od poprzedniej pauzy) i sprawdza frazy. Bramka i mózg dalej dostają
 # całe wypowiedzi po zwykłej ciszy (--silence-ms), więc ich kontekst się nie zmienia.
 PEEK_SILENCE_MS = 280
+# Ile dźwięku SPRZED wykrycia mowy doklejamy do wypowiedzi. Silero łapie start dopiero po kilku ramkach mowy,
+# a ciche początki („no…”, „a ja…”) przy 0,32 s potrafiły się ucinać („aki”, „o i poprzedni”).
+PREROLL_CHUNKS = 16   # 16 × 32 ms ≈ 0,5 s
 PEEK_MAX_S = 3.0
 DATA = Path(__file__).parent / "data"
 
@@ -467,7 +470,7 @@ class Assistant:
                 continue
             ev = self.vad(chunk)
             if cur is None:
-                preroll = (preroll + [chunk])[-10:]
+                preroll = (preroll + [chunk])[-PREROLL_CHUNKS:]
                 if ev and "start" in ev:
                     cur = preroll[:]
                     self.seg_no += 1
