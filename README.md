@@ -519,7 +519,7 @@ Domyślnie mózg ma tylko `Read` i `WebSearch` (snippety z wyszukiwarki) plus na
 
 Sprawdzone na prawdziwym `claude -p`: po „Pozwól” `mkdir` utworzył folder, po „Odmów” folderu nie ma, a Claude odpisał, że nie będzie obchodził decyzji, i zapytał, co zrobić inaczej. Na razie tylko z Claude'em (Codex ma własny system zatwierdzeń).
 
-**Cache promptów:** mózg to jeden proces Claude Code na wiele pytań, więc stały prompt systemowy i dotychczasowa rozmowa idą z cache. Log pokazuje to przy każdej odpowiedzi: `🤖 …  (Claude: pierwsze słowo 0.8 s, całość 4.9 s, sesja, cache 93% z 21430 tok.)`. Nowa sesja (zmiana ustawień, imienia, profilu, uprawnień albo co 20 tur / 30 min) zaczyna cache od nowa.
+**Cache promptów:** mózg to jeden proces Claude Code na wiele pytań, więc stały prompt systemowy i dotychczasowa rozmowa idą z cache. Log pokazuje to przy każdej odpowiedzi: `🤖 …  (Claude: pierwsze słowo … s, całość … s, sesja, cache NN% z N tok.)`, czyli jaka część wejścia przyszła z cache. Nowa sesja (zmiana ustawień, imienia, profilu, uprawnień albo co 20 tur / 30 min) zaczyna cache od nowa.
 
 ## 🖥️ Asystent na kompie: narzędzia (MCP)
 
