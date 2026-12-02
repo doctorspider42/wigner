@@ -233,6 +233,9 @@ impl Tray {
 
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
+            // menu na oba klawisze (tak jest domyślnie w tray-icon, ale wolę to mieć jawnie); dwuklik lewym → preferencje
+            .with_menu_on_left_click(true)
+            .with_menu_on_right_click(true)
             .with_tooltip("Wigner")
             .with_icon(icon(TrayLook::Off, false))
             .build()
