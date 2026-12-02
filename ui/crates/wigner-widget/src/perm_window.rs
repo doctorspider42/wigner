@@ -15,6 +15,7 @@ impl WidgetApp {
         let pos = if shooting { [-4000.0, -4000.0] } else { [m.x - SIZE[0] - 18.0, m.y - SIZE[1] - 58.0] };
         let builder = egui::ViewportBuilder::default()
             .with_title("Wigner prosi o zgodę")
+            .with_icon(crate::app_icon())
             .with_inner_size(SIZE)
             .with_position(pos)
             .with_decorations(false)

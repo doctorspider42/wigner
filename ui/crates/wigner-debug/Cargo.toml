@@ -13,3 +13,6 @@ wigner-proto.workspace = true
 wigner-cloud = { workspace = true, features = ["egui", "assistant"] }
 log.workspace = true
 env_logger.workspace = true
+
+[build-dependencies]
+embed-resource = "3"

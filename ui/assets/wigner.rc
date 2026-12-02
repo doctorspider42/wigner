@@ -1,0 +1,2 @@
+// Ikona exe (Eksplorator, pasek zadań, Alt+Tab, skrót w menu Start). Generuje ją make_icon.py.
+1 ICON "wigner.ico"

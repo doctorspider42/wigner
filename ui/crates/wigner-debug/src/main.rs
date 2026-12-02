@@ -45,6 +45,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Wigner · debug")
+            .with_icon(app_icon())
             .with_inner_size([1500.0, 950.0])
             .with_min_inner_size([900.0, 600.0]),
         renderer: eframe::Renderer::Wgpu,
@@ -54,4 +55,9 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("wigner-debug", options, Box::new(move |cc| Ok(Box::new(app::DebugApp::new(cc, addr, demo, shot)))))
+}
+
+/// Ikona okien (pasek zadań, Alt+Tab): ta sama „Mgławica”, którą build.rs wszywa w exe.
+pub fn app_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/wigner.png")).unwrap_or_default()
 }

@@ -1,6 +1,8 @@
 <div align="center">
 
-# 👁️ Wigner
+<img src="ui/assets/wigner.png" alt="Ikona Wignera: mgławica" width="112">
+
+# Wigner
 
 **Asystent głosowy, który słucha cały czas i sam czai z kontekstu, kiedy mówisz do niego. Bez „hej Siri”.**
 
@@ -695,6 +697,8 @@ assistant.py ──► events.py ── TCP 127.0.0.1:47800, JSON lines ──�
 | [`wigner-debug`](ui/crates/wigner-debug) | okno debug (eframe) |
 | [`wigner-widget`](ui/crates/wigner-widget) | przezroczysta chmura na pulpicie + tray + preferencje |
 | [`wigner-setup`](ui/crates/wigner-setup) | instalator: 5 ekranów, chmura z pyłu jako postęp, idempotentne kroki (uv, hf, ollama, cargo); `--update` robi pull, przebudowę i restart |
+
+Ikona „Mgławica” mieszka w [`ui/assets`](ui/assets): `wigner.ico` (16–256 px, małe rozmiary rysowane osobno grubszą spiralą) i `wigner.png` dla okien egui. `build.rs` w widgecie, instalatorze i debugu wszywa ją w exe, więc łapie ją też skrót w menu Start. Po zmianie wyglądu: `.venv/Scripts/python ui/assets/make_icon.py`.
 
 `wigner-cloud` ma dwa opcjonalne featury: `egui` (klej `egui_wgpu::CallbackTrait`) i `assistant` (stan asystenta → nastrój i dźwięk). Dzięki temu debug i widget reagują identycznie, a rdzeń renderera dalej nie wie nic o oknach.
 

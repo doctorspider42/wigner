@@ -24,6 +24,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Wigner — instalator")
+            .with_icon(app_icon())
             .with_app_id("wigner-setup")
             .with_inner_size([gfx::W, gfx::H])
             .with_resizable(false)
@@ -120,4 +121,9 @@ fn headless(install: bool) -> eframe::Result {
         }
     }
     Ok(())
+}
+
+/// Ikona okien (pasek zadań, Alt+Tab): ta sama „Mgławica”, którą build.rs wszywa w exe.
+pub fn app_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/wigner.png")).unwrap_or_default()
 }

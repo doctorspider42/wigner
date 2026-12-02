@@ -144,6 +144,7 @@ impl WidgetApp {
     fn prefs_window(&self, ctx: &egui::Context) {
         let builder = egui::ViewportBuilder::default()
             .with_title("Wigner")
+            .with_icon(crate::app_icon())
             .with_inner_size([960.0, 760.0])
             .with_min_inner_size([380.0, 480.0]);
         let shooting = self.st.lock().map(|s| s.shooting).unwrap_or(false);

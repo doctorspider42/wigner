@@ -12,3 +12,6 @@ chrono.workspace = true
 env_logger.workspace = true
 cpal = "0.16"
 rfd = "0.15"
+
+[build-dependencies]
+embed-resource = "3"
