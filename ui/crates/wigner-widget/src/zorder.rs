@@ -29,6 +29,57 @@ fn hwnd(frame: &eframe::Frame) -> Option<isize> {
     }
 }
 
+#[cfg(windows)]
+unsafe fn explorer_desktop(h: windows_sys::Win32::Foundation::HWND) -> bool {
+    let mut cls = [0u16; 16];
+    // SAFETY: odczyt klasy żywego okna do bufora o podanej długości.
+    let len = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(h, cls.as_mut_ptr(), cls.len() as i32) } as usize;
+    let c = String::from_utf16_lossy(&cls[..len]);
+    c == "Progman" || c == "WorkerW"
+}
+
+/// Pulpit innej powłoki (np. wintanyl): okno bez paska tytułu, na cały monitor
+/// naszego okna, ostatnie widoczne w kolejności Z (albo podłoga wirtualnych
+/// pulpitów, pod którą parkują okna innych pulpitów). Taka powłoka sama trzyma
+/// pulpit na dnie — gdybyśmy zeszli pod niego, chmura zniknęłaby pod tapetą.
+#[cfg(windows)]
+unsafe fn shell_floor(me: windows_sys::Win32::Foundation::HWND, below: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    // SAFETY (całość): odczyt stylu, prostokątów i kolejności Z żywych okien.
+    unsafe {
+        if GetWindowLongW(below, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION {
+            return false;
+        }
+        // Podłoga wirtualnych pulpitów (wintanyl): pełnoekranowe okno narzędziowe
+        // bez aktywacji, które maluje tapetę. Pod nią leżą okna innych pulpitów —
+        // gdybyśmy zeszli niżej, nikt by chmury nie zobaczył.
+        let ex = GetWindowLongW(below, GWL_EXSTYLE) as u32;
+        let floor = ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) == (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) && ex & WS_EX_TOPMOST == 0;
+        if !floor {
+            let mut next = GetWindow(below, GW_HWNDNEXT);
+            let mut n = 0;
+            while !next.is_null() && n < 4000 {
+                // pod pulpitem powłoki może jeszcze leżeć pulpit explorera — to nadal dno
+                if IsWindowVisible(next) != 0 && IsIconic(next) == 0 && !explorer_desktop(next) {
+                    return false; // pod nim jeszcze coś jest: to nie dno
+                }
+                next = GetWindow(next, GW_HWNDNEXT);
+                n += 1;
+            }
+        }
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetMonitorInfoW(MonitorFromWindow(me, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 || GetWindowRect(below, &mut r) == 0 {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    }
+}
+
 impl WinTweaks {
     /// Co ~0,5 s: okno na spód stosu (tylko warstwa „na pulpicie”).
     pub fn keep_at_bottom(&mut self, frame: &eframe::Frame) {
@@ -52,7 +103,7 @@ impl WinTweaks {
                     let mut cls = [0u16; 16];
                     let len = GetClassNameW(below, cls.as_mut_ptr(), cls.len() as i32) as usize;
                     let c = String::from_utf16_lossy(&cls[..len]);
-                    c == "Progman" || c == "WorkerW"
+                    c == "Progman" || c == "WorkerW" || shell_floor(h as _, below)
                 };
                 if desktop {
                     return;
