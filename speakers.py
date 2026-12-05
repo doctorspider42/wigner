@@ -211,10 +211,17 @@ def tag_prompt(transcript: str, untagged: list[int], roster: dict[int, str], sil
     return ("Cicha aktualizacja, NIE wypowiedź do Ciebie — nic z tego nie zostanie powiedziane na głos.\n\n"
             f"Ostatnie 90 s transkrypcji:\n{transcript}\n\n"
             f"Głosy bez imion: {', '.join(f'głos {n}' for n in untagged)}. Znani: {known}.\n"
-            "Jeśli z rozmowy da się rozsądnie ustalić, kto jest kim (ktoś się przedstawił, ktoś przedstawił "
-            "kogoś i zaraz potem odezwał się nowy głos, ktoś zwrócił się do kogoś po imieniu, a ten "
-            "odpowiedział), odpowiedz WYŁĄCZNIE tagami [OSOBA <numer> = <imię>], każdy w osobnej linii. "
-            f"Jeśli się nie da albo nie jesteś pewien — odpowiedz dokładnie {silent}.")
+            "Oceń KAŻDY głos bez imienia osobno. Imię da się ustalić, gdy np.:\n"
+            "- ten głos sam się przedstawił („jestem Kasia”, „mam na imię…”),\n"
+            "- ktoś zapowiedział osobę („jest ze mną Józef”), a zaraz potem odezwał się nowy, nieznany głos "
+            "(przywitał się, odpowiedział) — to najpewniej ta zapowiedziana osoba,\n"
+            "- ktoś zwrócił się do kogoś po imieniu, a ten głos od razu odpowiedział.\n"
+            "NIE taguj, gdy: imię padło o kimś nieobecnym albo w przyszłości („Józef zaraz przyjdzie”, „dzwonił "
+            "Marek”) — nowy głos to wtedy niekoniecznie ta osoba; ktoś przedstawia się w telewizji, radiu, filmie "
+            "albo nagraniu (prezenter, lektor, „zapraszam na wiadomości”) — to nie człowiek w pokoju.\n"
+            "Dla każdego głosu, którego imię da się tak ustalić, podaj tag [OSOBA <numer> = <imię>], każdy w osobnej "
+            "linii — także gdy pozostałych głosów nie da się ustalić. Odpowiadasz WYŁĄCZNIE tagami. "
+            f"Jeśli nie da się ustalić żadnego — odpowiedz dokładnie {silent}.")
 
 
 def system_prompt(owner: str = "") -> str:
@@ -234,7 +241,8 @@ def system_prompt(owner: str = "") -> str:
 
 # Ciche tagowanie idzie OSOBNYM, jednorazowym wywołaniem, obok sesji mózgu: bez jego zamka (nie blokuje
 # odpowiedzi), bez zdarzeń brain_* (kula w widgecie nie „myśli” od samego „cześć”) i bez zjadania tur sesji.
-# Zadanie jest proste, więc mały model bez narzędzi i bez domyślnego promptu Claude Code wystarcza.
+# Zadanie jest proste, więc mały model bez narzędzi i bez domyślnego promptu wystarcza — Haiku przez claude -p
+# albo gpt-6-luna przez codex exec, zależnie od tego, na czym chodzi mózg.
 TAG_MODEL = "haiku"
 TAG_TIMEOUT_S = 60
 TAG_SYSTEM = ("Jesteś modułem asystenta głosowego, który przypisuje imiona głosom z transkrypcji rozmowy w pokoju. "
@@ -248,19 +256,53 @@ def parse_tags(text: str) -> list[tuple[int, str]]:
     return [(int(n), name.strip()) for n, name in TAG_RE.findall(text)]
 
 
-def ask_tags(prompt: str, cwd: Path, env: dict | None = None, model: str = TAG_MODEL) -> tuple[list[tuple[int, str]], str]:
-    """Jednorazowe `claude -p` (bez narzędzi, bez MCP, bez ustawień użytkownika). Zwraca (tagi, surowa odpowiedź)."""
-    exe = shutil.which("claude")
+# Na 6 scenkach (przedstawienie, zapowiedź + „siema”, po imieniu, TV w tle, imię nieobecnego, samo „cześć”):
+# gpt-6-sol 6/6 w ~4-5 s, Haiku 5/6 (raz za ostrożny), gpt-6-luna myliła się już na pierwszym zdaniu.
+CODEX_TAG_MODELS = ("gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna")
+CODEX_TAG_MODEL = CODEX_TAG_MODELS[0]
+
+
+def ask_tags(prompt: str, cwd: Path, env: dict | None = None, model: str | None = None,
+             engine: str = "claude") -> tuple[list[tuple[int, str]], str]:
+    """Jednorazowe wywołanie bez narzędzi i bez MCP. `engine` = „claude” (`claude -p`, Haiku) albo
+    „codex” (`codex exec`, gpt-6-luna, sandbox tylko do odczytu, bez config.toml). Zwraca (tagi, surowa odpowiedź).
+    Brak CLI danego silnika => FileNotFoundError."""
+    exe = shutil.which(engine)
     if not exe:
-        raise FileNotFoundError("brak claude CLI")
+        raise FileNotFoundError(f"brak {engine} CLI")
     env = dict(env or os.environ)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if engine == "codex":
+        import tempfile
+        fd, out_path = tempfile.mkstemp(prefix="wigner-tags-", suffix=".txt")
+        os.close(fd)
+        try:
+            # prompt przez stdin („-”): bez limitu długości linii poleceń Windows; odpowiedź z -o (sam tekst)
+            r = subprocess.run(
+                [exe, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "-s", "read-only",
+                 "-m", model or CODEX_TAG_MODEL, "-c", 'model_reasoning_effort="low"', "--color", "never",
+                 "-o", out_path, "-"],
+                input=TAG_SYSTEM + "\n\n" + prompt, capture_output=True, text=True, encoding="utf-8",
+                timeout=TAG_TIMEOUT_S, cwd=str(cwd), env=env, creationflags=flags)
+            out = Path(out_path).read_text(encoding="utf-8", errors="replace").strip()
+        finally:
+            Path(out_path).unlink(missing_ok=True)
+        if r.returncode != 0 and not out:
+            raise RuntimeError(f"codex exec: {(r.stderr or r.stdout or '').strip()[-200:]}")
+        return parse_tags(out), out
     env["MAX_THINKING_TOKENS"] = "0"
     r = subprocess.run(
-        [exe, "-p", prompt, "--model", model, "--system-prompt", TAG_SYSTEM, "--tools", "", "--strict-mcp-config",
-         "--disable-slash-commands", "--setting-sources", "project", "--no-session-persistence", "--output-format", "text"],
+        [exe, "-p", prompt, "--model", model or TAG_MODEL, "--system-prompt", TAG_SYSTEM, "--tools", "",
+         "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "project", "--no-session-persistence",
+         "--output-format", "text"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=TAG_TIMEOUT_S,
-        cwd=str(cwd), env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        cwd=str(cwd), env=env, creationflags=flags)
     out = (r.stdout or "").strip()
     if r.returncode != 0 and not out:
         raise RuntimeError(f"claude -p: {(r.stderr or '').strip()[:200]}")
     return parse_tags(out), out
+
+
+def tag_engines(brain_kind: str) -> list[str]:
+    """Kolejność silników tagowania: najpierw ten, na którym chodzi mózg (to konto na pewno działa), potem drugi."""
+    return ["codex", "claude"] if brain_kind == "codex" else ["claude", "codex"]

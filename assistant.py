@@ -1388,18 +1388,30 @@ class Assistant:
             prompt = speakers.tag_prompt(Transcript.fmt(self.store.since(90)), unt, roster, brain.SILENT,
                                          brain.load_profile().get("name") or "")
             t0 = time.perf_counter()
-            tags, raw = speakers.ask_tags(prompt, DATA, brain._clean_env())
+            for engine in speakers.tag_engines(self.session.kind):
+                try:
+                    model = None
+                    if engine == "codex":   # pierwszy z listy, który to konto ma (lista z app-servera), inaczej model mózgu
+                        model = next((m for m in speakers.CODEX_TAG_MODELS if m in self.codex_models),
+                                     self.session.model if self.session.kind == "codex" else None)
+                    tags, raw = speakers.ask_tags(prompt, DATA, brain._clean_env(), engine=engine, model=model)
+                    break
+                except FileNotFoundError:
+                    continue
+            else:
+                raise FileNotFoundError("ani claude, ani codex CLI")
             self.tagged_keys.add(key)
-            events.bus.emit("speaker_tagging", untagged=unt, prompt=prompt, reply=raw,
+            events.bus.emit("speaker_tagging", engine=engine, untagged=unt, prompt=prompt, reply=raw,
                             secs=round(time.perf_counter() - t0, 2))
             log("👥", f"w tle: kto jest kim (bez imion: {', '.join(map(str, unt))}) → "
                       f"{', '.join(f'głos {n} = {name}' for n, name in tags) or 'nie wiadomo'}  "
-                      f"[{speakers.TAG_MODEL}, {time.perf_counter() - t0:.1f} s]")
+                      f"[{model or (speakers.TAG_MODEL if engine == 'claude' else speakers.CODEX_TAG_MODEL)}, "
+                      f"{time.perf_counter() - t0:.1f} s]")
             for n, name in tags:
                 if self.speakers.roster().get(n) != name:
                     self.tag_person(n, name)
         except FileNotFoundError:
-            self.tagged_keys.add(key)   # bez claude CLI (np. sam Codex) — imiona nada mózg w zwykłych odpowiedziach
+            self.tagged_keys.add(key)   # bez obu CLI — imiona nada mózg w zwykłych odpowiedziach
         except Exception as e:  # noqa: BLE001
             log("💥", f"tagowanie mówców: {type(e).__name__}: {e}")
         finally:

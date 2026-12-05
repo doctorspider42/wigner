@@ -392,14 +392,14 @@ segment z VAD ─┬─► Whisper ───────────────
                └─► 👥 Nemotron 3 Diarization (strumień) ─► kto ┴─► „Józef (głos 2): siema, co tam?”
                    pamięć głosów między wypowiedziami          │
                                                                                ▼
-               przedstawienie / powitanie + głos bez imienia ─► 🤫 Haiku w tle, obok mózgu
+               przedstawienie / powitanie + głos bez imienia ─► 🤫 Haiku / gpt-6-sol w tle
                                                                  → [OSOBA 2 = Józef]
 ```
 
 - **Model**: [NVIDIA Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) (100M, do 8 osób, licencja OpenMDW 1.1). Siedzi w osobnym procesie [diar_server.py](diar_server.py) (venv `.venv-diar`, HTTP `127.0.0.1:47802`). Asystent wysyła mu każdy segment mowy, ten sam co Whisperowi. Serwer skleja segmenty w jeden ciągły strumień i karmi nim model kawałek po kawałku, z pamięcią mówców (*speaker cache*). Dzięki temu „głos 2” za godzinę to dalej Józef.
 - **Równolegle z Whisperem**: diaryzacja leci w osobnym wątku w tym samym czasie co rozpoznawanie mowy, więc odpowiedź nie czeka na nią ani chwili dłużej.
 - **Zmiana mówcy w środku segmentu**: szybka wymiana zdań bez pauzy („— Idziemy? — No.”) wpada do VAD jako jedna wypowiedź. Model rozdziela ją co do dziesiątych sekundy, a kawałki Whispera (z czasami) trafiają do bufora jako osobne linie, każda ze swoim mówcą.
-- **Imiona daje model językowy, nie regex**: bramka nie przepuściłaby „siema” (to nie polecenie), więc gdy padnie przedstawienie albo powitanie, a w ostatnich 90 s mówi głos bez imienia, asystent pyta **w tle** osobny, jednorazowy `claude -p` na Haiku (bez narzędzi, bez MCP, bez domyślnego promptu Claude Code), kto jest kim. Wraca same `[OSOBA 2 = Józef]` albo `[CISZA]`. To wywołanie idzie obok sesji mózgu: nie bierze jej zamka, więc odpowiedzi nie czekają, kula w widgecie nie „myśli” od samego „cześć”, a sesja nie traci tur. Mózg zna ten sam tag z promptu systemowego, więc może nadać albo poprawić imię w zwykłej odpowiedzi, a `[OSOBA 2 = -]` zapomina. Bez `claude` CLI (np. przy samym Codexie) tagowania w tle nie ma, imiona nadaje wtedy tylko mózg w odpowiedziach.
+- **Imiona daje model językowy, nie regex**: bramka nie przepuściłaby „siema” (to nie polecenie), więc gdy padnie przedstawienie albo powitanie, a w ostatnich 90 s mówi głos bez imienia, asystent pyta **w tle** osobny, jednorazowy model, kto jest kim. Mózg na Claudzie: `claude -p` na Haiku (bez narzędzi, bez MCP, bez domyślnego promptu Claude Code). Mózg na Codexie: `codex exec` na gpt-6-sol (sandbox tylko do odczytu, bez `config.toml`, sesja ulotna). Jak brakuje jednego CLI, bierze drugie. Wraca same `[OSOBA 2 = Józef]` albo `[CISZA]`. To wywołanie idzie obok sesji mózgu: nie bierze jej zamka, więc odpowiedzi nie czekają, kula w widgecie nie „myśli” od samego „cześć”, a sesja nie traci tur. Mózg zna ten sam tag z promptu systemowego, więc może nadać albo poprawić imię w zwykłej odpowiedzi, a `[OSOBA 2 = -]` zapomina. Bez obu CLI tagowania w tle nie ma, imiona nadaje wtedy tylko mózg w odpowiedziach.
 - **Mózg widzi imiona**: transkrypcja dla mózgu ma `Spider (głos 1): …`, `Józef (głos 2): …`, `głos 3: …` zamiast samego „człowiek”. Może więc odpowiedzieć „Józef, jest czternasta dwadzieścia pięć”, kiedy Spider prosi „powiedz Józefowi, która godzina”, i pamięta, kto o co prosił.
 - **Restart**: imiona są w `data/speakers.json`, per „epoka” serwera. Asystent może się restartować do woli, a numery głosów i imiona zostają. Restart **serwera** (albo `POST /reset`) to nowa numeracja, więc stare imiona dostają dopisek „(wcześniej)”.
 - **Bez serwera wszystko działa jak dawniej** (każdy to „człowiek”). Asystent co 30 s sprawdza, czy serwer wstał, i wtedy sam włącza mówców, łącznie z nową sesją mózgu.
@@ -411,8 +411,8 @@ Zmierzone na RTX 2070 (fp16, tryb `low_latency`), na syntetycznej rozmowie trzec
 | głos przypisany do wypowiedzi | **6/6**, Spider po dwóch cudzych zdaniach dalej jest głosem 1 |
 | zmiana mówcy w sklejonym segmencie | **3/3** |
 | diaryzacja segmentu 1,5–4,4 s | 165–440 ms (równolegle z Whisperem) |
-| imiona z tagowania w tle (Haiku) | **3/3**: Spider, Józef po „siema, siema, co tam?”, Kasia; 5–6 s, nic nie blokuje |
-| bez podstaw do imienia („cześć”, „Józef zaraz przyjdzie”) | **[CISZA]**, nic nie zmyśla |
+| imiona z tagowania w tle, rozmowa trzech głosów | **3/3** i gpt-6-sol, i Haiku: Spider, Józef po „siema, siema, co tam?”, Kasia; 4–6 s, nic nie blokuje |
+| 6 scenek: przedstawienie, zapowiedź + „siema”, dwie osoby naraz, „Kaśka, podasz…?”, oraz bez podstaw: samo „cześć”, „Józef zaraz przyjdzie”, lektor z TV | gpt-6-sol **6/6**, Haiku **5/6** (raz za ostrożny, nic nie zmyślił), gpt-6-luna odpadła |
 
 ```powershell
 py -3.12 -m venv .venv-diar
