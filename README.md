@@ -579,6 +579,7 @@ Mózg (Claude albo Codex) dostaje **własny serwer narzędzi** [pc_tools.py](pc_
 | `clipboard`, `type_text` | schowek (odczyt/wstaw), wpisanie tekstu w aktywne okno |
 | `note`, `open_folder`, `find_files` | listy w `data/notes/` (zakupy, notatki, do zrobienia…), foldery (pobrane, dokumenty…), szukanie plików po nazwie |
 | **`reminder`** | przypomnienia na godzinę / dzień, **cykliczne** (codziennie, w dni robocze, co tydzień), lista, usuwanie. Przeżywają restart |
+| **`watch_words`**, **`standing_order`** | **zlecenia na rozmowie nie do Wignera**: strażnik słów (regex albo `@wulgaryzmy`) i cykliczne zlecenie dla małego modelu w tle, wiersze do .xlsx / .csv / .txt. Szczegóły niżej ⬇️ |
 | **`look_at_screen`** | **widzi ekran**: zrzut aktywnego okna / monitora / wszystkich monitorów, pomniejszony do 1568 px, JPEG, wraca do mózgu jako obraz MCP |
 | **`office`** | **Excel i Word bez okna i bez focusu**: czytanie, wpisywanie (z formułami), czyszczenie, nowe arkusze i pliki, zamiana tekstu w Wordzie. Szczegóły niżej ⬇️ |
 | **`powershell`** | **dowolne polecenie**, gdy nie ma gotowego narzędzia |
@@ -627,6 +628,22 @@ Sprawdzone: Opus dostał zadanie „najedź na zegar i powiedz, która godzina�
 
 „Przypomnij mi jutro o dziewiątej, żeby zadzwonić do mamy” → narzędzie `reminder` → [data/reminders.json](reminders.py). Minutniki z tagu `[MINUTNIK …]` lądują w tym samym pliku, więc wyłączenie asystenta ich nie kasuje. Wątek w asystencie co sekundę sprawdza, co wybiło, i mówi to na głos („Przypomnienie: …”, „Minutnik: makaron. Czas minął.”). Jak asystent był wyłączony, po starcie powie **„Przegapione przypomnienie z 9:00: …”**. Cykliczne przesuwają się na następny termin, a jeśli komputer leżał kilka dni, doganiają teraźniejszość zamiast wystrzelić serią. Lista z odliczaniem i 🗑 jest w preferencjach widgetu i w oknie debug.
 
+### 🤬 „Zapisuj wszystkie przekleństwa”, czyli zlecenia na rozmowie, która nie jest do Wignera
+
+Bramka basala słusznie uznaje „kurwa mać” za zdanie nie do asystenta, więc mózg nigdy go nie widzi. Zlecenie „zapisuj w Excelu każdy wulgaryzm” obiecane zwykłym mózgiem po prostu by nie działało. Dlatego idzie ono **obok bramki** ([standing.py](standing.py)), na dwa sposoby:
+
+| | 👂 strażnik słów (`watch_words`) | 📋 stałe zlecenie (`standing_order`) |
+|---|---|---|
+| kiedy | przy **każdej** usłyszanej linii, jeszcze przed bramką | co N minut (2–40), tylko gdy padło coś nowego |
+| czym | wzorzec: regex albo gotowy zestaw `@wulgaryzmy` | mały model w tle (Haiku przez `claude -p` albo gpt-6-sol przez `codex exec`), jak tagowanie mówców |
+| co widzi | jedną linię | transkrypcję **od poprzedniego przebiegu** (znacznik `last_t`, więc nic nie wypada i nic się nie dubluje) |
+| koszt | zero, wiersz w pliku po ~1 s | jedno wywołanie na przebieg, nic w ciszy |
+| do czego | „zapisuj przekleństwa”, „licz, ile razy pada «w sumie»” | „notuj pomysły na prezenty”, „wypisuj zadania z narady” |
+
+Mózg sam wybiera narzędzie i zapisuje je w `data/watchers.json` / `data/orders.json`. Asystent przeładowuje je po zmianie pliku, bez restartu. Wiersze trafiają do **.xlsx** (przez `office`, w tle, także do skoroszytu otwartego u ciebie, pod ostatnim zajętym wierszem), **.csv** albo **.txt**. Zapisy idą przez jeden wątek z kolejką: kilka przekleństw z jednego zdania to jedno otwarcie pliku, a Excel z otwartym oknem dialogowym dostaje ponowną próbę za 20 s. Zestaw `@wulgaryzmy` łapie rdzenie z odmianami i przedrostkami („zajebisty”, „spierdalaj”, „chujowym”), ale nie „duplikat”, „principal” ani „Kurdystan”. Tekst od `=`/`-` nie zamienia się w formułę.
+
+Test bez asystenta: `python tools/test_standing.py` (zdania-pułapki + prawdziwe zlecenie na Haiku: z rozmowy o urodzinach wyciąga „słuchawki do biegania” i „kurs sushi” dla Marka w ~5 s).
+
 ### 👀 Co mam na ekranie?
 
 „Co to za błąd?”, „przeczytaj mi to”, „co tu jest?” → `look_at_screen` robi zrzut aktywnego okna (bez niewidzialnej ramki cienia, z prawdziwymi pikselami przy skalowaniu DPI) i oddaje go jako `{"type": "image"}` w wyniku MCP. Claude i Codex widzą obraz, a odpowiedź jest krótka i na głos. Zmierzone: ~3,6 s na całą turę z patrzeniem (Claude Sonnet), ~5 s na Codexie. Zrzut nie zostaje na dysku. `screenshot` jest osobny i zapisuje plik do Obrazy/Wigner.
@@ -637,7 +654,7 @@ Sprawdzone: Opus dostał zadanie „najedź na zegar i powiedz, która godzina�
 
 - **Plik otwarty u ciebie** w Excelu/Wordzie → edycja w twojej instancji, zmiana pojawia się na żywo, a okno się nie aktywuje. `save=false` zostawia zmianę niezapisaną (widzisz ją i sam decydujesz). Instancję łapie po oknach (`XLMAIN`→`EXCEL7`, `OpusApp`→`_WwG`, `AccessibleObjectFromWindow`), bo `GetActiveObject` zawodzi: Excel rejestruje się w ROT dopiero po pierwszej utracie focusu i przy kilku instancjach widać tylko jedną. Zapasowo moniker pliku w ROT.
 - **Plik zamknięty** → osobna, **ukryta** instancja Office z wyłączonymi makrami (`AutomationSecurity` = force disable), alertami i aktualizacją linków. Po wywołaniu zamyka swoje pliki i wychodzi, ale tylko jeśli to na pewno jej własna, niewidoczna i pusta instancja. Gdyby `CreateObject` podpiął się pod twojego Office, narzędzie nic nie rusza.
-- **Excel:** `info` (arkusze i zakresy), `read` (zakres albo cały używany, `formulas=true` pokazuje formuły), `write` (komórka startowa + lista wierszy, `=` na początku to formuła), `clear`, `add_sheet`, `create`. **Word:** `info`, `read`, `replace` (wszystkie wystąpienia), `append`, `create`. `create` nigdy nie nadpisuje istniejącego pliku.
+- **Excel:** `info` (arkusze i zakresy), `read` (zakres albo cały używany, `formulas=true` pokazuje formuły), `write` (komórka startowa + lista wierszy, `=` na początku to formuła), `append` (wiersze pod ostatnim zajętym, nagłówek dla pustego arkusza), `clear`, `add_sheet`, `create`. **Word:** `info`, `read`, `replace` (wszystkie wystąpienia), `append`, `create`. `create` nigdy nie nadpisuje istniejącego pliku.
 - Zmierzone: ~3–4 s na wywołanie w tle (sam start ukrytego Excela/Worda); na pliku otwartym u ciebie szybciej, bo nic nie startuje. Okno z focusem przed i po: to samo.
 
 ```powershell
@@ -780,6 +797,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `tts_start` → `tts_end` | `text` |
 | `timer` / `timer_ring` | `secs`, `what` / `what`, `id`, `kind`, `late_s` |
 | `reminders` | `items[{id,text,due,repeat,kind,label}]`, po każdej zmianie pliku (sticky) |
+| `watch_hit` / `standing_order` | `name`, `file`, `rows` / `id`, `name`, `engine`, `prompt`, `reply`, `rows`, `secs` |
 | `situation` | `text` (puste = brak), `until`, `since`, `actions[{phrases,keys}]` — sytuacja od mózgu (sticky) |
 | `profile` | `name`, `about`, `style`, `tone`, `enthusiasm`, `length`, `address` — Personalizacja (sticky) |
 | `perm_request` → `perm_done` | `id`, `tool`, `title`, `detail`, `note`, `always`, `timeout_s` → `id`, `decision`, `via` |
@@ -868,6 +886,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 | [takeover.py](takeover.py) | nakładka „Wigner steruje komputerem”: świecąca ramka, stop klikiem albo Esc (hooki niskiego poziomu) |
 | [integrations.py](integrations.py) | integracje z UI: gotowce (Pamięć, Pliki, Home Assistant) i własne serwery MCP → `data/mcp_servers.json`, bez sekretów w UI |
 | [reminders.py](reminders.py) | przypomnienia i minutniki w `data/reminders.json`: terminy, powtarzanie, zapis atomowy |
+| [standing.py](standing.py) · [tools/test_standing.py](tools/test_standing.py) | strażnicy słów i stałe zlecenia na rozmowie nie do Wignera, zapis wierszy do .xlsx / .csv / .txt |
 | [mcp_servers.example.json](mcp_servers.example.json) | przykład własnych serwerów MCP → skopiuj do `data/mcp_servers.json` |
 | [hue.py](hue.py) | Philips Hue: wyszukiwanie mostka, parowanie, pokoje/lampy, kolory → tag `[ŚWIATŁO …]` |
 | [tools/make_dialog.py](tools/make_dialog.py) · [tools/test_diar.py](tools/test_diar.py) · [tools/test_tagging.py](tools/test_tagging.py) | rozmowa kilku głosów z Supertonica → diaryzacja na pliku → imiona od prawdziwego mózgu |
@@ -914,6 +933,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - [x] Philips Hue: zgaś / zapal / kolor / jasność głosem
 - [x] narzędzia na kompie (MCP): media, okna, programy, system, schowek, notatki, pełny PowerShell — z głosowym potwierdzaniem rzeczy nieodwracalnych
 - [x] przypomnienia na godzinę / cykliczne, trwałe, z „przegapionymi” po starcie
+- [x] zlecenia na rozmowie nie do Wignera: strażnik słów (`@wulgaryzmy` → Excel) i stałe zlecenia dla małego modelu w tle
 - [x] rozumienie ekranu: „co to za błąd?” → zrzut jako obraz do mózgu
 - [x] własne serwery MCP z pliku, ze stanem i przełącznikiem w UI
 - [x] 6 stylów animacji: chmura, Knight Rider (z głosem KITT-a), orb, halo, fala, galaktyka

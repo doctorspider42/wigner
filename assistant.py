@@ -29,6 +29,7 @@ import integrations
 import reminders
 import situation
 import speakers
+import standing
 import perms
 import events
 import gate
@@ -420,6 +421,10 @@ class Assistant:
         self.speakers_checked = 0.0
         self.who_prefix = ""
         self.tagged_keys: set = set()
+        self.heard_lines: list[gate.Line] = []
+        self.writer = standing.Writer(log)
+        self.watchers: list[tuple[dict, re.Pattern]] = []
+        self.watchers_mtime = None
         Transcript.human_label = staticmethod(self.speakers.label)
         brain.EXTRA_PROMPTS.append(self.speakers_prompt)
         if h := self.speakers.health():
@@ -633,6 +638,7 @@ class Assistant:
             self.perm_resolve(next(iter(self.perm_pending)), d, via="głosem")
             return
         line = self.add_heard(text, diar.get("turns"))
+        self.watch_heard(self.heard_lines)
         self.maybe_tag_speakers()
         sit = self.situations.get()
         # Sytuacja z szybkimi akcjami (np. prezentacja): całe zdanie to przygotowana fraza („dalej”) =>
@@ -1323,12 +1329,14 @@ class Assistant:
             if turns is None and self.speakers.last_err and self.speakers_checked < time.time() - 30:
                 log("👥", f"diaryzacja nie odpowiedziała ({self.speakers.last_err[:80]}) — ta wypowiedź bez mówcy")
                 self.speakers_checked = time.time()
-            return self.store.add(text)
+            self.heard_lines = [self.store.add(text)]
+            return self.heard_lines[0]
         pieces = speakers.split_by_speaker(getattr(transcribe, "last_parts", []), turns) or [(turns[0].slot, text)]
         now = time.time()
         lines = [self.store.add(piece, who=speakers.who_for(epoch, slot) if slot is not None else "mikrofon",
                                 t=now - (len(pieces) - 1 - i) * 0.001)
                  for i, (slot, piece) in enumerate(pieces)]
+        self.heard_lines = lines
         labels = [self.speakers.label(l.who) for l in lines]
         events.bus.emit("speaker_turns", parts=[{"who": lb, "text": l.text} for lb, l in zip(labels, lines)],
                         turns=[[round(t.start, 2), round(t.end, 2), t.slot + 1] for t in turns])
@@ -1376,6 +1384,20 @@ class Assistant:
         self.tagging = True
         threading.Thread(target=self.tag_speakers, args=(key, unt), daemon=True, name="tag-speakers").start()
 
+    def ask_background(self, prompt: str, system: str) -> tuple[str, str, str]:
+        """Jednorazowe wywołanie małego modelu obok sesji mózgu (tagowanie mówców, stałe zlecenia): najpierw silnik,
+        na którym chodzi mózg (to konto na pewno działa), potem drugi. Zwraca (odpowiedź, silnik, model)."""
+        for engine in speakers.tag_engines(self.session.kind):
+            model = speakers.TAG_MODEL
+            if engine == "codex":   # pierwszy z listy, który to konto ma (lista z app-servera), inaczej model mózgu
+                model = next((m for m in speakers.CODEX_TAG_MODELS if m in self.codex_models),
+                             self.session.model if self.session.kind == "codex" else speakers.CODEX_TAG_MODEL)
+            try:
+                return speakers.ask_once(prompt, system, DATA, brain._clean_env(), engine=engine, model=model), engine, model
+            except FileNotFoundError:
+                continue
+        raise FileNotFoundError("ani claude, ani codex CLI")
+
     def tag_speakers(self, key: tuple, unt: list[int]):
         """Osobne, jednorazowe wywołanie małego modelu obok sesji mózgu: nie bierze jej zamka (odpowiedzi
         nie czekają), nie emituje brain_* (kula nie „myśli” od samego „cześć”) i nie zjada tur sesji."""
@@ -1388,25 +1410,14 @@ class Assistant:
             prompt = speakers.tag_prompt(Transcript.fmt(self.store.since(90)), unt, roster, brain.SILENT,
                                          brain.load_profile().get("name") or "")
             t0 = time.perf_counter()
-            for engine in speakers.tag_engines(self.session.kind):
-                try:
-                    model = None
-                    if engine == "codex":   # pierwszy z listy, który to konto ma (lista z app-servera), inaczej model mózgu
-                        model = next((m for m in speakers.CODEX_TAG_MODELS if m in self.codex_models),
-                                     self.session.model if self.session.kind == "codex" else None)
-                    tags, raw = speakers.ask_tags(prompt, DATA, brain._clean_env(), engine=engine, model=model)
-                    break
-                except FileNotFoundError:
-                    continue
-            else:
-                raise FileNotFoundError("ani claude, ani codex CLI")
+            raw, engine, model = self.ask_background(prompt, speakers.TAG_SYSTEM)
+            tags = speakers.parse_tags(raw)
             self.tagged_keys.add(key)
             events.bus.emit("speaker_tagging", engine=engine, untagged=unt, prompt=prompt, reply=raw,
                             secs=round(time.perf_counter() - t0, 2))
             log("👥", f"w tle: kto jest kim (bez imion: {', '.join(map(str, unt))}) → "
                       f"{', '.join(f'głos {n} = {name}' for n, name in tags) or 'nie wiadomo'}  "
-                      f"[{model or (speakers.TAG_MODEL if engine == 'claude' else speakers.CODEX_TAG_MODEL)}, "
-                      f"{time.perf_counter() - t0:.1f} s]")
+                      f"[{model}, {time.perf_counter() - t0:.1f} s]")
             for n, name in tags:
                 if self.speakers.roster().get(n) != name:
                     self.tag_person(n, name)
@@ -1568,6 +1579,77 @@ class Assistant:
         self.stop_speaking.set()
         getattr(self, "active_session", self.session).interrupt()
         events.bus.emit("interrupted", why=f"stop sterowania: {why}", played=" ".join(self.played))
+
+    # --- strażnicy słów i stałe zlecenia (standing.py; data/watchers.json i data/orders.json piszą też narzędzia mózgu)
+    def watch_heard(self, lines: list[gate.Line]):
+        """Każda usłyszana linia, PRZED bramką: trafienia strażników = wiersze w plikach (zapis w tle)."""
+        try:
+            m = standing.WATCHERS.stat().st_mtime if standing.WATCHERS.exists() else 0
+            if m != self.watchers_mtime:
+                self.watchers_mtime = m
+                self.watchers = []
+                for w in standing.load_watchers():
+                    try:
+                        self.watchers.append((w, standing.compile_pattern(w["pattern"])))
+                    except ValueError as e:
+                        log("❓", f"Strażnik {w.get('name')}: {e}")
+                if self.watchers:
+                    log("👂", "Strażnicy: " + ", ".join(f"{w['name']} → {Path(w['file']).name}" for w, _ in self.watchers))
+            for w, pat in self.watchers:
+                rows = []
+                for line in lines:
+                    who = self.speakers.name_of(line.who) or self.speakers.label(line.who)
+                    rows += [standing.watcher_row(w["columns"], line.t, word, line.text, who)
+                             for word in standing.matches(pat, line.text)]
+                if rows:
+                    log("👂", f"{w['name']}: {', '.join(r[w['columns'].index('slowo')] if 'slowo' in w['columns'] else '?' for r in rows)}")
+                    events.bus.emit("watch_hit", name=w["name"], file=w["file"], rows=rows)
+                    self.writer.put(w["file"], [standing.COLUMNS[c] for c in w["columns"]], rows)
+        except Exception as e:  # noqa: BLE001 — strażnik nigdy nie psuje słuchania
+            log("💥", f"Strażnicy: {type(e).__name__}: {e}")
+
+    def _orders_loop(self):
+        """Co 15 s: które stałe zlecenie wybiło. Jedno naraz, każde w swoim wątku (nie blokuje przypomnień)."""
+        running: set[str] = set()
+
+        def run(o: dict):
+            try:
+                self.run_order(o)
+            finally:
+                running.discard(o["id"])
+
+        while True:
+            time.sleep(15)
+            try:
+                now = time.time()
+                for o in standing.load_orders():
+                    if o["next_t"] <= now and o["id"] not in running and not running:
+                        running.add(o["id"])
+                        threading.Thread(target=run, args=(o,), daemon=True, name="standing-order").start()
+            except Exception as e:  # noqa: BLE001
+                log("💥", f"Stałe zlecenia: {e}")
+
+    def run_order(self, o: dict):
+        now = time.time()
+        lines = [l for l in self.store.since(self.store.retention) if l.t > o["last_t"]]
+        if not any(l.who != "asystent" for l in lines):
+            standing.update_order(o["id"], next_t=now + o["every_min"] * 60)
+            return
+        upto = lines[-1].t
+        try:
+            t0 = time.perf_counter()
+            prompt = standing.order_prompt(o, Transcript.fmt(lines))
+            raw, engine, model = self.ask_background(prompt, standing.ORDER_SYSTEM)
+            rows = standing.parse_rows(raw, len(o["columns"]))
+            events.bus.emit("standing_order", id=o["id"], name=o["name"], engine=engine, prompt=prompt, reply=raw,
+                            rows=len(rows), secs=round(time.perf_counter() - t0, 2))
+            log("📋", f"Zlecenie „{o['name']}”: {len(lines)} linii → {len(rows)} wierszy [{model}, {time.perf_counter() - t0:.1f} s]")
+            self.writer.put(o["file"], o["columns"], rows)
+            standing.update_order(o["id"], last_t=upto, next_t=now + o["every_min"] * 60,
+                                  runs=o.get("runs", 0) + 1, rows=o.get("rows", 0) + len(rows))
+        except Exception as e:  # noqa: BLE001 — znacznik zostaje, ten sam kawałek pójdzie za minutę
+            log("💥", f"Zlecenie „{o['name']}”: {type(e).__name__}: {str(e)[:200]}")
+            standing.update_order(o["id"], next_t=now + 60)
 
     # --- przypomnienia (data/reminders.json — piszą też narzędzia mózgu)
     MISSED_S = 120   # spóźnione bardziej niż o tyle = „przegapione” (asystent był wyłączony)
@@ -2079,6 +2161,7 @@ def main():
     a.emit_brain()
     threading.Thread(target=a._voice_watch, daemon=True, name="voice-watch").start()
     threading.Thread(target=a._reminder_loop, daemon=True, name="reminders").start()
+    threading.Thread(target=a._orders_loop, daemon=True, name="standing-orders").start()
     a.emit_mcp()
     a.emit_hue()
     try:

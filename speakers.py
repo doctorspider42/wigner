@@ -264,9 +264,16 @@ CODEX_TAG_MODEL = CODEX_TAG_MODELS[0]
 
 def ask_tags(prompt: str, cwd: Path, env: dict | None = None, model: str | None = None,
              engine: str = "claude") -> tuple[list[tuple[int, str]], str]:
-    """Jednorazowe wywołanie bez narzędzi i bez MCP. `engine` = „claude” (`claude -p`, Haiku) albo
-    „codex” (`codex exec`, gpt-6-luna, sandbox tylko do odczytu, bez config.toml). Zwraca (tagi, surowa odpowiedź).
-    Brak CLI danego silnika => FileNotFoundError."""
+    """Tagowanie imion: (tagi, surowa odpowiedź). Patrz ask_once."""
+    out = ask_once(prompt, TAG_SYSTEM, cwd, env, model, engine)
+    return parse_tags(out), out
+
+
+def ask_once(prompt: str, system: str, cwd: Path, env: dict | None = None, model: str | None = None,
+             engine: str = "claude", timeout: float = TAG_TIMEOUT_S) -> str:
+    """Jednorazowe wywołanie bez narzędzi i bez MCP (tagowanie mówców, stałe zlecenia). `engine` = „claude”
+    (`claude -p`, Haiku) albo „codex” (`codex exec`, sandbox tylko do odczytu, bez config.toml). Zwraca surową
+    odpowiedź. Brak CLI danego silnika => FileNotFoundError."""
     exe = shutil.which(engine)
     if not exe:
         raise FileNotFoundError(f"brak {engine} CLI")
@@ -282,25 +289,25 @@ def ask_tags(prompt: str, cwd: Path, env: dict | None = None, model: str | None 
                 [exe, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "-s", "read-only",
                  "-m", model or CODEX_TAG_MODEL, "-c", 'model_reasoning_effort="low"', "--color", "never",
                  "-o", out_path, "-"],
-                input=TAG_SYSTEM + "\n\n" + prompt, capture_output=True, text=True, encoding="utf-8",
-                timeout=TAG_TIMEOUT_S, cwd=str(cwd), env=env, creationflags=flags)
+                input=system + "\n\n" + prompt, capture_output=True, text=True, encoding="utf-8",
+                timeout=timeout, cwd=str(cwd), env=env, creationflags=flags)
             out = Path(out_path).read_text(encoding="utf-8", errors="replace").strip()
         finally:
             Path(out_path).unlink(missing_ok=True)
         if r.returncode != 0 and not out:
             raise RuntimeError(f"codex exec: {(r.stderr or r.stdout or '').strip()[-200:]}")
-        return parse_tags(out), out
+        return out
     env["MAX_THINKING_TOKENS"] = "0"
     r = subprocess.run(
-        [exe, "-p", prompt, "--model", model or TAG_MODEL, "--system-prompt", TAG_SYSTEM, "--tools", "",
+        [exe, "-p", prompt, "--model", model or TAG_MODEL, "--system-prompt", system, "--tools", "",
          "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "project", "--no-session-persistence",
          "--output-format", "text"],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=TAG_TIMEOUT_S,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=timeout,
         cwd=str(cwd), env=env, creationflags=flags)
     out = (r.stdout or "").strip()
     if r.returncode != 0 and not out:
         raise RuntimeError(f"claude -p: {(r.stderr or '').strip()[:200]}")
-    return parse_tags(out), out
+    return out
 
 
 def tag_engines(brain_kind: str) -> list[str]:

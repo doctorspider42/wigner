@@ -1,0 +1,276 @@
+"""Strażnicy słów i stałe zlecenia — to, co Wigner robi z rozmową, która NIE jest do niego.
+
+Bramka basala słusznie odrzuca „kurwa mać” (to nie polecenie), więc mózg nigdy tego nie widzi.
+Zlecenia typu „zapisuj wszystkie przekleństwa” albo „notuj pomysły na prezenty” muszą więc iść obok bramki:
+
+* **strażnik** (data/watchers.json) — wzorzec (regex albo gotowy zestaw `@wulgaryzmy`) sprawdzany przy KAŻDEJ
+  usłyszanej linii, jeszcze przed bramką. Trafienie = wiersz w pliku od razu, bez modelu i za darmo.
+* **stałe zlecenie** (data/orders.json) — co N minut mały model w tle (jak tagowanie mówców) dostaje transkrypcję
+  od poprzedniego przebiegu (znacznik `last_t`, nie „ostatnie N minut”) i zwraca wiersze do dopisania. Bez nowych
+  ludzkich linii nie ma wywołania. Odstęp krótszy niż retencja transkrypcji (45 min), żeby nic nie wypadło.
+
+Wiersze trafiają do .xlsx (COM w tle przez office.py, także do skoroszytu otwartego u człowieka), .csv albo
+.txt/.md. Zapisy idą przez jeden wątek z kolejką (COM w jednym apartamencie, kilka trafień = jedno otwarcie pliku).
+Piszą dwa procesy (narzędzia mózgu w pc_tools i asystent), więc zapis plików JSON jest atomowy.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import os
+import queue
+import re
+import threading
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+DATA = Path(__file__).parent / "data"
+WATCHERS = DATA / "watchers.json"
+ORDERS = DATA / "orders.json"
+SINK_EXT = {".xlsx", ".xlsm", ".xls", ".csv", ".txt", ".md"}
+
+# Rdzenie polskich wulgaryzmów, z odmianami i przedrostkami (zajebisty, spierdalaj, skurwysyn). \w w Pythonie
+# łapie polskie litery. Bez „cip”/„dup” bez granic słowa, bo siedzą w „principal”, „duplikat”.
+PRESETS = {
+    "wulgaryzmy": r"\w*(?:kurw|chuj|huj|pierd|jeb|pizd|kutas|fiut|cwel|dziwk)\w*|\b(?:szmat|ciot)[aoyęą]\b"
+                  r"|\bcip(?:a|y|ie|ę|ą|ka|ki|ko)\b|\bdup(?:a|y|ie|ę|ą|ek|ka|ki|sko|cia)\b"
+                  r"|\bsra(?:ć|m|sz|ł|ła|li|j)\b|\bkurde\b|\bkurna\b",
+}
+# Klucze kolumn strażnika → nagłówek przy nowym pliku
+COLUMNS = {"czas": "Czas", "data": "Data", "godzina": "Godzina", "slowo": "Słowo", "zdanie": "Zdanie", "osoba": "Osoba"}
+DEFAULT_COLUMNS = ["czas", "slowo", "zdanie", "osoba"]
+MIN_EVERY, MAX_EVERY = 2, 40          # minuty; retencja transkrypcji to 45 min
+
+
+def _load(path: Path) -> list[dict]:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def _save(path: Path, items: list[dict]):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def load_watchers() -> list[dict]:
+    return _load(WATCHERS)
+
+
+def load_orders() -> list[dict]:
+    return _load(ORDERS)
+
+
+def save_orders(items: list[dict]):
+    _save(ORDERS, items)
+
+
+def compile_pattern(pattern: str) -> re.Pattern:
+    p = pattern.strip()
+    if p.startswith("@"):
+        if p[1:] not in PRESETS:
+            raise ValueError(f"nie ma zestawu {p}; są: {', '.join('@' + k for k in PRESETS)}")
+        p = PRESETS[p[1:]]
+    try:
+        return re.compile(p, re.I)
+    except re.error as e:
+        raise ValueError(f"zły regex: {e}") from e
+
+
+def resolve_file(file: str) -> Path:
+    """Pełna ścieżka albo sama nazwa (wtedy Pulpit). Rozszerzenie decyduje o formacie."""
+    p = Path(os.path.expandvars(os.path.expanduser(file.strip().strip('"'))))
+    if p.suffix.lower() not in SINK_EXT:
+        raise ValueError(f"plik musi być {'/'.join(sorted(SINK_EXT))}: {file}")
+    if not p.is_absolute():
+        p = Path.home() / "Desktop" / p
+    return p
+
+
+def _find(items: list[dict], key: str) -> list[dict]:
+    k = (key or "").strip().lower()
+    return [x for x in items if x["id"] == k or k in x.get("name", "").lower() or k in x.get("task", "").lower()]
+
+
+# ---------------------------------------------------------------- strażnicy
+def add_watcher(name: str, pattern: str, file: str, columns: list[str] | None = None) -> dict:
+    compile_pattern(pattern)
+    cols = [c.strip().lower().replace("ł", "l").replace("ó", "o") for c in (columns or DEFAULT_COLUMNS)]
+    bad = [c for c in cols if c not in COLUMNS]
+    if bad:
+        raise ValueError(f"nieznane kolumny {bad}; do wyboru: {', '.join(COLUMNS)}")
+    w = {"id": uuid.uuid4().hex[:6], "name": name.strip() or pattern, "pattern": pattern.strip(),
+         "file": str(resolve_file(file)), "columns": cols, "created": round(time.time())}
+    items = [x for x in load_watchers() if x.get("name", "").lower() != w["name"].lower()]   # ta sama nazwa = podmiana
+    _save(WATCHERS, items + [w])
+    return w
+
+
+def remove_watcher(key: str) -> list[dict]:
+    items = load_watchers()
+    gone = _find(items, key)
+    if gone:
+        _save(WATCHERS, [x for x in items if x not in gone])
+    return gone
+
+
+def matches(pattern: re.Pattern, text: str) -> list[str]:
+    return [m.group(0) for m in pattern.finditer(text) if m.group(0).strip()]
+
+
+def watcher_row(columns: list[str], t: float, word: str, text: str, who: str) -> list[str]:
+    d = datetime.fromtimestamp(t)
+    val = {"czas": d.strftime("%Y-%m-%d %H:%M:%S"), "data": d.strftime("%Y-%m-%d"), "godzina": d.strftime("%H:%M:%S"),
+           "slowo": word.lower(), "zdanie": text, "osoba": who}
+    return [val[c] for c in columns]
+
+
+# ---------------------------------------------------------------- stałe zlecenia
+def add_order(task: str, every_min: float, file: str, columns: list[str], name: str | None = None) -> dict:
+    if not task.strip():
+        raise ValueError("podaj task — co robić z rozmową")
+    if not columns:
+        raise ValueError("podaj columns — nagłówki kolumn, które model ma wypełniać")
+    every = max(MIN_EVERY, min(MAX_EVERY, float(every_min or 10)))
+    now = time.time()
+    o = {"id": uuid.uuid4().hex[:6], "name": (name or task[:40]).strip(), "task": task.strip(), "every_min": every,
+         "file": str(resolve_file(file)), "columns": [str(c) for c in columns], "last_t": now, "next_t": now + every * 60,
+         "created": round(now), "runs": 0, "rows": 0}
+    save_orders(load_orders() + [o])
+    return o
+
+
+def remove_order(key: str) -> list[dict]:
+    items = load_orders()
+    gone = _find(items, key)
+    if gone:
+        save_orders([x for x in items if x not in gone])
+    return gone
+
+
+def update_order(oid: str, **changes):
+    """Świeży odczyt tuż przed zapisem: narzędzie mózgu mogło w międzyczasie coś dodać albo usunąć."""
+    items = load_orders()
+    for o in items:
+        if o["id"] == oid:
+            o.update(changes)
+    save_orders(items)
+
+
+ORDER_SYSTEM = ("Jesteś modułem asystenta głosowego, który w tle wykonuje stałe zlecenie na transkrypcji rozmowy "
+                "w pokoju (rozpoznawanie mowy bywa koślawe, zgaduj sens). Nie rozmawiasz z nikim. Odpowiadasz "
+                "WYŁĄCZNIE tablicą JSON wierszy do dopisania, np. [[\"a\", \"b\"], [\"c\", \"d\"]], albo [] gdy "
+                "w tym kawałku nie ma nic do zapisania. Bez komentarzy i bez markdownu.")
+
+
+def order_prompt(order: dict, transcript: str) -> str:
+    return (f"Zlecenie: {order['task']}\n"
+            f"Kolumny wiersza (w tej kolejności): {json.dumps(order['columns'], ensure_ascii=False)}\n"
+            "Każdy wiersz to osobna rzecz do zapisania. Linie ASYSTENT to sam asystent — nie licz ich, chyba że "
+            "zlecenie mówi inaczej. Czas bierz z nawiasu na początku linii.\n\n"
+            f"Transkrypcja od poprzedniego przebiegu:\n{transcript}")
+
+
+def parse_rows(text: str, width: int) -> list[list[str]]:
+    a, b = text.find("["), text.rfind("]")
+    if a < 0 or b <= a:
+        raise ValueError(f"model nie oddał tablicy JSON: {text[:120]!r}")
+    rows = json.loads(text[a:b + 1])
+    if not isinstance(rows, list):
+        raise ValueError("to nie lista")
+    out = []
+    for r in rows:
+        r = r if isinstance(r, list) else [r]
+        r = ["" if x is None else str(x) for x in r][:width]
+        if any(x.strip() for x in r):
+            out.append(r + [""] * (width - len(r)))
+    return out
+
+
+# ---------------------------------------------------------------- zapis wierszy
+def _safe(v: str) -> str:
+    """Tekst od =, +, -, @ Excel wziąłby za formułę — apostrof wymusza tekst (i nie widać go w komórce)."""
+    return "'" + v if v[:1] in ("=", "+", "-", "@") else v
+
+
+def append_rows(path: Path, header: list[str], rows: list[list[str]]) -> str:
+    """Dopisz wiersze na końcu pliku; nowy (albo pusty) plik dostaje najpierw nagłówek."""
+    ext = path.suffix.lower()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if ext in (".xlsx", ".xlsm", ".xls"):
+        import office
+        grid = [[_safe(x) for x in r] for r in rows]
+        if not path.exists():
+            return office.office("excel", "create", str(path), values=[header] + grid)
+        return office.office("excel", "append", str(path), values=grid, header=header)
+    new = not path.exists() or path.stat().st_size == 0
+    if ext == ".csv":
+        with open(path, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
+            w = csv.writer(f, delimiter=";")
+            if new:
+                w.writerow(header)
+            w.writerows(rows)
+    else:
+        with open(path, "a", encoding="utf-8") as f:
+            if new:
+                f.write("\t".join(header) + "\n")
+            f.writelines("\t".join(x.replace("\n", " ") for x in r) + "\n" for r in rows)
+    return f"dopisano {len(rows)} do {path.name}"
+
+
+class Writer:
+    """Jeden wątek z kolejką: COM w jednym apartamencie i kilka trafień naraz = jedno otwarcie pliku.
+    Nieudany zapis (np. Excel z otwartym oknem dialogowym) wraca do kolejki i próbuje znowu za chwilę."""
+    RETRY_S = 20
+    MAX_TRIES = 15
+
+    def __init__(self, log=print):
+        self.q: queue.Queue = queue.Queue()
+        self.log = log
+        threading.Thread(target=self._run, daemon=True, name="standing-writer").start()
+
+    def put(self, path: str, header: list[str], rows: list[list[str]], tries: int = 0):
+        if rows:
+            self.q.put((path, tuple(header), rows, tries))
+
+    def _run(self):
+        try:
+            import comtypes
+            comtypes.CoInitialize()
+        except Exception:  # noqa: BLE001 — bez comtypes zostają .csv/.txt
+            pass
+        while True:
+            batch = [self.q.get()]
+            time.sleep(0.5)   # dozbieraj trafienia z tej samej wypowiedzi
+            while not self.q.empty():
+                batch.append(self.q.get_nowait())
+            groups: dict[tuple, list] = {}
+            for path, header, rows, tries in batch:
+                g = groups.setdefault((path, header), [[], tries])
+                g[0].extend(rows)
+                g[1] = max(g[1], tries)
+            for (path, header), (rows, tries) in groups.items():
+                try:
+                    msg = append_rows(Path(path), list(header), rows)
+                    self.log("📒", f"{msg}")
+                except Exception as e:  # noqa: BLE001
+                    if tries + 1 >= self.MAX_TRIES:
+                        self.log("💥", f"Nie dopisałem {len(rows)} wierszy do {Path(path).name}, poddaję się: {e}")
+                        continue
+                    self.log("⚠", f"Zapis do {Path(path).name} nie wyszedł ({str(e)[:120]}) — spróbuję za {self.RETRY_S} s")
+                    threading.Timer(self.RETRY_S, self.put, args=(path, list(header), rows, tries + 1)).start()
+
+
+def describe_watcher(w: dict) -> str:
+    return f"[{w['id']}] {w['name']}: {w['pattern'][:60]} → {w['file']} ({', '.join(w['columns'])})"
+
+
+def describe_order(o: dict) -> str:
+    last = datetime.fromtimestamp(o.get("last_t", 0)).strftime("%H:%M")
+    return (f"[{o['id']}] co {o['every_min']:g} min: {o['task'][:80]} → {o['file']} "
+            f"({', '.join(o['columns'])}); przebiegów {o.get('runs', 0)}, wierszy {o.get('rows', 0)}, ostatnio do {last}")

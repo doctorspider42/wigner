@@ -280,7 +280,8 @@ def _cell(v):
     return str(v)
 
 
-def _excel(xl, wb, live: bool, path: Path, action: str, sheet, range_, values, formulas, name, save) -> str:
+def _excel(xl, wb, live: bool, path: Path, action: str, sheet, range_, values, formulas, name, save,
+           header=None) -> str:
     where = "w otwartym u człowieka Excelu" if live else "w tle"
     if action == "info":
         out = [f"{path} ({where})"]
@@ -306,7 +307,7 @@ def _excel(xl, wb, live: bool, path: Path, action: str, sheet, range_, values, f
             text = text[:MAX_CHARS] + f"\n… (ucięte, czytaj mniejszy zakres)"
         return text
 
-    if action in ("write", "clear", "add_sheet") and not save and not live:
+    if action in ("write", "append", "clear", "add_sheet") and not save and not live:
         raise ValueError("save=false ma sens tylko dla pliku otwartego u człowieka — w tle zmiana by przepadła")
 
     if action == "write":
@@ -320,6 +321,19 @@ def _excel(xl, wb, live: bool, path: Path, action: str, sheet, range_, values, f
             raise ValueError(f"za dużo komórek naraz (max {MAX_CELLS})")
         target = _put(ws.Range(range_).Cells(1, 1), grid)
         msg = f"wpisano {len(grid)}×{w} do {ws.Name}!{target.Address(False, False)}"
+    elif action == "append":
+        if not isinstance(values, list) or not values:
+            raise ValueError("values: lista wierszy do dopisania pod ostatnim zajętym wierszem")
+        grid = [r if isinstance(r, list) else [r] for r in values]
+        if len(grid) * max(len(r) for r in grid) > MAX_CELLS:
+            raise ValueError(f"za dużo komórek naraz (max {MAX_CELLS})")
+        ur = ws.UsedRange
+        empty = ur.Count == 1 and ws.Range("A1").Value2 is None
+        row = 1 if empty else ur.Row + ur.Rows.Count
+        if empty and header:
+            grid = [list(header)] + grid
+        target = _put(ws.Cells(row, 1), grid)
+        msg = f"dopisano {len(grid)} wierszy do {ws.Name}!{target.Address(False, False)}"
     elif action == "clear":
         if not range_:
             raise ValueError("podaj range do wyczyszczenia")
@@ -331,7 +345,7 @@ def _excel(xl, wb, live: bool, path: Path, action: str, sheet, range_, values, f
             new.Name = name
         msg = f"dodano arkusz {new.Name}"
     else:
-        raise ValueError("akcje Excela: info / read / write / clear / add_sheet / create")
+        raise ValueError("akcje Excela: info / read / write / append / clear / add_sheet / create")
 
     if save:
         wb.Save()
@@ -393,7 +407,8 @@ def _word(wd, doc, live: bool, path: Path, action: str, text, find, replace, sav
 # ---------------------------------------------------------------- wejście
 def office(app: str, action: str, file: str, sheet: str | None = None, range: str | None = None,
            values: list | None = None, formulas: bool = False, name: str | None = None,
-           text: str | None = None, find: str | None = None, replace: str | None = None, save: bool = True) -> str:
+           text: str | None = None, find: str | None = None, replace: str | None = None, save: bool = True,
+           header: list | None = None) -> str:
     app = (app or "").lower()
     if app not in ("excel", "word"):
         raise ValueError("app: excel albo word")
@@ -421,7 +436,7 @@ def office(app: str, action: str, file: str, sheet: str | None = None, range: st
         p = _resolve(file, exts)
         with _session(app, p) as (a, doc, live):
             if app == "excel":
-                return _excel(a, doc, live, p, action, sheet, range, values, formulas, name, save)
+                return _excel(a, doc, live, p, action, sheet, range, values, formulas, name, save, header)
             return _word(a, doc, live, p, action, text, find, replace, save)
     except (ValueError, RuntimeError):
         raise
@@ -435,6 +450,7 @@ DESCRIPTION = (
     "(widzi zmianę na żywo), inny w ukrytej instancji. file: pełna ścieżka albo nazwa (szuka w Pulpicie/Dokumentach/"
     "Pobranych). Excel: info (arkusze i zakresy), read (sheet, range np. 'A1:D20', bez range = cały używany; "
     "formulas=true pokaże formuły), write (range = komórka startowa, values = lista wierszy; tekst od '=' to formuła), "
+    "append (values = wiersze dopisane pod ostatnim zajętym wierszem; header = nagłówek, gdy arkusz pusty), "
     "clear (range), add_sheet (name), create (nowy plik, opcjonalnie values i name arkusza). Word: info, read, "
     "replace (find → replace, wszystkie wystąpienia), append (text na końcu), create (text). save domyślnie true; "
     "save=false tylko dla pliku otwartego u człowieka (zmiana bez zapisu). Najpierw przeczytaj, potem pisz. "
@@ -453,4 +469,5 @@ SCHEMA_PROPS = {
     "find": {"type": "string"},
     "replace": {"type": "string"},
     "save": {"type": "boolean"},
+    "header": {"type": "array", "items": {"type": "string"}},
 }

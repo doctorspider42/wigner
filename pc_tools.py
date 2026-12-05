@@ -398,6 +398,43 @@ def reminder(action: str, text: str | None = None, at: str | None = None, in_min
     raise ValueError("akcja: add / list / remove")
 
 
+# ---------------------------------------------------------------- strażnicy słów i stałe zlecenia (standing.py)
+def watch_words(action: str, name: str | None = None, pattern: str | None = None, file: str | None = None,
+                columns: list | None = None) -> str:
+    """add / list / remove. Sprawdza asystent przy każdej usłyszanej linii, jeszcze przed bramką."""
+    import standing as W
+    if action == "add":
+        if not (pattern and file):
+            raise ValueError("add wymaga pattern i file")
+        w = W.add_watcher(name or pattern, pattern, file, columns)
+        return f"strażnik ustawiony: {W.describe_watcher(w)}. Działa od następnej usłyszanej wypowiedzi."
+    if action == "remove":
+        gone = W.remove_watcher(name or "")
+        return ("usunięto: " + "; ".join(W.describe_watcher(w) for w in gone)) if gone else f"nie ma strażnika „{name}”"
+    if action == "list":
+        items = W.load_watchers()
+        return "\n".join(W.describe_watcher(w) for w in items) if items else "brak strażników"
+    raise ValueError("akcja: add / list / remove")
+
+
+def standing_order(action: str, task: str | None = None, every_min: float = 10, file: str | None = None,
+                   columns: list | None = None, name: str | None = None) -> str:
+    """add / list / remove. Co every_min minut mały model w tle robi task na transkrypcji od poprzedniego razu."""
+    import standing as W
+    if action == "add":
+        if not (task and file and columns):
+            raise ValueError("add wymaga task, file i columns")
+        o = W.add_order(task, every_min, file, columns, name)
+        return f"zlecenie ustawione: {W.describe_order(o)}. Pierwszy przebieg za {o['every_min']:g} min."
+    if action == "remove":
+        gone = W.remove_order(name or task or "")
+        return ("usunięto: " + "; ".join(W.describe_order(o) for o in gone)) if gone else "nie ma takiego zlecenia"
+    if action == "list":
+        items = W.load_orders()
+        return "\n".join(W.describe_order(o) for o in items) if items else "brak stałych zleceń"
+    raise ValueError("akcja: add / list / remove")
+
+
 # ---------------------------------------------------------------- rozumienie ekranu
 class Image:
     """Wynik-obrazek: serwer MCP oddaje go jako content typu image, a mózg (Claude/Codex) go ogląda."""
@@ -654,6 +691,27 @@ TOOLS = {
                  S({"action": {"type": "string", "enum": ["add", "list", "remove"]}, "text": {"type": "string"},
                     "at": {"type": "string"}, "in_minutes": {"type": "number"},
                     "repeat": {"type": "string", "enum": ["none", "daily", "weekdays", "weekly"]}}, ["action"])),
+    "watch_words": (watch_words, "Strażnik słów: zapisuje KAŻDE wystąpienie wzorca w rozmowie, także tej nie do Ciebie "
+                                 "(bramka takich zdań do Ciebie nie przepuszcza, więc sam byś ich nie zobaczył). Użyj, gdy "
+                                 "człowiek chce coś ciągle zbierać i da się to złapać słowami: „zapisuj wszystkie przekleństwa”, "
+                                 "„notuj, ile razy pada «w sumie»”. add: name, pattern (regex bez rozróżniania wielkości liter "
+                                 "albo gotowy zestaw '@wulgaryzmy'), file (.xlsx/.csv/.txt; sama nazwa = Pulpit; istniejący "
+                                 "plik dostaje wiersze na końcu), columns (z: czas, data, godzina, slowo, zdanie, osoba; "
+                                 "domyślnie czas, slowo, zdanie, osoba). Jedno trafienie = jeden wiersz, zapis od razu. "
+                                 "list, remove (name = nazwa albo id).",
+                    S({"action": {"type": "string", "enum": ["add", "list", "remove"]}, "name": {"type": "string"},
+                       "pattern": {"type": "string"}, "file": {"type": "string"},
+                       "columns": {"type": "array", "items": {"type": "string"}}}, ["action"])),
+    "standing_order": (standing_order, "Stałe zlecenie na rozmowie, której nie da się złapać słowami (np. „zapisuj pomysły na "
+                                       "prezenty, które padną”, „wypisuj zadania z narady”). Co every_min minut (2–40) mały "
+                                       "model w tle dostaje transkrypcję od poprzedniego przebiegu i dopisuje wiersze do file "
+                                       "(.xlsx/.csv/.txt; sama nazwa = Pulpit) w kolumnach columns (Twoje nagłówki, np. "
+                                       "[\"Czas\", \"Pomysł\", \"Kto\"]). Bez nowej rozmowy nic się nie odpala. Jeśli wystarczy "
+                                       "lista słów, użyj watch_words (natychmiast i za darmo). list, remove (name = nazwa/id).",
+                       S({"action": {"type": "string", "enum": ["add", "list", "remove"]}, "task": {"type": "string"},
+                          "every_min": {"type": "number"}, "file": {"type": "string"},
+                          "columns": {"type": "array", "items": {"type": "string"}}, "name": {"type": "string"}},
+                         ["action"])),
     "look_at_screen": (look_at_screen, "Popatrz na ekran użytkownika: dostajesz obraz. what: window (aktywne okno, domyślnie), "
                                        "screen (cały monitor z aktywnym oknem), all (wszystkie monitory). Użyj, gdy człowiek "
                                        "pyta o coś, co ma na ekranie („co to za błąd”, „przeczytaj to”, „co tu widzisz”).",
