@@ -12,7 +12,10 @@ W transkrypcji `who` ludzkiej wypowiedzi to „głos:<epoka>:<slot>” (albo sta
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 import threading
 import time
 import unicodedata
@@ -227,3 +230,37 @@ def system_prompt(owner: str = "") -> str:
             "gadaniu naraz i bardzo krótkich wtrąceniach — etykieta to wskazówka, nie dowód. Wiedząc, kto mówi, "
             "zwracaj się do ludzi po imieniu, gdy to naturalne, i pamiętaj, kto o co prosił."
             + (f" Właściciel komputera (z profilu) to {owner}." if owner else ""))
+
+
+# Ciche tagowanie idzie OSOBNYM, jednorazowym wywołaniem, obok sesji mózgu: bez jego zamka (nie blokuje
+# odpowiedzi), bez zdarzeń brain_* (kula w widgecie nie „myśli” od samego „cześć”) i bez zjadania tur sesji.
+# Zadanie jest proste, więc mały model bez narzędzi i bez domyślnego promptu Claude Code wystarcza.
+TAG_MODEL = "haiku"
+TAG_TIMEOUT_S = 60
+TAG_SYSTEM = ("Jesteś modułem asystenta głosowego, który przypisuje imiona głosom z transkrypcji rozmowy w pokoju. "
+              "Lokalny model diaryzacji numeruje głosy (głos 1, głos 2…), ale nie zna imion. Nie rozmawiasz z nikim: "
+              "odpowiadasz wyłącznie tagami [OSOBA <numer> = <imię>] (każdy w osobnej linii) albo samym [CISZA]. "
+              "Imię bierzesz tylko z rozmowy, nigdy nie zgadujesz z sufitu.")
+TAG_RE = re.compile(r"\[\s*OSOBA\s+(?:g[łl]os\s*)?(\d+)\s*=\s*([^\]]*)\]", re.I)
+
+
+def parse_tags(text: str) -> list[tuple[int, str]]:
+    return [(int(n), name.strip()) for n, name in TAG_RE.findall(text)]
+
+
+def ask_tags(prompt: str, cwd: Path, env: dict | None = None, model: str = TAG_MODEL) -> tuple[list[tuple[int, str]], str]:
+    """Jednorazowe `claude -p` (bez narzędzi, bez MCP, bez ustawień użytkownika). Zwraca (tagi, surowa odpowiedź)."""
+    exe = shutil.which("claude")
+    if not exe:
+        raise FileNotFoundError("brak claude CLI")
+    env = dict(env or os.environ)
+    env["MAX_THINKING_TOKENS"] = "0"
+    r = subprocess.run(
+        [exe, "-p", prompt, "--model", model, "--system-prompt", TAG_SYSTEM, "--tools", "", "--strict-mcp-config",
+         "--disable-slash-commands", "--setting-sources", "project", "--no-session-persistence", "--output-format", "text"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=TAG_TIMEOUT_S,
+        cwd=str(cwd), env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    out = (r.stdout or "").strip()
+    if r.returncode != 0 and not out:
+        raise RuntimeError(f"claude -p: {(r.stderr or '').strip()[:200]}")
+    return parse_tags(out), out

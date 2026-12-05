@@ -1350,6 +1350,8 @@ class Assistant:
         if not 1 <= voice <= 8 or len(name) > 40:
             log("❓", f"Tag osoby nie do użycia: głos {voice} = {name}")
             return
+        if self.speakers.roster().get(voice) == name:
+            return   # już tak jest (np. mózg potwierdził w odpowiedzi to, co nadało tagowanie w tle)
         old = self.speakers.set_name(voice, name)
         if name in ("-", "?", ""):
             log("👥", f"głos {voice}: zapominam {old or 'nic'}")
@@ -1375,28 +1377,29 @@ class Assistant:
         threading.Thread(target=self.tag_speakers, args=(key, unt), daemon=True, name="tag-speakers").start()
 
     def tag_speakers(self, key: tuple, unt: list[int]):
+        """Osobne, jednorazowe wywołanie małego modelu obok sesji mózgu: nie bierze jej zamka (odpowiedzi
+        nie czekają), nie emituje brain_* (kula nie „myśli” od samego „cześć”) i nie zjada tur sesji."""
         try:
-            time.sleep(0.4)   # ta sama wypowiedź mogła iść do mózgu zwykłą drogą — on też taguje
-            deadline = time.time() + 15
-            while not self.busy.acquire(blocking=False):
-                if time.time() > deadline:
-                    return   # spróbujemy przy następnej wypowiedzi
-                time.sleep(0.25)
-            try:
-                unt = [n for n in unt if n not in self.speakers.roster()]   # mózg mógł już otagować w odpowiedzi
-                if not unt:
-                    self.tagged_keys.add(key)
-                    return
-                recent = self.store.since(90)
-                roster = self.speakers.roster()
-                prompt = speakers.tag_prompt(Transcript.fmt(recent), unt, roster, brain.SILENT)
-                log("👥", f"pytam mózg po cichu, kto jest kim (bez imion: {', '.join(map(str, unt))})")
-                self.answer_streaming(1, prompt=prompt)
+            roster = self.speakers.roster()
+            unt = [n for n in unt if n not in roster]   # mózg mógł już otagować w zwykłej odpowiedzi
+            if not unt:
                 self.tagged_keys.add(key)
-            finally:
-                self.busy.release()
-            if self.pending:   # ktoś coś powiedział do nas, gdy mózg tagował — odpowiedz teraz
-                threading.Thread(target=self.respond, daemon=True).start()
+                return
+            prompt = speakers.tag_prompt(Transcript.fmt(self.store.since(90)), unt, roster, brain.SILENT,
+                                         brain.load_profile().get("name") or "")
+            t0 = time.perf_counter()
+            tags, raw = speakers.ask_tags(prompt, DATA, brain._clean_env())
+            self.tagged_keys.add(key)
+            events.bus.emit("speaker_tagging", untagged=unt, prompt=prompt, reply=raw,
+                            secs=round(time.perf_counter() - t0, 2))
+            log("👥", f"w tle: kto jest kim (bez imion: {', '.join(map(str, unt))}) → "
+                      f"{', '.join(f'głos {n} = {name}' for n, name in tags) or 'nie wiadomo'}  "
+                      f"[{speakers.TAG_MODEL}, {time.perf_counter() - t0:.1f} s]")
+            for n, name in tags:
+                if self.speakers.roster().get(n) != name:
+                    self.tag_person(n, name)
+        except FileNotFoundError:
+            self.tagged_keys.add(key)   # bez claude CLI (np. sam Codex) — imiona nada mózg w zwykłych odpowiedziach
         except Exception as e:  # noqa: BLE001
             log("💥", f"tagowanie mówców: {type(e).__name__}: {e}")
         finally:
@@ -1991,7 +1994,7 @@ class Assistant:
 
         threading.Thread(target=feeder, daemon=True).start()
         self.segmenter()
-        while self.busy.locked() or getattr(self, "tagging", False):   # poczekaj na ostatnią odpowiedź i tagowanie
+        while self.busy.locked() or getattr(self, "tagging", False):   # poczekaj na ostatnią odpowiedź i tagowanie w tle
             time.sleep(0.2)
         time.sleep(1)
 

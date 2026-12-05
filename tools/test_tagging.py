@@ -2,7 +2,7 @@
 
 Bierze WAV z rozmową, tnie go Silero VAD, każdy segment wysyła do diar_server.py (prawdziwe numery głosów),
 a tekst bierze ze skryptu rozmowy (bez Whispera). Potem robi to samo co asystent: po wypowiedzi z
-przedstawieniem / powitaniem i z głosami bez imion pyta mózg po cichu (speakers.tag_prompt), parsuje tagi
+przedstawieniem / powitaniem i z głosami bez imion pyta w tle mały model (speakers.ask_tags), parsuje tagi
 [OSOBA …], a na koniec zadaje ostatnie zdanie jako zwykłe pytanie (z promptem systemowym o mówcach).
 
   .venv\\Scripts\\python tools\\make_dialog.py
@@ -38,6 +38,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("wav")
     ap.add_argument("--model", default=None, help="model mózgu (domyślnie jak w brain.MODEL)")
+    ap.add_argument("--tag-model", default=speakers.TAG_MODEL, help="model cichego tagowania w tle")
     args = ap.parse_args()
     with wave.open(args.wav) as w:
         audio = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
@@ -80,8 +81,13 @@ def main():
         key = (tuple(unt), round(cues[-1].t, 3)) if cues else None
         if unt and cues and key not in done:
             done.add(key)
-            print(f"      → pytam po cichu (bez imion: {unt})")
-            ask(speakers.tag_prompt(Transcript.fmt(store.since(90)), unt, sp.roster(), brain.SILENT))
+            print(f"      → pytam w tle {args.tag_model} (bez imion: {unt})")
+            t = time.perf_counter()
+            tags, raw = speakers.ask_tags(speakers.tag_prompt(Transcript.fmt(store.since(90)), unt, sp.roster(), brain.SILENT),
+                                          tmp, brain._clean_env(), model=args.tag_model)
+            for n, name in tags:
+                sp.set_name(n, name)
+            print(f"      tagi ({time.perf_counter() - t:.1f} s): {raw!r}")
     print(f"\nimiona: {sp.roster()}\n")
     print("Ostatnie zdanie jako zwykłe pytanie do asystenta:")
     print(Transcript.fmt(store.since(90)))
