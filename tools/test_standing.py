@@ -29,6 +29,7 @@ SWEARS = [
     ("principal participant, cipher, duplikat, Kurdystan", 0),
     ("szmatka do kurzu leży na kurniku", 0),
     ("huśtawka i hujnia", 1),
+    ("co to za gówno, gówniany dzień", 2),
 ]
 
 DIALOG = [

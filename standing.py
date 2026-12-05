@@ -34,7 +34,7 @@ SINK_EXT = {".xlsx", ".xlsm", ".xls", ".csv", ".txt", ".md"}
 # Rdzenie polskich wulgaryzmów, z odmianami i przedrostkami (zajebisty, spierdalaj, skurwysyn). \w w Pythonie
 # łapie polskie litery. Bez „cip”/„dup” bez granic słowa, bo siedzą w „principal”, „duplikat”.
 PRESETS = {
-    "wulgaryzmy": r"\w*(?:kurw|chuj|huj|pierd|jeb|pizd|kutas|fiut|cwel|dziwk)\w*|\b(?:szmat|ciot)[aoyęą]\b"
+    "wulgaryzmy": r"\w*(?:kurw|chuj|huj|pierd|jeb|pizd|kutas|fiut|cwel|dziwk|gówn|gown)\w*|\b(?:szmat|ciot)[aoyęą]\b"
                   r"|\bcip(?:a|y|ie|ę|ą|ka|ki|ko)\b|\bdup(?:a|y|ie|ę|ą|ek|ka|ki|sko|cia)\b"
                   r"|\bsra(?:ć|m|sz|ł|ła|li|j)\b|\bkurde\b|\bkurna\b",
 }
