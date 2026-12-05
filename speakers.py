@@ -1,0 +1,229 @@
+"""Kto mówi: klient serwera diaryzacji (diar_server.py, Nemotron 3 Diarization) + rejestr imion.
+
+Model rozróżnia głosy („głos 1”, „głos 2” — w kolejności pojawienia się), ale nie zna imion.
+Imiona nadaje mózg tagiem [OSOBA 2 = Józef], kiedy z rozmowy wynika, kto jest kim
+(ktoś się przedstawia, ktoś kogoś przedstawia i nowy głos zaraz mówi „siema”).
+
+Numery głosów żyją tyle, co strumień w serwerze (`epoch`). Restart serwera = nowa numeracja,
+więc imiona trzymamy per epoka (data/speakers.json) — asystent może się restartować, serwer zostaje.
+
+W transkrypcji `who` ludzkiej wypowiedzi to „głos:<epoka>:<slot>” (albo stare „mikrofon”).
+"""
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+import numpy as np
+
+DIAR_URL = "http://127.0.0.1:47802"
+SR = 16000
+# Ile mowy (s) musi mieć drugi głos w jednym segmencie, żeby go wydzielić — krócej to zwykle szum
+# na granicy albo „mhm” w tle, a Whisper i tak nie rozdzieli takiego strzępka.
+MIN_TURN_S = 0.6
+KEEP_EPOCHS = 4
+
+
+@dataclass
+class Turn:
+    start: float
+    end: float
+    slot: int
+
+
+def who_for(epoch: str, slot: int) -> str:
+    return f"głos:{epoch}:{slot}"
+
+
+def parse_who(who: str) -> tuple[str, int] | None:
+    if not who.startswith("głos:"):
+        return None
+    _, epoch, slot = who.split(":", 2)
+    try:
+        return epoch, int(slot)
+    except ValueError:
+        return None
+
+
+def _norm(text: str) -> str:
+    t = unicodedata.normalize("NFKD", text.lower().replace("ł", "l"))
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
+# Przedstawianie się i powitania — po nich warto zapytać mózg, kto jest kim. Powitania też, bo
+# scenariusz „jest ze mną Józef” → (nowy głos) „siema” rozstrzyga właśnie to „siema”.
+INTRO = re.compile(
+    r"\b(jestem|nazywam sie|mam na imie|na imie (mi|mam)|to jest|to (moj|moja|moi|moje)|jest ze mna|sa ze mna|"
+    r"przyszedl|przyszla|przyszli|poznaj|poznajcie|przedstaw\w*|z tej strony|tu (mowi|jest)|ja to|"
+    r"siema\w*|czesc|hej|dzien dobry|dobry wieczor|witam|witajcie|elo|hejka|joł|jol|siemanko)\b")
+
+
+def intro_cue(text: str) -> bool:
+    return bool(INTRO.search(_norm(text)))
+
+
+class Speakers:
+    def __init__(self, path: Path, url: str = DIAR_URL):
+        self.path = path
+        self.url = url
+        self.http = httpx.Client(timeout=10)
+        self.lock = threading.Lock()
+        self.epoch: str | None = None
+        self.names: dict[str, str] = {}      # „epoka:slot” → imię
+        self.epochs: list[str] = []          # od najstarszej
+        self.ok = False
+        self.last_err = ""
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+            self.names = dict(d.get("names") or {})
+            self.epochs = list(d.get("epochs") or [])
+        except (OSError, ValueError):
+            pass
+
+    # --- serwer
+    def health(self) -> dict | None:
+        try:
+            r = self.http.get(f"{self.url}/health", timeout=1.0)
+            h = r.json() if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            h = None
+        self.ok = bool(h)
+        if h:
+            self._set_epoch(h["epoch"])
+        return h
+
+    def _set_epoch(self, epoch: str):
+        with self.lock:
+            if epoch == self.epoch:
+                return
+            self.epoch = epoch
+            if epoch not in self.epochs:
+                self.epochs.append(epoch)
+                self.epochs = self.epochs[-KEEP_EPOCHS:]
+                keep = set(self.epochs)
+                self.names = {k: v for k, v in self.names.items() if k.split(":")[0] in keep}
+                self._save()
+
+    def diarize(self, audio: np.ndarray) -> list[Turn] | None:
+        """Segment mowy → tury mówców (czasy względem początku segmentu). None = serwer nie działa."""
+        try:
+            r = self.http.post(f"{self.url}/diarize", content=audio.astype(np.float32).tobytes(),
+                               headers={"Content-Type": "application/octet-stream"}, timeout=8)
+            r.raise_for_status()
+            d = r.json()
+        except (httpx.HTTPError, ValueError) as e:
+            self.ok, self.last_err = False, f"{type(e).__name__}: {e}"
+            return None
+        self.ok = True
+        self._set_epoch(d["epoch"])
+        return [Turn(float(s), float(e), int(k)) for s, e, k in d["turns"]]
+
+    # --- imiona
+    def _save(self):
+        try:
+            self.path.write_text(json.dumps({"epochs": self.epochs, "names": self.names}, ensure_ascii=False, indent=2),
+                                 encoding="utf-8")
+        except OSError:
+            pass
+
+    def name_of(self, who: str) -> str | None:
+        p = parse_who(who)
+        return self.names.get(f"{p[0]}:{p[1]}") if p else None
+
+    def label(self, who: str) -> str:
+        """Etykieta do transkrypcji dla mózgu: „Józef (głos 2)” / „głos 3” / „człowiek”."""
+        p = parse_who(who)
+        if not p:
+            return "człowiek"
+        epoch, slot = p
+        name = self.names.get(f"{epoch}:{slot}")
+        if epoch != self.epoch:   # sprzed restartu serwera — numer już nic nie znaczy
+            return f"{name} (wcześniej)" if name else "człowiek (wcześniej)"
+        return f"{name} (głos {slot + 1})" if name else f"głos {slot + 1}"
+
+    def set_name(self, voice: int, name: str) -> str | None:
+        """Z tagu [OSOBA <voice> = <imię>]; „-” albo „?” zapomina. Zwraca stare imię."""
+        if self.epoch is None:
+            return None
+        key = f"{self.epoch}:{voice - 1}"
+        with self.lock:
+            old = self.names.get(key)
+            if name.strip() in ("-", "?", ""):
+                self.names.pop(key, None)
+            else:
+                self.names[key] = name.strip()
+            self._save()
+        return old
+
+    def roster(self) -> dict[int, str]:
+        """Bieżąca epoka: numer głosu (od 1) → imię."""
+        if self.epoch is None:
+            return {}
+        return {int(k.split(":")[1]) + 1: v for k, v in self.names.items() if k.split(":")[0] == self.epoch}
+
+    def untagged(self, whos) -> list[int]:
+        """Numery głosów bieżącej epoki z listy `who`, które nie mają jeszcze imienia."""
+        out = []
+        for w in whos:
+            p = parse_who(w)
+            if p and p[0] == self.epoch and f"{p[0]}:{p[1]}" not in self.names and p[1] + 1 not in out:
+                out.append(p[1] + 1)
+        return sorted(out)
+
+
+def split_by_speaker(parts: list[tuple[float, float, str]], turns: list[Turn]) -> list[tuple[int | None, str]]:
+    """Kawałki Whispera (start, koniec, tekst) → [(slot, tekst)], kolejne tego samego mówcy sklejone.
+    Kawałek dostaje mówcę, który najdłużej mówił w jego czasie. Głosy z łączną mową < MIN_TURN_S
+    w segmencie pomijamy (doklejają się do dominującego)."""
+    if not parts:
+        return []
+    talk: dict[int, float] = {}
+    for t in turns:
+        talk[t.slot] = talk.get(t.slot, 0.0) + (t.end - t.start)
+    real = [t for t in turns if talk[t.slot] >= MIN_TURN_S]
+    main = max(talk, key=talk.get) if talk else None
+    out: list[tuple[int | None, str]] = []
+    for s, e, text in parts:
+        best, best_ov = main, 0.0
+        for t in real:
+            ov = min(e, t.end) - max(s, t.start)
+            if ov > best_ov:
+                best, best_ov = t.slot, ov
+        if out and out[-1][0] == best:
+            out[-1] = (best, out[-1][1] + " " + text)
+        else:
+            out.append((best, text))
+    return out
+
+
+def tag_prompt(transcript: str, untagged: list[int], roster: dict[int, str], silent: str) -> str:
+    """Cicha prośba do mózgu: kto jest kim. Odpowiedź to same tagi [OSOBA …] albo [CISZA]."""
+    known = ", ".join(f"głos {n} = {name}" for n, name in sorted(roster.items())) or "nikt"
+    return ("Cicha aktualizacja, NIE wypowiedź do Ciebie — nic z tego nie zostanie powiedziane na głos.\n\n"
+            f"Ostatnie 90 s transkrypcji:\n{transcript}\n\n"
+            f"Głosy bez imion: {', '.join(f'głos {n}' for n in untagged)}. Znani: {known}.\n"
+            "Jeśli z rozmowy da się rozsądnie ustalić, kto jest kim (ktoś się przedstawił, ktoś przedstawił "
+            "kogoś i zaraz potem odezwał się nowy głos, ktoś zwrócił się do kogoś po imieniu, a ten "
+            "odpowiedział), odpowiedz WYŁĄCZNIE tagami [OSOBA <numer> = <imię>], każdy w osobnej linii. "
+            f"Jeśli się nie da albo nie jesteś pewien — odpowiedz dokładnie {silent}.")
+
+
+def system_prompt(owner: str = "") -> str:
+    """Dopisek do promptu systemowego mózgu, gdy rozpoznawanie mówców działa."""
+    return ("Rozpoznawanie mówców: lokalny model diaryzacji rozróżnia głosy w pokoju i każda ludzka wypowiedź "
+            "w transkrypcji ma etykietę głosu („głos 2”) albo imię z numerem („Józef (głos 2)”), jeśli już je "
+            "nadałeś. Model nie zna imion — nadajesz je Ty, gdy z rozmowy wynika, kto jest kim: ktoś się "
+            "przedstawia („jestem Spider”), ktoś przedstawia innych („jest ze mną Józef”) i zaraz potem odzywa się "
+            "nowy głos („siema”), ktoś zwraca się do kogoś po imieniu i ten odpowiada. Wtedy dopisz na końcu "
+            "odpowiedzi tag [OSOBA <numer głosu> = <imię>], np. [OSOBA 2 = Józef] (kilka tagów = kilka osób). "
+            "Ten sam człowiek z dwoma numerami (model się pomylił) — daj obu to samo imię. Pomyłkę poprawiasz "
+            "kolejnym tagiem, [OSOBA 2 = -] zapomina. Taguj tylko, gdy to rozsądnie pewne. Model myli się przy "
+            "gadaniu naraz i bardzo krótkich wtrąceniach — etykieta to wskazówka, nie dowód. Wiedząc, kto mówi, "
+            "zwracaj się do ludzi po imieniu, gdy to naturalne, i pamiętaj, kto o co prosił."
+            + (f" Właściciel komputera (z profilu) to {owner}." if owner else ""))

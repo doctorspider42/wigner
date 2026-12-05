@@ -12,7 +12,15 @@ from gate import Line
 RETENTION_MIN = 45
 
 
+def _plain_label(who: str) -> str:
+    return "człowiek"
+
+
 class Transcript:
+    # Etykieta ludzkiej wypowiedzi w tekście dla mózgu. Z rozpoznawaniem mówców (speakers.py)
+    # podmieniana na „Józef (głos 2)” / „głos 3”.
+    human_label = staticmethod(_plain_label)
+
     def __init__(self, path: str | Path = "data/transcript.db", retention_min: int = RETENTION_MIN):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path), check_same_thread=False)
@@ -38,7 +46,7 @@ class Transcript:
     def fmt(lines: list[Line]) -> str:
         return "\n".join(
             f"[{datetime.fromtimestamp(l.t).strftime('%H:%M:%S')}] "
-            f"{'ASYSTENT' if l.who == 'asystent' else 'człowiek'}: {l.text}" for l in lines)
+            f"{'ASYSTENT' if l.who == 'asystent' else Transcript.human_label(l.who)}: {l.text}" for l in lines)
 
     def dump(self, path: str | Path) -> Path:
         p = Path(path)

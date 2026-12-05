@@ -1,4 +1,4 @@
-# Odpala cały stos: Ollama -> basal-serve -> [Chatterbox] -> asystent [+ widget / okno debug].
+# Odpala cały stos: Ollama -> basal-serve -> [Chatterbox] -> [serwer mówców] -> asystent [+ widget / okno debug].
 #   .\start.ps1 -Widget -Tts         # chmura na pulpicie + głos (Supertonic na CPU — VRAM zostaje dla bramki)
 #   .\start.ps1 -Ui                  # okno debug
 #   .\start.ps1 -Device 4            # wymuś mikrofon (inaczej: ostatni wybrany w UI, data\settings.json)
@@ -33,6 +33,15 @@ if ($Tts) {
         Start-Process "$PSScriptRoot\.venv-tts\Scripts\python.exe" -WindowStyle Hidden -ArgumentList @(
             "$PSScriptRoot\tts_server.py", "--device", $TtsDevice) `
             -RedirectStandardOutput "$PSScriptRoot\data\tts_server.log" -RedirectStandardError "$PSScriptRoot\data\tts_server.err"
+    }
+}
+# Kto mówi (Nemotron 3 Diarization) — jeśli jest venv; asystent sam włączy mówców, jak serwer wstanie
+if (Test-Path "$PSScriptRoot\.venv-diar\Scripts\python.exe") {
+    try { Invoke-RestMethod http://127.0.0.1:47802/health -TimeoutSec 2 | Out-Null }
+    catch {
+        $env:PYTHONIOENCODING = "utf-8"; $env:TQDM_DISABLE = "1"
+        Start-Process "$PSScriptRoot\.venv-diar\Scripts\python.exe" -WindowStyle Hidden -ArgumentList @("$PSScriptRoot\diar_server.py") `
+            -RedirectStandardOutput "$PSScriptRoot\data\diar_server.log" -RedirectStandardError "$PSScriptRoot\data\diar_server.err"
     }
 }
 function Start-Ui([string]$name) {

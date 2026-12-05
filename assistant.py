@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import dataclasses
 import json
 import os
 import queue
@@ -27,6 +28,7 @@ import fast
 import integrations
 import reminders
 import situation
+import speakers
 import perms
 import events
 import gate
@@ -102,6 +104,8 @@ def transcribe(model, audio: np.ndarray, context: str | None = None) -> str:
     # pewność Whispera (najsłabszy kawałek): bełkot ma ~-1, wyraźna mowa ~-0,3 — patrz UNSURE_LP
     transcribe.last_lp = min((s.avg_logprob for s in segs), default=0.0)
     text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.8).strip()
+    # kawałki z czasami (względem początku nagrania) — do podziału wypowiedzi między mówców
+    transcribe.last_parts = [(s.start, s.end, s.text.strip()) for s in segs if s.no_speech_prob < 0.8 and s.text.strip()]
     raw = " ".join(s.text.strip() for s in segs).strip()
     why = None
     if not raw:
@@ -411,6 +415,18 @@ class Assistant:
         except Exception as e:
             log("💡", f"Hue niedostępne: {e}")
             self.hue = None
+        # kto mówi: serwer diaryzacji (diar_server.py, osobny venv) + imiona nadawane przez mózg
+        self.speakers = speakers.Speakers(DATA / "speakers.json")
+        self.speakers_checked = 0.0
+        self.who_prefix = ""
+        self.tagged_keys: set = set()
+        Transcript.human_label = staticmethod(self.speakers.label)
+        brain.EXTRA_PROMPTS.append(self.speakers_prompt)
+        if h := self.speakers.health():
+            log("👥", f"Rozpoznawanie mówców: {h.get('model', '?')} na {h.get('device', '?')}, "
+                      f"opóźnienie {h.get('latency_ms', '?')} ms, znani: {self.speakers.roster() or 'nikt'}")
+        else:
+            log("👥", "Rozpoznawanie mówców wyłączone (diar_server.py nie działa) — wszyscy to „człowiek”")
         self.session = self._new_session(args.brain, args.model, args.effort, args.thinking)
         self.session.warm()
         threading.Thread(target=self._fetch_codex_models, daemon=True, name="codex-models").start()
@@ -430,6 +446,7 @@ class Assistant:
         events.bus.emit("profile", **brain.load_profile())
         self.emit_brain_perms()
         self.emit_situation()
+        self.emit_speakers()
         events.bus.emit("ready")
         log("🟢", f"Gotowy. Bramka: basal, próg {gate.THRESHOLD}. Mózg: {self.brain_label()} (trwała sesja, strumień)")
 
@@ -593,9 +610,18 @@ class Assistant:
         # („Wszystkie prawa zastrzeżone.” zamiast „tam.”), na dłuższych pomaga („Uyglar” -> „Wigner”)
         context = (f"{gate.ASSISTANT_NAME}: {self.last_reply}"
                    if conv is not None and self.last_reply and dur >= 1.5 else None)
+        diar: dict = {}
+        dthread = None
+        if self.speakers_on():   # leci równolegle z Whisperem — zwykle kończy szybciej
+            dthread = threading.Thread(target=lambda: diar.update(turns=self.speakers.diarize(audio)),
+                                       daemon=True, name="diar")
+            dthread.start()
         with self.asr_lock:
             text = transcribe(self.whisper, audio, context)
         asr_ms = (time.perf_counter() - t0) * 1000
+        if dthread is not None:
+            dthread.join(timeout=3.0)
+        self.who_prefix = ""
         events.bus.emit("asr", text=text, dur_s=round(dur, 2), ms=round(asr_ms, 1))
         if not text:
             return
@@ -603,17 +629,18 @@ class Assistant:
                       "asr_s": asr_ms / 1000, "gate_s": 0.0, "gate_at": time.time(), "route": "po imieniu"}
         history = self.store.since(gate.CONTEXT_SECONDS)
         if self.perm_pending and (d := perms.voice_decision(text)):
-            log("🎤", text)
+            log("🎤", self.who_prefix + text)
             self.perm_resolve(next(iter(self.perm_pending)), d, via="głosem")
             return
-        line = self.store.add(text)
+        line = self.add_heard(text, diar.get("turns"))
+        self.maybe_tag_speakers()
         sit = self.situations.get()
         # Sytuacja z szybkimi akcjami (np. prezentacja): całe zdanie to przygotowana fraza („dalej”) =>
         # klawisze od razu, bez bramki, bez mózgu i bez mówienia. Działa niezależnie od przełącznika
         # szybkich komend — te akcje mózg ustawił sam, na wyraźną sytuację, i same wygasają.
         if sit and (act := sit.match(text, gate.ASSISTANT_NAME)):
             if self.peek_fired == self.seg_closed:
-                log("🎤", text)
+                log("🎤", self.who_prefix + text)
                 log("  ", f"🎬 {act.keys} już wciśnięte podglądem — bez dubla")
                 return
             self.run_situation_action(text, act, dur, asr_ms)
@@ -624,7 +651,7 @@ class Assistant:
         # („a teraz zapal”) — też bez bramki; mózg widzi kontekst i w razie czego powie [CISZA].
         named = addressed_by_name(text)
         if named:
-            log("🎤", text)
+            log("🎤", self.who_prefix + text)
             log("  ", f"🟩 PO IMIENIU („{named}”) — bez bramki  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms]")
             events.bus.emit("gate", text=text, p=1.0, directed=True, threshold=gate.THRESHOLD,
                             signals={"po_imieniu": 1.0}, ms=0.0)
@@ -645,7 +672,7 @@ class Assistant:
             return
         # „Dziękuję.”, „Dzień dobry.”, „test, test” — nic do zrobienia (i ulubione halucynacje Whispera)
         if gate.courtesy_only(text):
-            log("🎤", text)
+            log("🎤", self.who_prefix + text)
             log("  ", f"⬜ sama grzeczność / test — nie budzę mózgu  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms]")
             events.bus.emit("gate", text=text, p=0.0, directed=False, threshold=gate.THRESHOLD,
                             signals={"grzecznosc": 1.0}, ms=0.0)
@@ -676,7 +703,7 @@ class Assistant:
         events.bus.emit("gate", text=text, p=round(v.p, 4), directed=v.directed, threshold=thr,
                         signals={k: round(float(x), 4) for k, x in (s or {}).items()}, ms=round(v.latency_ms, 1))
         mark = ("🟩 DO MNIE" if v.directed else "⬜ nie do mnie") + (f" (rozmowa, {conv:.0f} s, próg {thr})" if conv is not None else "")
-        log("🎤", f"{text}")
+        log("🎤", self.who_prefix + text)
         log("  ", f"{mark}  p={v.p:.2f} (dir {s['directed']:.2f} ast {s['to_assistant']:.2f} "
                   f"odp {s['reply_to_human']:.2f} tel {s['phone']:.2f})  "
                   f"[audio {dur:.1f}s, whisper {asr_ms:.0f} ms, basal {v.latency_ms:.0f} ms]")
@@ -793,7 +820,7 @@ class Assistant:
             speaker.join()
         spoken = " ".join(self.played) if self.interrupted else " ".join(stream.spoken)
         secs = info.get("secs") or round(time.perf_counter() - self.t_brain, 2)
-        events.bus.emit("brain_end", reply="" if stream.silent else spoken, silent=stream.silent, secs=secs)
+        events.bus.emit("brain_end", reply="" if stream.silent else spoken, silent=stream.silent or not spoken, secs=secs)
         if tr is not None:
             try:
                 self.emit_latency(tr, info, silent=stream.silent)
@@ -996,7 +1023,7 @@ class Assistant:
         z głośników nie ma lecieć „Dalej.”. Do transkrypcji trafia notka, żeby mózg i bramka widziały, że zrobione.
         `via` = „tekst” (fraza pasuje dosłownie, bez bramki) albo „basal” (wskazał ją w bramce)."""
         if via == "tekst":
-            log("🎤", text)
+            log("🎤", self.who_prefix + text)
             log("  ", f"🎬 akcja sytuacji: {act.keys}  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms, bez bramki i mózgu]")
             events.bus.emit("gate", text=text, p=1.0, directed=True, threshold=gate.THRESHOLD,
                             signals={"sytuacja": 1.0}, ms=0.0)
@@ -1273,6 +1300,108 @@ class Assistant:
             events.bus.emit("hue", target=target, command=command, ok=False, error=str(e))
             self.say(f"Ze światłem nie wyszło: {str(e)[:120]}")
 
+    # --- kto mówi (speakers.py + diar_server.py)
+    def speakers_on(self) -> bool:
+        """Serwer diaryzacji żyje? Jak padł albo jeszcze wstaje — sprawdzamy co 30 s, bez blokowania mowy."""
+        if self.speakers.ok:
+            return True
+        if time.time() - self.speakers_checked > 30:
+            self.speakers_checked = time.time()
+            if self.speakers.health():
+                log("👥", f"Rozpoznawanie mówców włączone, znani: {self.speakers.roster() or 'nikt'}")
+                self.emit_speakers()
+                self.refresh_brain_soon("rozpoznawanie mówców — nowe zasady w prompcie")
+                return True
+        return False
+
+    def add_heard(self, text: str, turns) -> gate.Line:
+        """Wypowiedź do bufora — podzielona na mówców, jeśli diaryzacja ich rozpoznała. Zwraca linię dla
+        bramki: ostatni mówca, ale z pełnym tekstem (bramka i reszta ścieżki działają jak dotąd)."""
+        self.who_prefix = ""
+        epoch = self.speakers.epoch
+        if not turns or epoch is None:
+            if turns is None and self.speakers.last_err and self.speakers_checked < time.time() - 30:
+                log("👥", f"diaryzacja nie odpowiedziała ({self.speakers.last_err[:80]}) — ta wypowiedź bez mówcy")
+                self.speakers_checked = time.time()
+            return self.store.add(text)
+        pieces = speakers.split_by_speaker(getattr(transcribe, "last_parts", []), turns) or [(turns[0].slot, text)]
+        now = time.time()
+        lines = [self.store.add(piece, who=speakers.who_for(epoch, slot) if slot is not None else "mikrofon",
+                                t=now - (len(pieces) - 1 - i) * 0.001)
+                 for i, (slot, piece) in enumerate(pieces)]
+        labels = [self.speakers.label(l.who) for l in lines]
+        events.bus.emit("speaker_turns", parts=[{"who": lb, "text": l.text} for lb, l in zip(labels, lines)],
+                        turns=[[round(t.start, 2), round(t.end, 2), t.slot + 1] for t in turns])
+        if len(lines) == 1:
+            self.who_prefix = f"[{labels[0]}] "
+            return lines[0]
+        self.who_prefix = "[" + " → ".join(dict.fromkeys(labels)) + "] "
+        log("👥", "  |  ".join(f"{lb}: {l.text}" for lb, l in zip(labels, lines)))
+        return dataclasses.replace(lines[-1], text=text)
+
+    def speakers_prompt(self) -> str:
+        return speakers.system_prompt(brain.load_profile().get("name") or "") if self.speakers.ok else ""
+
+    def emit_speakers(self):
+        events.bus.emit("speakers", enabled=self.speakers.ok, epoch=self.speakers.epoch,
+                        roster={str(n): name for n, name in self.speakers.roster().items()})
+
+    def tag_person(self, voice: int, name: str):
+        if not 1 <= voice <= 8 or len(name) > 40:
+            log("❓", f"Tag osoby nie do użycia: głos {voice} = {name}")
+            return
+        old = self.speakers.set_name(voice, name)
+        if name in ("-", "?", ""):
+            log("👥", f"głos {voice}: zapominam {old or 'nic'}")
+        else:
+            log("👥", f"głos {voice} = {name}" + (f" (było: {old})" if old and old != name else ""))
+        self.emit_speakers()
+
+    def maybe_tag_speakers(self):
+        """Ktoś się przedstawił / przywitał, a w ostatnich 90 s mówią głosy bez imion => po cichu pytamy mózg,
+        kto jest kim. Bramka by tego nie przepuściła („siema” to nie polecenie), a imiona mają się nadać same."""
+        if not self.speakers.ok:
+            return
+        recent = self.store.since(90)
+        humans = [l for l in recent if l.who != "asystent"]
+        unt = self.speakers.untagged(l.who for l in humans)
+        cues = [l for l in humans if speakers.intro_cue(l.text)]
+        if not unt or not cues:
+            return
+        key = (tuple(unt), round(cues[-1].t, 3))
+        if key in self.tagged_keys or getattr(self, "tagging", False):
+            return
+        self.tagging = True
+        threading.Thread(target=self.tag_speakers, args=(key, unt), daemon=True, name="tag-speakers").start()
+
+    def tag_speakers(self, key: tuple, unt: list[int]):
+        try:
+            time.sleep(0.4)   # ta sama wypowiedź mogła iść do mózgu zwykłą drogą — on też taguje
+            deadline = time.time() + 15
+            while not self.busy.acquire(blocking=False):
+                if time.time() > deadline:
+                    return   # spróbujemy przy następnej wypowiedzi
+                time.sleep(0.25)
+            try:
+                unt = [n for n in unt if n not in self.speakers.roster()]   # mózg mógł już otagować w odpowiedzi
+                if not unt:
+                    self.tagged_keys.add(key)
+                    return
+                recent = self.store.since(90)
+                roster = self.speakers.roster()
+                prompt = speakers.tag_prompt(Transcript.fmt(recent), unt, roster, brain.SILENT)
+                log("👥", f"pytam mózg po cichu, kto jest kim (bez imion: {', '.join(map(str, unt))})")
+                self.answer_streaming(1, prompt=prompt)
+                self.tagged_keys.add(key)
+            finally:
+                self.busy.release()
+            if self.pending:   # ktoś coś powiedział do nas, gdy mózg tagował — odpowiedz teraz
+                threading.Thread(target=self.respond, daemon=True).start()
+        except Exception as e:  # noqa: BLE001
+            log("💥", f"tagowanie mówców: {type(e).__name__}: {e}")
+        finally:
+            self.tagging = False
+
     def handle_tag(self, tag: str):
         """Tag z odpowiedzi Claude'a, wyłapany w locie ze strumienia (do mowy nie trafia)."""
         events.bus.emit("brain_tag", tag=tag)
@@ -1324,6 +1453,9 @@ class Assistant:
                 self.operator_task = op.group(1).strip()
                 log("🖱️", f"Zadanie dla operatora pulpitu: {self.operator_task}")
             return
+        if o := re.fullmatch(r"\[\s*OSOBA\s+(?:g[łl]os\s*)?(\d+)\s*=\s*([^\]]*)\]", tag.strip(), re.I):
+            self.tag_person(int(o.group(1)), o.group(2).strip())
+            return
         m = re.fullmatch(r"\[MINUTNIK\s+(\d+)\s*\|\s*([^\]]*)\]", tag.strip())
         if not m:
             log("❓", f"Nieznany tag od Claude'a: {tag}")
@@ -1367,8 +1499,8 @@ class Assistant:
     def shutdown(self):
         """„Zakończ” z traya widgetu: ubija cały stos Wignera i kończy asystenta.
 
-        Własne dzieci (mózg Claude/Codex, pc_tools, nakładka sterowania) plus serwer głosu
-        i bramkę basal-serve — te rozpoznajemy po linii poleceń / katalogu, nic obcego.
+        Własne dzieci (mózg Claude/Codex, pc_tools, nakładka sterowania) plus serwer głosu,
+        serwer mówców i bramkę basal-serve — te rozpoznajemy po linii poleceń / katalogu, nic obcego.
         Ollamy nie ruszamy (to ogólna usługa)."""
         log("👋", "Zakończ z traya — zamykam cały stos")
         events.bus.emit("status", msg="zamykam")
@@ -1384,7 +1516,8 @@ class Assistant:
 
             # serwery szukamy po portach (przeglądanie wszystkich procesów w systemie trwa ~7 s),
             # potem w górę przez launchery venv (basal-serve.exe → python.exe → python3.12)
-            servers = {8000: "basal-serve", int(TTS_URL.rsplit(":", 1)[1]): "tts_server.py"}
+            servers = {8000: "basal-serve", int(TTS_URL.rsplit(":", 1)[1]): "tts_server.py",
+                       int(speakers.DIAR_URL.rsplit(":", 1)[1]): "diar_server.py"}
             for c in psutil.net_connections("tcp"):
                 key = servers.get(c.laddr.port) if c.status == psutil.CONN_LISTEN and c.pid else None
                 if not key:
@@ -1858,7 +1991,7 @@ class Assistant:
 
         threading.Thread(target=feeder, daemon=True).start()
         self.segmenter()
-        while self.busy.locked():   # poczekaj na ostatnią odpowiedź
+        while self.busy.locked() or getattr(self, "tagging", False):   # poczekaj na ostatnią odpowiedź i tagowanie
             time.sleep(0.2)
         time.sleep(1)
 

@@ -34,9 +34,10 @@
 ## 🧠 Jak to działa
 
 ```
-🎤 mikrofon ─► Silero VAD ─► Whisper large-v3-turbo ─► 📜 bufor 45 min (SQLite)
-   (ciągle,    (tylko gdy      (GPU, ~0,5 s / wypowiedź)          │
-    ~0% CPU)    ktoś mówi)                                        ▼
+🎤 mikrofon ─► Silero VAD ─┬► Whisper large-v3-turbo ─► 📜 bufor 45 min (SQLite)
+   (ciągle,    (tylko gdy  │ (GPU, ~0,5 s / wypowiedź)       „Józef (głos 2): …”
+    ~0% CPU)    ktoś mówi) └► 👥 Nemotron 3 Diarization            │
+                              (kto mówi, równolegle)              ▼
                                           „Wigner, …”? ──► prosto do mózgu
                                           „dziękuję” / „test, test”? ──► nic (filtr grzeczności)
                                                      │
@@ -381,6 +382,47 @@ Strona **Personalizacja** to stały profil, który ląduje w prompcie systemowym
 - Zmiana startuje nową sesję mózgu w tle, ale dopiero po 2 s spokoju, więc klikanie po opcjach nie restartuje sesji pięć razy. Profil działa od następnego pytania.
 - Profil **nie zmienia zasad**: Wigner dalej milczy, gdy to nie do niego, i dopytuje przed rzeczami nieodwracalnymi. Prompt mówi to wprost.
 - Plik: `data/profile.json`, najwyżej 2000 znaków na pole. Bramka profilu nie widzi (każdy token to opóźnienie przy każdej wypowiedzi), więc to kontekst dla mózgu, nie dla „czy to do mnie”.
+
+### 👥 Kto mówi: Wigner rozróżnia ludzi w pokoju i sam łapie imiona
+
+Dwie osoby w pokoju, jeden mikrofon. Mówisz „siema, jestem Spider, jest ze mną Józef”, Józef rzuca „siema, co tam?”, a Wigner od tej chwili wie, które zdania są Józefa. Nikt niczego nie klika i nie nagrywa próbek głosu. Imiona nadaje mózg, z samej rozmowy.
+
+```
+segment z VAD ─┬─► Whisper ──────────────────────────► tekst ─┐
+               └─► 👥 Nemotron 3 Diarization (strumień) ─► kto ┴─► „Józef (głos 2): siema, co tam?”
+                   pamięć głosów między wypowiedziami          │
+                                                               ▼
+               przedstawienie / powitanie + głos bez imienia ─► 🤫 ciche pytanie do mózgu
+                                                                 → [OSOBA 2 = Józef]
+```
+
+- **Model**: [NVIDIA Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) (100M, do 8 osób, licencja OpenMDW 1.1). Siedzi w osobnym procesie [diar_server.py](diar_server.py) (venv `.venv-diar`, HTTP `127.0.0.1:47802`). Asystent wysyła mu każdy segment mowy, ten sam co Whisperowi. Serwer skleja segmenty w jeden ciągły strumień i karmi nim model kawałek po kawałku, z pamięcią mówców (*speaker cache*). Dzięki temu „głos 2” za godzinę to dalej Józef.
+- **Równolegle z Whisperem**: diaryzacja leci w osobnym wątku w tym samym czasie co rozpoznawanie mowy, więc odpowiedź nie czeka na nią ani chwili dłużej.
+- **Zmiana mówcy w środku segmentu**: szybka wymiana zdań bez pauzy („— Idziemy? — No.”) wpada do VAD jako jedna wypowiedź. Model rozdziela ją co do dziesiątych sekundy, a kawałki Whispera (z czasami) trafiają do bufora jako osobne linie, każda ze swoim mówcą.
+- **Imiona daje mózg, nie regex**: w promptcie systemowym mózg dostaje zasady tagu `[OSOBA <numer> = <imię>]`. Bramka nie przepuściłaby „siema” (to nie polecenie), więc gdy padnie przedstawienie albo powitanie, a w ostatnich 90 s mówi głos bez imienia, asystent **po cichu** pyta mózg, kto jest kim. Mózg odpowiada samymi tagami albo `[CISZA]`, nic nie idzie na głos. Pomyłkę poprawia kolejnym tagiem, a `[OSOBA 2 = -]` zapomina.
+- **Mózg widzi imiona**: transkrypcja dla mózgu ma `Spider (głos 1): …`, `Józef (głos 2): …`, `głos 3: …` zamiast samego „człowiek”. Może więc odpowiedzieć „Józef, jest czternasta dwadzieścia pięć”, kiedy Spider prosi „powiedz Józefowi, która godzina”, i pamięta, kto o co prosił.
+- **Restart**: imiona są w `data/speakers.json`, per „epoka” serwera. Asystent może się restartować do woli, a numery głosów i imiona zostają. Restart **serwera** (albo `POST /reset`) to nowa numeracja, więc stare imiona dostają dopisek „(wcześniej)”.
+- **Bez serwera wszystko działa jak dawniej** (każdy to „człowiek”). Asystent co 30 s sprawdza, czy serwer wstał, i wtedy sam włącza mówców, łącznie z nową sesją mózgu.
+
+Zmierzone na RTX 2070 (fp16, tryb `low_latency`), na syntetycznej rozmowie trzech głosów ([tools/make_dialog.py](tools/make_dialog.py)):
+
+| co | wynik |
+|---|---|
+| głos przypisany do wypowiedzi | **6/6**, Spider po dwóch cudzych zdaniach dalej jest głosem 1 |
+| zmiana mówcy w sklejonym segmencie | **3/3** |
+| diaryzacja segmentu 1,5–4,4 s | 165–440 ms (równolegle z Whisperem) |
+| imiona z cichego pytania (Sonnet) | **3/3**: Spider, Józef po „siema, siema, co tam?”, Kasia; 3,8–9,4 s w tle |
+
+```powershell
+py -3.12 -m venv .venv-diar
+.venv-diar\Scripts\pip install torch --index-url https://download.pytorch.org/whl/cu126
+.venv-diar\Scripts\pip install git+https://github.com/huggingface/transformers accelerate numpy
+.\start.ps1 -Widget                      # serwer mówców wstaje sam, gdy jest .venv-diar
+.venv\Scripts\python tools\test_diar.py data\dialog_test.wav --reset     # sama diaryzacja na pliku
+.venv\Scripts\python tools\test_tagging.py data\dialog_test.wav          # + imiona od prawdziwego mózgu
+```
+
+Venv waży ~4,4 GB (torch CUDA), wagi ~0,4 GB (cache Hugging Face), VRAM ~230 MB w fp16 (plus kontekst CUDA procesu). Model jest trenowany głównie na angielskim, mandaryńskim i językach Indii, ale głos to akustyka, nie słownik: na polskim rozróżnia ludzi bez problemu. Myli się przy gadaniu naraz i przy wtrąceniach krótszych niż ~0,6 s, które doklejamy do dominującego mówcy.
 
 ### ⏱ Tryb debug: na którym etapie czkawka
 
@@ -818,6 +860,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 | [transcript.py](transcript.py) | bufor transkrypcji w SQLite, retencja 45 min |
 | [scenarios.py](scenarios.py) · [eval_gate.py](eval_gate.py) | zestaw testowy i ewaluacja |
 | [events.py](events.py) | szyna zdarzeń dla UI (TCP, JSON lines, powtórka po połączeniu) |
+| [speakers.py](speakers.py) · [diar_server.py](diar_server.py) | kto mówi: serwer Nemotron 3 Diarization (osobny venv, HTTP na 127.0.0.1:47802, strumień z pamięcią głosów) + imiona z tagu `[OSOBA …]` w `data/speakers.json` |
 | [tts_server.py](tts_server.py) · [tts_onnx.py](tts_onnx.py) | serwer głosu (osobny venv), HTTP na 127.0.0.1:47801: Supertonic 3 / Chatterbox ONNX Q4 / torch |
 | [pc_tools.py](pc_tools.py) | narzędzia „na kompie” dla mózgu (serwer MCP): media, okna, programy, system, notatki, przypomnienia, ekran, PowerShell |
 | [office.py](office.py) | narzędzie `office`: Excel i Word przez COM, w twojej instancji albo w ukrytej, bez okna i bez focusu |
@@ -826,6 +869,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 | [reminders.py](reminders.py) | przypomnienia i minutniki w `data/reminders.json`: terminy, powtarzanie, zapis atomowy |
 | [mcp_servers.example.json](mcp_servers.example.json) | przykład własnych serwerów MCP → skopiuj do `data/mcp_servers.json` |
 | [hue.py](hue.py) | Philips Hue: wyszukiwanie mostka, parowanie, pokoje/lampy, kolory → tag `[ŚWIATŁO …]` |
+| [tools/make_dialog.py](tools/make_dialog.py) · [tools/test_diar.py](tools/test_diar.py) · [tools/test_tagging.py](tools/test_tagging.py) | rozmowa kilku głosów z Supertonica → diaryzacja na pliku → imiona od prawdziwego mózgu |
 | [tools/show_log.py](tools/show_log.py) | podgląd logu sesji (`data/logs/*.jsonl`) |
 | [tools/eval_actions.py](tools/eval_actions.py) | basal jako dopasowanie szybkich akcji: parafrazy i gadka, która nic nie może odpalić |
 | [tools/test_peek.py](tools/test_peek.py) | wczesny podgląd szybkich akcji na nagraniach: segmenter + VAD + Whisper, bez mózgu i bez wciskania klawiszy |
@@ -850,7 +894,9 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 ## 🗺️ Co dalej
 
 - [ ] tydzień logów z prawdziwego mikrofonu → `basal-calibrate` na własnych danych
-- [ ] rozpoznawanie mówcy (embeddingi ECAPA), żeby reagował tylko na ciebie, a nie na TV
+- [x] kto mówi: Nemotron 3 Diarization strumieniowo + imiona nadawane przez mózg z samej rozmowy („jestem Spider, jest ze mną Józef”)
+- [ ] mówcy w instalatorze (`.venv-diar`) i w oknie debug / widgecie (etykiety głosów, lista osób w „Teraz”)
+- [ ] głos właściciela na stałe (odcisk z kreatora), żeby przeżył restart serwera i dał tryb „polecenia tylko od szefa”
 - [x] więcej lokalnych akcji (notatki, lista zakupów, sterowanie kompem)
 - [ ] streaming odpowiedzi Claude'a → TTS, żeby nie czekać 7 s w ciszy
 - [x] okno debug w Rust z chmurą cząsteczek na GPU
