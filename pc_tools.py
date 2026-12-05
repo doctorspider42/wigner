@@ -22,6 +22,8 @@ import unicodedata
 from ctypes import wintypes
 from pathlib import Path
 
+import office
+
 ROOT = Path(__file__).parent
 NOTES = ROOT / "data" / "notes"
 TOOLS_LOG = ROOT / "data" / "logs" / "tools.jsonl"
@@ -665,6 +667,7 @@ TOOLS = {
     "key": (key, "Klawisze w aktywnym oknie: 'enter', 'ctrl+l', 'alt+tab', 'ctrl+shift+t', 'f5'; kilka po spacji ('tab tab enter'). "
                  "Do pisania tekstu użyj type_text.",
             S({"keys": {"type": "string"}}, ["keys"])),
+    "office": (office.office, office.DESCRIPTION, S(office.SCHEMA_PROPS, ["app", "action", "file"])),
     "powershell": (powershell, "Dowolne polecenie PowerShell na komputerze użytkownika (Windows). Do wszystkiego, czego nie ma "
                                "w innych narzędziach. Zwraca kod wyjścia, stdout i stderr. Niczego nie kasuj ani nie zmieniaj "
                                "w systemie bez wyraźnej zgody człowieka.",

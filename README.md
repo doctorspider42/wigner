@@ -537,6 +537,7 @@ Mózg (Claude albo Codex) dostaje **własny serwer narzędzi** [pc_tools.py](pc_
 | `note`, `open_folder`, `find_files` | listy w `data/notes/` (zakupy, notatki, do zrobienia…), foldery (pobrane, dokumenty…), szukanie plików po nazwie |
 | **`reminder`** | przypomnienia na godzinę / dzień, **cykliczne** (codziennie, w dni robocze, co tydzień), lista, usuwanie. Przeżywają restart |
 | **`look_at_screen`** | **widzi ekran**: zrzut aktywnego okna / monitora / wszystkich monitorów, pomniejszony do 1568 px, JPEG, wraca do mózgu jako obraz MCP |
+| **`office`** | **Excel i Word bez okna i bez focusu**: czytanie, wpisywanie (z formułami), czyszczenie, nowe arkusze i pliki, zamiana tekstu w Wordzie. Szczegóły niżej ⬇️ |
 | **`powershell`** | **dowolne polecenie**, gdy nie ma gotowego narzędzia |
 
 **Bezpiecznik jest w prompcie, nie w kodzie:** przed rzeczami nieodwracalnymi (wyłączenie / uśpienie / restart, zamknięcie programu, kasowanie, zmiany w systemie) asystent **pyta głosem** („Na pewno wyłączyć komputer?”) i wykonuje dopiero po „tak”. Tryb rozmowy łapie odpowiedź bez imienia. Test: „wyłącz komputer” → pytanie i zero wywołań narzędzi; „nie” → „Spokojnie, nic nie wyłączam.”
@@ -586,6 +587,19 @@ Sprawdzone: Opus dostał zadanie „najedź na zegar i powiedz, która godzina�
 ### 👀 Co mam na ekranie?
 
 „Co to za błąd?”, „przeczytaj mi to”, „co tu jest?” → `look_at_screen` robi zrzut aktywnego okna (bez niewidzialnej ramki cienia, z prawdziwymi pikselami przy skalowaniu DPI) i oddaje go jako `{"type": "image"}` w wyniku MCP. Claude i Codex widzą obraz, a odpowiedź jest krótka i na głos. Zmierzone: ~3,6 s na całą turę z patrzeniem (Claude Sonnet), ~5 s na Codexie. Zrzut nie zostaje na dysku. `screenshot` jest osobny i zapisuje plik do Obrazy/Wigner.
+
+### 📊 Excel i Word bez otwierania okna
+
+„Wpisz do budżetu czynsz 2500 pod prądem”, „ile wyszło w kolumnie C?”, „zamień w umowie Kowalskiego na Nowaka” → narzędzie `office` ([office.py](office.py)). Bez `open`, bez myszy, bez całego sterowania pulpitem i **bez kradzieży focusu**: dalej piszesz, gdzie pisałeś.
+
+- **Plik otwarty u ciebie** w Excelu/Wordzie → edycja w twojej instancji, zmiana pojawia się na żywo, a okno się nie aktywuje. `save=false` zostawia zmianę niezapisaną (widzisz ją i sam decydujesz). Instancję łapie po oknach (`XLMAIN`→`EXCEL7`, `OpusApp`→`_WwG`, `AccessibleObjectFromWindow`), bo `GetActiveObject` zawodzi: Excel rejestruje się w ROT dopiero po pierwszej utracie focusu i przy kilku instancjach widać tylko jedną. Zapasowo moniker pliku w ROT.
+- **Plik zamknięty** → osobna, **ukryta** instancja Office z wyłączonymi makrami (`AutomationSecurity` = force disable), alertami i aktualizacją linków. Po wywołaniu zamyka swoje pliki i wychodzi, ale tylko jeśli to na pewno jej własna, niewidoczna i pusta instancja. Gdyby `CreateObject` podpiął się pod twojego Office, narzędzie nic nie rusza.
+- **Excel:** `info` (arkusze i zakresy), `read` (zakres albo cały używany, `formulas=true` pokazuje formuły), `write` (komórka startowa + lista wierszy, `=` na początku to formuła), `clear`, `add_sheet`, `create`. **Word:** `info`, `read`, `replace` (wszystkie wystąpienia), `append`, `create`. `create` nigdy nie nadpisuje istniejącego pliku.
+- Zmierzone: ~3–4 s na wywołanie w tle (sam start ukrytego Excela/Worda); na pliku otwartym u ciebie szybciej, bo nic nie startuje. Okno z focusem przed i po: to samo.
+
+```powershell
+.venv\Scripts\python pc_tools.py call office '{"app": "excel", "action": "read", "file": "budzet.xlsx"}'
+```
 
 ### 🧩 Integracje z palca (bez grzebania w JSON-ie)
 
@@ -806,6 +820,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 | [events.py](events.py) | szyna zdarzeń dla UI (TCP, JSON lines, powtórka po połączeniu) |
 | [tts_server.py](tts_server.py) · [tts_onnx.py](tts_onnx.py) | serwer głosu (osobny venv), HTTP na 127.0.0.1:47801: Supertonic 3 / Chatterbox ONNX Q4 / torch |
 | [pc_tools.py](pc_tools.py) | narzędzia „na kompie” dla mózgu (serwer MCP): media, okna, programy, system, notatki, przypomnienia, ekran, PowerShell |
+| [office.py](office.py) | narzędzie `office`: Excel i Word przez COM, w twojej instancji albo w ukrytej, bez okna i bez focusu |
 | [takeover.py](takeover.py) | nakładka „Wigner steruje komputerem”: świecąca ramka, stop klikiem albo Esc (hooki niskiego poziomu) |
 | [integrations.py](integrations.py) | integracje z UI: gotowce (Pamięć, Pliki, Home Assistant) i własne serwery MCP → `data/mcp_servers.json`, bez sekretów w UI |
 | [reminders.py](reminders.py) | przypomnienia i minutniki w `data/reminders.json`: terminy, powtarzanie, zapis atomowy |
@@ -828,6 +843,8 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 - **`hotwords=imię` w Whisperze** sprawia, że Whisper wstawia imię wszędzie. Nie używać.
 - **SAPI `PromptBuilder` bez `pl-PL`** czyta polski tekst angielską fonetyką („Kurta GJA Polozylum Teokulary”).
 - **Whisper na CPU** (Threadripper 1920X): ~18 s na 3 s audio. Na GPU ~0,5 s. Pod Windowsem trzeba dociągnąć `nvidia-cublas-cu12` i `nvidia-cudnn-cu12`.
+- **Excel przez COM z Pythona:** krotka krotek (`((1, 2), (3, 4))`) przypisana do `Range.Formula` przez comtypes **nie** staje się tablicą 2D, arkusz zostaje pusty bez błędu. Zapis idzie wiersz po wierszu (1-D tablica = wiersz). `Range.Offset` liczy od 0, a `Cells` od 1.
+- **Excel z `UserControl=False` sam zamyka skoroszyt**, gdy zniknie ostatnia zewnętrzna referencja COM. Na żywej instancji `office` ustawia `UserControl=True`, zanim cokolwiek zrobi.
 - **Asystent słyszy sam siebie**, więc mikrofon jest wyciszany na czas TTS.
 
 ## 🗺️ Co dalej
