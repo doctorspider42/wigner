@@ -224,6 +224,10 @@ pub struct AssistantModel {
     pub chat: Vec<crate::event::ChatItem>,
     /// Czy przyszła już historia (`chat_history`) w tym połączeniu.
     pub chat_loaded: bool,
+    /// Czy w buforze jest coś starszego niż najstarsza wczytana linia.
+    pub chat_more: bool,
+    /// Czekamy na stronę historii (żeby nie słać prośby co klatkę).
+    pub chat_loading: bool,
     /// Mózg właśnie układa sytuację z „Co teraz robisz?” (tekst prośby).
     pub situation_asking: Option<String>,
     /// Ostatnie podgrzewanie w tle: (t, co, opis).
@@ -504,9 +508,11 @@ impl AssistantModel {
                     l.to_me = true;
                 }
             }
-            EventKind::ChatHistory { items } => {
+            EventKind::ChatHistory { items, more, .. } => {
                 self.chat_merge(items);
                 self.chat_loaded = true;
+                self.chat_more = *more;
+                self.chat_loading = false;
             }
             EventKind::Latency { text, total_s, silent, stages } => push_capped(
                 &mut self.latency,

@@ -908,9 +908,10 @@ class Assistant:
         for ln in getattr(self, "heard_lines", None) or []:
             self.store.mark_to_me(ln.t)
 
-    def emit_chat_history(self):
-        items = [self.chat_item(t, w, x, m) for t, w, x, m in self.store.history()]
-        events.bus.emit("chat_history", items=items[-2000:])
+    def emit_chat_history(self, before: float | None = None, limit: int = 150):
+        rows, more = self.store.history(before, max(1, min(int(limit), 500)))
+        events.bus.emit("chat_history", items=[self.chat_item(t, w, x, m) for t, w, x, m in rows],
+                        before=before, more=more)
 
     def chat_text(self, text: str):
         """Wiadomość wpisana w czacie widgetu: na pewno do nas — bez bramki, jak „Wigner, …”."""
@@ -2312,7 +2313,7 @@ class Assistant:
         elif c == "chat_send":
             self.chat_text(str(cmd.get("text", "")))
         elif c == "chat_history":
-            self.emit_chat_history()
+            self.emit_chat_history(cmd.get("before"), cmd.get("limit") or 150)
         elif c == "set_voice_replies":
             self.voice_on = bool(cmd.get("enabled"))
             save_settings(voice_replies=self.voice_on)

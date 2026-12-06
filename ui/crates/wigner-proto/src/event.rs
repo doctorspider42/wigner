@@ -258,8 +258,9 @@ pub enum Command {
     Shutdown,
     /// Wiadomość wpisana w czacie (bez bramki, jak „Wigner, …”).
     ChatSend { text: String },
-    /// Poproś o historię z bufora (odpowiedź: `chat_history`).
-    ChatHistory,
+    /// Poproś o stronę historii z bufora: `limit` linii starszych niż `before` (brak = najnowsze).
+    /// Odpowiedź: `chat_history`.
+    ChatHistory { before: Option<f64>, limit: Option<u32> },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -342,8 +343,14 @@ pub enum EventKind {
     ChatLine(ChatItem),
     /// Linia o czasie `t` okazała się „do asystenta”.
     ChatMark { t: f64 },
-    /// Cała historia z bufora (na prośbę `chat_history`).
-    ChatHistory { items: Vec<ChatItem> },
+    /// Strona historii z bufora (na prośbę `chat_history`); `more` = jest coś starszego.
+    ChatHistory {
+        items: Vec<ChatItem>,
+        #[serde(default)]
+        before: Option<f64>,
+        #[serde(default)]
+        more: bool,
+    },
     /// Rozkład opóźnienia jednej odpowiedzi: od końca mowy do pierwszego dźwięku / akcji.
     Latency {
         text: String,

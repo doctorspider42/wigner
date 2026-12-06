@@ -58,12 +58,15 @@ class Transcript:
         if self.on_mark is not None:
             self.on_mark(t)
 
-    def history(self, seconds: float | None = None) -> list[tuple[float, str, str, bool]]:
-        """(t, who, tekst z podpisem, do_mnie) — do historii w widgecie."""
+    def history(self, before: float | None = None, limit: int = 150) -> tuple[list[tuple[float, str, str, bool]], bool]:
+        """Strona historii dla czatu w widgecie: najnowsze `limit` linii starszych niż `before`
+        (rosnąco po czasie) i czy jest coś jeszcze starszego. (t, who, tekst z podpisem, do_mnie)."""
         with self.lock:
             rows = self.db.execute("SELECT t, who, COALESCE(caption, text), COALESCE(to_me, 0) FROM lines "
-                                   "WHERE t >= ? ORDER BY t", (time.time() - (seconds or self.retention),)).fetchall()
-        return [(t, w, x, bool(m)) for t, w, x, m in rows]
+                                   "WHERE t >= ? AND t < ? ORDER BY t DESC LIMIT ?",
+                                   (time.time() - self.retention, before if before is not None else 1e18, limit + 1)).fetchall()
+        more = len(rows) > limit
+        return [(t, w, x, bool(m)) for t, w, x, m in reversed(rows[:limit])], more
 
     def since(self, seconds: float, *, speech_only: bool = False) -> list[Line]:
         column = "text" if speech_only else "COALESCE(caption, text)"

@@ -208,7 +208,7 @@ Bez ramki, bez paska zadań, z **prawdziwą przezroczystością** (DX12 + Direct
 
 ### 💬 Czat i historia: pisz zamiast mówić
 
-<img src="docs/chat.png" alt="Czat Wignera: rozmowa z bąbelkami (pisane, mówione, odpowiedzi) i zakładka Historia z wyszukiwarką" width="100%">
+<img src="docs/chat.png" alt="Czat Wignera: jeden wątek z bąbelkami (pisane, mówione, odpowiedzi) i zwiniętą rozmową w pokoju" width="420">
 
 Czasem gadać się nie da (dziecko śpi, open space, call), a czasem chcesz zobaczyć, co Wigner odpowiedział 10 minut temu. Do tego jest panel czatu, który **wyrasta z kuli**:
 
@@ -219,13 +219,13 @@ Czasem gadać się nie da (dziecko śpi, open space, call), a czasem chcesz zoba
 | tray → Czat | jak wyżej |
 | `Esc` / klik obok / ✕ | zwija (przypięty 📌 zostaje na wierzchu) |
 
-- **Rozmowa:** ostatnie 24 h prosto z bufora transkrypcji, na żywo. Twoje zdania po prawej (szare = powiedziane, z ikonką mikrofonu i imieniem z diaryzacji; niebieskie = napisane), Wigner po lewej w ramce. Trzy bursztynowe kropki = myśli, odpowiedź rośnie zdanie po zdaniu.
+- **Jeden wątek, jak w komunikatorze.** Nie ma „nowych tematów”, więc nie ma zakładek: na start ładuje się ostatnie ~120 linii, a starsze **dociągają się stronami przy przewijaniu do góry** (widok nie skacze), aż do początku bufora (24 h). Nic nie wisi w pamięci na zapas.
+- Twoje zdania po prawej (szare = powiedziane, z ikonką mikrofonu i imieniem z diaryzacji; niebieskie = napisane), Wigner po lewej w ramce. Trzy bursztynowe kropki = myśli, odpowiedź rośnie zdanie po zdaniu. Po przerwie > 15 min stoi separator z godziną.
 - **Rozmowa w pokoju, która nie była do Wignera,** zwija się w pigułkę 👥 z liczbą zdań. Klik ją rozwija. Bramka oznacza w bazie, co było „do mnie” (kolumna `to_me`), więc po restarcie podział się nie gubi.
 - **Pisanie:** `Enter` wysyła, `Shift+Enter` to nowa linia. Tekst idzie do mózgu **bez bramki**, jak „Wigner, …”, a mózg widzi go jako `CZŁOWIEK (napisał w czacie)`. Szybkie komendy („zgaś światło”) działają tak samo jak głosem.
 - **🔊 / 🔇** obok pola to ten sam przełącznik co „Odpowiadaj głosem” w trayu: wyłączony = odpowiedź tylko na ekranie.
-- **Historia:** te same 24 h pocięte na rozmowy (przerwa > 15 min = nowa), pogrupowane po dniach, z wyszukiwarką po treści i imionach. Klik przenosi do tej rozmowy.
 
-Pod spodem: komendy `chat_send` / `chat_history` i zdarzenia `chat_line`, `chat_mark`, `chat_history` na tej samej szynie co reszta ([protokół](#protokół-zdarzeń)). Projekt powstał najpierw na kanwie, jak preferencje. Zrzut bez otwierania okna na pulpicie: `WIGNER_CHAT=1` (albo `=historia`) `wigner-widget --screenshot plik.pam`.
+Pod spodem: komendy `chat_send` / `chat_history` i zdarzenia `chat_line`, `chat_mark`, `chat_history` na tej samej szynie co reszta ([protokół](#protokół-zdarzeń)). Projekt powstał najpierw na kanwie, jak preferencje. Zrzut bez otwierania okna na pulpicie: `WIGNER_CHAT=1 wigner-widget --screenshot plik.pam`.
 
 ### 🎛️ Style animacji
 
@@ -829,7 +829,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `operator_start` → `operator_end` | `task`, `brain`, `model` → `secs`, `interrupted` (czerwona kropka w trayu) |
 | `mcp` / `mcp_status` | serwery `[{name,builtin,enabled,status,description,tools}]` (sticky) / surowy stan z mózgu |
 | `log` / `error` | lustro konsoli / `msg` |
-| `chat_line` / `chat_mark` / `chat_history` | nowa linia bufora `{t,kind,who,text,to_me}` (`kind`: heard / typed / assistant / sound) / linia `t` była „do mnie” / całe 24 h `items[…]` — czat w widgecie |
+| `chat_line` / `chat_mark` / `chat_history` | nowa linia bufora `{t,kind,who,text,to_me}` (`kind`: heard / typed / assistant / sound) / linia `t` była „do mnie” / strona historii `items[…]`, `before`, `more` — czat w widgecie |
 
 | `devices` | `devices[{index,name,default}]`, `current` (`null` = domyślny), `switchable` |
 | `name` | `name`: imię, na które reaguje bramka i którym przedstawia się Claude |
@@ -853,7 +853,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `set_voice_replies` + `enabled` | odpowiedzi głosem albo same napisy (`data/settings.json` → `voice_replies`) |
 | `set_overlay` + `enabled` | pokaż / schowaj ramkę „Wigner steruje komputerem” (hamulec klik/Esc działa zawsze) |
 | `set_mcp` + `name`, `enabled` / `reload_mcp` | włącz/wyłącz własny serwer MCP / przeczytaj `data/mcp_servers.json` od nowa |
-| `chat_send` + `text` / `chat_history` | wiadomość z czatu (bez bramki, jak „Wigner, …”) / poproś o historię z bufora |
+| `chat_send` + `text` / `chat_history` + `before`, `limit` | wiadomość z czatu (bez bramki, jak „Wigner, …”) / strona historii: `limit` linii starszych niż `before` (brak = najnowsze) |
 
 Mikrofon i imię zmienione z UI lądują w `data/settings.json` i przeżywają restart. Jawne `--device` / `--name` z linii poleceń wygrywają, więc jak chcesz, żeby wybór z UI się trzymał, odpalaj bez `-Device`.
 

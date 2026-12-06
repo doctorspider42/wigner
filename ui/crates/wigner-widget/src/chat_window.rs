@@ -1,7 +1,7 @@
 //! Czat z Wignerem: panel wysuwany obok chmury (klik w kulę, Ctrl+Alt+Space, tray).
 //!
-//! Dwie zakładki: „Rozmowa” (ostatnie 24 h z bufora transkrypcji, na żywo) i „Historia” (te same linie
-//! pocięte na rozmowy po przerwach, z wyszukiwarką). Wiadomość wpisana tu idzie do mózgu bez bramki,
+//! Jeden wątek jak w komunikatorze: na start ostatnia porcja z bufora transkrypcji (24 h), starsze
+//! dociągają się stronami przy przewijaniu do góry. Wiadomość wpisana tu idzie do mózgu bez bramki,
 //! jak „Wigner, …”. Rozmowa w pokoju, która nie była do Wignera, zwija się w szarą pigułkę z liczbą.
 //! Projekt: kanwa „Wigner — historia i czat tekstowy”.
 
@@ -13,8 +13,10 @@ use wigner_proto::event::ChatItem;
 
 const CHAT_VIEWPORT: &str = "wigner-chat";
 pub(super) const CHAT_SIZE: [f32; 2] = [420.0, 620.0];
-/// Przerwa, po której zaczyna się nowa rozmowa (separator z godziną, osobny wpis w historii).
+/// Przerwa, po której w wątku stoi separator z godziną.
 const GAP_S: f64 = 15.0 * 60.0;
+/// Ile linii na stronę historii.
+const PAGE: u32 = 120;
 
 const PANEL: Color32 = Color32::from_rgb(12, 14, 22);
 const HEARD_BG: Color32 = Color32::from_rgb(22, 27, 42);
@@ -28,9 +30,7 @@ const WIG_LINE: Color32 = Color32::from_rgb(27, 42, 64);
 #[derive(Default)]
 pub(super) struct Chat {
     pub open: bool,
-    tab: usize,
     input: String,
-    search: String,
     pinned: bool,
     pos: Option<[f32; 2]>,
     had_focus: bool,
@@ -39,8 +39,10 @@ pub(super) struct Chat {
     asked_for: Option<u64>,
     /// Rozwinięte pigułki „rozmowa w pokoju” (czas pierwszej linii).
     expanded: HashSet<u64>,
-    /// Przewiń rozmowę do tej chwili (klik w historii).
-    jump: Option<f64>,
+    /// Doczytywanie starszych: wysokość treści w chwili prośby (żeby po wczytaniu nie skoczyło)
+    /// i przesunięcie do ustawienia w następnej klatce.
+    older_from_h: Option<f32>,
+    next_offset: Option<f32>,
     /// Okno raz stworzone żyje dalej (tylko chowane) — tworzenie od nowa miga pustym oknem.
     pub created: bool,
     /// Widoczność ostatnio wysłana do okna.
@@ -68,7 +70,6 @@ impl Chat {
         self.created = true;
         self.had_focus = false;
         self.want_focus = true;
-        self.tab = 0;
     }
 
     pub fn hide(&mut self) {
@@ -338,18 +339,28 @@ impl State {
         if std::env::var("WIGNER_CHAT").is_ok() {
             self.chat.show(None, None);
             self.chat.pinned = true;
-            if std::env::var("WIGNER_CHAT").as_deref() == Ok("historia") {
-                self.chat.tab = 1;
-            }
         }
         self
     }
 
-    /// Prośba o historię raz na połączenie (po restarcie asystenta bufor dalej jest w SQLite).
+    /// Najnowsza strona historii raz na połączenie (po restarcie asystenta bufor dalej jest w SQLite).
     fn chat_need_history(&mut self) {
         if self.model.connected.is_some() && !self.model.chat_loaded && self.chat.asked_for != Some(self.model.counters.connects) {
             self.chat.asked_for = Some(self.model.counters.connects);
-            let _ = self.commander.send(&Command::ChatHistory);
+            self.model.chat_loading = true;
+            let _ = self.commander.send(&Command::ChatHistory { before: None, limit: Some(PAGE) });
+        }
+    }
+
+    /// Kolejna, starsza strona (przewinięte do góry).
+    fn chat_load_older(&mut self, content_h: f32) {
+        if self.model.chat_loading || !self.model.chat_more || self.model.connected.is_none() {
+            return;
+        }
+        let Some(oldest) = self.model.chat.first().map(|l| l.t) else { return };
+        if self.commander.send(&Command::ChatHistory { before: Some(oldest), limit: Some(PAGE) }).is_ok() {
+            self.model.chat_loading = true;
+            self.chat.older_from_h = Some(content_h);
         }
     }
 
@@ -373,8 +384,6 @@ impl State {
             Ok(()) => self.chat.input.clear(),
             Err(e) => self.cmd_status = Some((now_unix(), Err(e))),
         }
-        self.chat.tab = 0;
-        self.chat.jump = None;
     }
 
     fn chat_ui(&mut self, ui: &mut egui::Ui) {
@@ -438,10 +447,6 @@ impl State {
                 if icon_btn(ui, "pin", self.chat.pinned, if self.chat.pinned { "Odepnij" } else { "Przypnij (nie chowaj po kliknięciu obok)" }).clicked() {
                     self.chat.pinned = !self.chat.pinned;
                 }
-                ui.add_space(4.0);
-                if let Some(i) = look::segmented_sm(ui, "chat_tabs", &["Rozmowa", "Historia"], self.chat.tab) {
-                    self.chat.tab = i;
-                }
             });
         });
         if !self.chat.open {
@@ -456,11 +461,7 @@ impl State {
         let body_h = (ui.available_height() - footer_h).max(60.0);
         ui.allocate_ui(vec2(ui.available_width(), body_h), |ui| {
             ui.set_min_height(body_h);
-            if self.chat.tab == 0 {
-                self.chat_talk(ui);
-            } else {
-                self.chat_history_ui(ui);
-            }
+            self.chat_talk(ui);
         });
 
         // ---- pole wpisywania
@@ -509,20 +510,26 @@ impl State {
         });
     }
 
-    /// Zakładka „Rozmowa”: bąbelki + zwinięta rozmowa w pokoju + na żywo „myśli” / „mówi”.
+    /// Wątek: bąbelki + zwinięta rozmowa w pokoju + na żywo „myśli” / „mówi”; u góry doczytywanie.
     fn chat_talk(&mut self, ui: &mut egui::Ui) {
-        let items = self.model.chat.clone();
+        // pożyczamy linie na czas rysowania (bez klonowania całej historii co klatkę)
+        let items = std::mem::take(&mut self.model.chat);
         let live = self.model.thinking || self.model.speaking;
         let live_text = self.model.speaking_text.clone().filter(|t| {
             live && !t.is_empty() && items.iter().rev().find(|l| l.kind == "assistant").is_none_or(|l| l.text != *t || l.t < now_unix() - 60.0)
         });
-        let jump = self.chat.jump.take();
-        let mut stick = jump.is_none();
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .stick_to_bottom(stick)
-            .show(ui, |ui| {
+        let (loading, more) = (self.model.chat_loading, self.model.chat_more);
+        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true);
+        if let Some(y) = self.chat.next_offset.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        let out = area.show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
+                if !items.is_empty() && (loading || more) {
+                    look::centered_small(ui, "wczytuję starsze…", look::FAINT);
+                } else if !items.is_empty() && self.model.chat_loaded {
+                    look::centered_small(ui, "początek historii (ostatnie 24 h)", look::FAINT);
+                }
                 if items.is_empty() && !live {
                     ui.add_space(40.0);
                     look::centered_small(ui, if self.model.connected.is_some() { "Jeszcze nic nie padło. Napisz albo powiedz „Wigner, …”." } else { "Brak połączenia z asystentem." }, look::FAINT);
@@ -536,11 +543,6 @@ impl State {
                         let g = ui.painter().layout_no_wrap(label, FontId::monospace(10.5), look::FAINT);
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y + 2.0), Sense::hover());
                         ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, r.min.y), g, look::FAINT);
-                    }
-                    if jump.is_some_and(|j| (l.t - j).abs() < 1e-6) {
-                        let r = ui.min_rect();
-                        ui.scroll_to_rect(Rect::from_min_size(pos2(r.min.x, ui.cursor().min.y), vec2(1.0, 1.0)), Some(Align::Min));
-                        stick = false;
                     }
                     if !is_talk(l) {
                         // zbij kolejne linie „w pokoju” w jedną pigułkę
@@ -584,6 +586,18 @@ impl State {
                 }
                 ui.add_space(4.0);
             });
+        self.model.chat = items;
+        let content_h = out.content_size.y;
+        // właśnie doszła starsza strona: przesuń widok o to, co doszło nad nim — zostajesz, gdzie byłeś
+        if !self.model.chat_loading {
+            if let Some(h0) = self.chat.older_from_h.take() {
+                self.chat.next_offset = Some(out.state.clamped_offset().y + (content_h - h0).max(0.0));
+            }
+        }
+        // przy samej górze (i jest co czytać) — dociągnij starsze
+        if out.state.clamped_offset().y < 60.0 {
+            self.chat_load_older(content_h);
+        }
     }
 
     /// Pigułka „ludzie · N”; po kliknięciu rozwija linie rozmowy w pokoju.
@@ -634,74 +648,6 @@ impl State {
         }
     }
 
-    /// Zakładka „Historia”: rozmowy (cięte po przerwach), wyszukiwarka, klik = skok do rozmowy.
-    fn chat_history_ui(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::new()
-            .fill(look::FIELD)
-            .stroke(Stroke::new(1.0, look::LINE))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin { left: 30, right: 10, top: 7, bottom: 7 })
-            .show(ui, |ui| {
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.chat.search)
-                        .frame(egui::Frame::new())
-                        .font(FontId::proportional(13.5))
-                        .text_color(look::TEXT)
-                        .desired_width(ui.available_width())
-                        .hint_text(egui::RichText::new("Szukaj…").color(look::FAINT))
-                        .margin(Margin::ZERO),
-                );
-                icon(ui.painter(), pos2(r.rect.min.x - 15.0, r.rect.center().y), 14.0, "search", look::FAINT);
-            });
-        ui.add_space(6.0);
-
-        // rozmowy: kawałki między przerwami > GAP_S, tylko te z czymś do Wignera
-        let items = &self.model.chat;
-        let mut sessions: Vec<(usize, usize)> = Vec::new();
-        let mut s0 = 0;
-        for i in 1..=items.len() {
-            if i == items.len() || items[i].t - items[i - 1].t > GAP_S {
-                if items[s0..i].iter().any(is_talk) {
-                    sessions.push((s0, i));
-                }
-                s0 = i;
-            }
-        }
-        let q = self.chat.search.trim().to_lowercase();
-        let mut jump = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let mut last_day = String::new();
-            let mut shown = 0;
-            for &(a, b) in sessions.iter().rev() {
-                let part = &items[a..b];
-                if !q.is_empty() && !part.iter().any(|l| l.text.to_lowercase().contains(&q) || l.who.to_lowercase().contains(&q)) {
-                    continue;
-                }
-                let first = part.iter().find(|l| l.kind == "typed" || (l.to_me && l.kind == "heard")).or(part.first());
-                let last_reply = part.iter().rev().find(|l| l.kind == "assistant");
-                let day = day_label(part[0].t);
-                if day != last_day {
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(&day).font(FontId::monospace(10.5)).color(look::FAINT).extra_letter_spacing(2.0));
-                    last_day = day;
-                }
-                let title = first.map(|l| l.text.clone()).unwrap_or_default();
-                let sub = last_reply.map(|l| l.text.clone()).unwrap_or_default();
-                if session_row(ui, &title, &sub, &clock(part[0].t)).clicked() {
-                    jump = first.map(|l| l.t);
-                }
-                shown += 1;
-            }
-            if shown == 0 {
-                ui.add_space(30.0);
-                look::centered_small(ui, if q.is_empty() { "Pusto — historia trzyma ostatnie 24 h." } else { "Nic takiego nie padło." }, look::FAINT);
-            }
-        });
-        if let Some(t) = jump {
-            self.chat.jump = Some(t);
-            self.chat.tab = 0;
-        }
-    }
 }
 
 /// „Józef (głos 2)” → „Józef”; „głos 3” zostaje; pusty → None.
@@ -713,24 +659,3 @@ fn short_name(who: &str) -> Option<String> {
     Some(w.split(" (").next().unwrap_or(w).to_owned())
 }
 
-fn session_row(ui: &mut egui::Ui, title: &str, sub: &str, when: &str) -> egui::Response {
-    let w = ui.available_width();
-    let trunc = |s: &str, n: usize| {
-        let s: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-        if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s }
-    };
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
-    let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(rect, 10, Color32::from_rgb(17, 21, 34));
-    }
-    let tg = p.layout_no_wrap(when.to_owned(), FontId::proportional(12.0), look::FAINT);
-    let tw = tg.size().x;
-    p.galley(pos2(rect.max.x - 12.0 - tw, rect.min.y + 9.0), tg, look::FAINT);
-    let g1 = p.layout(trunc(title, 60), FontId::proportional(13.5), look::TEXT, w - 36.0 - tw);
-    let g1 = if g1.rows.len() > 1 { p.layout_no_wrap(trunc(title, 34), FontId::proportional(13.5), look::TEXT) } else { g1 };
-    p.galley(pos2(rect.min.x + 12.0, rect.min.y + 8.0), g1, look::TEXT);
-    let g2 = p.layout_no_wrap(trunc(sub, 50), FontId::proportional(12.5), look::DIM);
-    p.with_clip_rect(rect.shrink(4.0)).galley(pos2(rect.min.x + 12.0, rect.min.y + 28.0), g2, look::DIM);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
