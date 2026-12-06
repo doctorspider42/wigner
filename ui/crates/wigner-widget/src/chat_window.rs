@@ -41,6 +41,12 @@ pub(super) struct Chat {
     expanded: HashSet<u64>,
     /// Przewiń rozmowę do tej chwili (klik w historii).
     jump: Option<f64>,
+    /// Okno raz stworzone żyje dalej (tylko chowane) — tworzenie od nowa miga pustym oknem.
+    pub created: bool,
+    /// Widoczność ostatnio wysłana do okna.
+    shown: Option<bool>,
+    /// Kiedy schowany (klik w kulę najpierw zabiera fokus i chowa — ten sam klik nie może otworzyć od nowa).
+    hidden_at: Option<std::time::Instant>,
 }
 
 impl Chat {
@@ -59,42 +65,85 @@ impl Chat {
         };
         self.pos = Some(pos);
         self.open = true;
+        self.created = true;
         self.had_focus = false;
         self.want_focus = true;
         self.tab = 0;
     }
 
     pub fn hide(&mut self) {
+        if self.open {
+            self.hidden_at = Some(std::time::Instant::now());
+        }
         self.open = false;
         self.had_focus = false;
     }
+
+    /// Właśnie schowany (< 0,5 s)?
+    pub fn just_hidden(&self) -> bool {
+        self.hidden_at.is_some_and(|t| t.elapsed().as_millis() < 500)
+    }
+
+    /// Root: pokaż / schowaj żyjące okno, gdy zmienił się `open` (i ustaw je obok chmury).
+    pub fn apply_visibility(&mut self, ctx: &egui::Context) {
+        if !self.created || self.shown == Some(self.open) {
+            return;
+        }
+        let id = chat_id();
+        if self.open {
+            if let Some(p) = self.pos {
+                ctx.send_viewport_cmd_to(id, ViewportCommand::OuterPosition(pos2(p[0], p[1])));
+            }
+            ctx.send_viewport_cmd_to(id, ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
+        } else {
+            ctx.send_viewport_cmd_to(id, ViewportCommand::Visible(false));
+        }
+        ctx.request_repaint_of(id);
+        self.shown = Some(self.open);
+    }
+}
+
+fn chat_id() -> ViewportId {
+    ViewportId::from_hash_of(CHAT_VIEWPORT)
 }
 
 impl WidgetApp {
     pub(super) fn chat_window(&self, ctx: &egui::Context) {
-        let (pos, shooting) = match self.st.lock() {
-            Ok(s) => (s.chat.pos.unwrap_or([200.0, 200.0]), s.shooting),
+        let (pos, shooting, open) = match self.st.lock() {
+            Ok(s) => (s.chat.pos.unwrap_or([200.0, 200.0]), s.shooting, s.chat.open),
             Err(_) => return,
         };
         let pos = if shooting { [-4000.0, -4000.0] } else { pos };
+        // Nieprzezroczyste: przezroczyste okno bez WS_EX_LAYERED (patrz zorder.rs) daje białą obwódkę.
         let builder = egui::ViewportBuilder::default()
             .with_title("Wigner — czat")
             .with_icon(crate::app_icon())
             .with_inner_size(CHAT_SIZE)
             .with_position(pos)
+            .with_visible(open)
             .with_decorations(false)
-            .with_transparent(true)
             .with_resizable(false)
             .with_taskbar(false)
             .with_window_level(egui::WindowLevel::AlwaysOnTop);
         let st = self.st.clone();
-        ctx.show_viewport_deferred(ViewportId::from_hash_of(CHAT_VIEWPORT), builder, move |ui, _class| {
+        ctx.show_viewport_deferred(chat_id(), builder, move |ui, _class| {
             let Ok(mut s) = st.lock() else { return };
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 s.chat.hide();
             }
+            if !s.chat.open {
+                // schowane: nic nie rysujemy, root pokaże okno komendą
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+                return;
+            }
             s.tick();
             egui::CentralPanel::no_frame().show(ui, |ui| s.chat_ui(ui));
+            if !s.chat.open {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
+                s.chat.shown = Some(false);
+                ui.ctx().request_repaint_of(ViewportId::ROOT);
+            }
             if s.shooting && !s.prefs_open {
                 let ctx = ui.ctx().clone();
                 s.take_screenshot(&ctx);
@@ -307,7 +356,7 @@ impl State {
     pub(super) fn toggle_chat(&mut self, ctx: &egui::Context) {
         if self.chat.open {
             self.chat.hide();
-        } else {
+        } else if !self.chat.just_hidden() {
             let cloud = ctx.input(|i| i.viewport().outer_rect);
             let monitor = ctx.input(|i| i.viewport().monitor_size);
             self.chat.show(cloud, monitor);
@@ -348,21 +397,24 @@ impl State {
             return;
         }
 
-        let outer = ui.max_rect().shrink(6.0);
+        let outer = ui.max_rect();
         {
             let p = ui.painter();
-            for (k, a) in [(10.0, 30u8), (5.0, 50u8)] {
-                p.rect_filled(outer.expand(k * 0.3).translate(vec2(0.0, k * 0.4)), 20, Color32::from_black_alpha(a));
-            }
-            p.rect_filled(outer, 16, al(PANEL, 0.97));
-            p.rect_stroke(outer, 16, Stroke::new(1.0, look::LINE), StrokeKind::Inside);
+            p.rect_filled(outer, 0, PANEL);
+            p.rect_stroke(outer, 0, Stroke::new(1.0, Color32::from_rgb(42, 51, 80)), StrokeKind::Inside);
         }
         let inner = outer.shrink2(vec2(14.0, 10.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
         let ui = &mut child;
 
-        // ---- nagłówek (za niego można przeciągać okno)
-        let head = ui.horizontal(|ui| {
+        // ---- nagłówek (za niego można przeciągać okno). Uchwyt PRZED przyciskami — późniejsze
+        // widżety leżą wyżej i to one dostają klik.
+        let head_rect = Rect::from_min_size(inner.min, vec2(inner.width(), 32.0));
+        let drag = ui.interact(head_rect, ui.scope_id().with("chat_drag"), Sense::drag());
+        if drag.drag_started() {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        ui.horizontal(|ui| {
             ui.set_height(32.0);
             let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
             mini_orb(ui.painter(), r.center(), 9.0);
@@ -392,10 +444,6 @@ impl State {
                 }
             });
         });
-        let drag = ui.interact(head.response.rect, ui.scope_id().with("chat_drag"), Sense::drag());
-        if drag.drag_started() {
-            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-        }
         if !self.chat.open {
             return;
         }

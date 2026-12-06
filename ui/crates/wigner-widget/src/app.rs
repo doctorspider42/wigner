@@ -922,7 +922,9 @@ impl eframe::App for WidgetApp {
             Ok(mut s) => {
                 s.ui(ui);
                 if !s.prefs_open || s.page != Page::Assistant || s.model.connected.is_none() || !s.model.devices_switchable { s.studio = None; }
-                (s.prefs_open, s.perm_open().is_some(), s.chat.open)
+                let ctx = ui.ctx().clone();
+                s.chat.apply_visibility(&ctx);
+                (s.prefs_open, s.perm_open().is_some(), s.chat.created)
             }
             Err(_) => (false, false, false),
         };
@@ -945,7 +947,10 @@ impl eframe::App for WidgetApp {
 
     fn on_exit(&mut self) {
         if let Ok(s) = self.st.lock() {
-            let _ = s.prefs.save();
+            // zrzut (--screenshot) ma podmienione addr / pozycję — nie może nadpisać prawdziwych preferencji
+            if !s.shooting {
+                let _ = s.prefs.save();
+            }
         }
     }
 }
