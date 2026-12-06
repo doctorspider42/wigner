@@ -32,6 +32,17 @@ class Transcript:
             self.db.execute("ALTER TABLE lines ADD COLUMN caption TEXT")
         if "to_me" not in cols:   # 1 = wypowiedź była do asystenta (bramka / imię / czat)
             self.db.execute("ALTER TABLE lines ADD COLUMN to_me INTEGER DEFAULT 0")
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < 2:
+            # Jednorazowo (linie sprzed znacznika i te, które bramka przepuściła, a mózg przemilczał):
+            # do asystenta była wypowiedź, po której najbliższą linią (w ciągu 30 s) jest jego odpowiedź.
+            self.db.execute("""UPDATE lines SET to_me = CASE
+                WHEN who = ? THEN 1
+                WHEN who IN ('asystent', ?) THEN 0
+                WHEN (SELECT n.who FROM lines n WHERE n.t > lines.t AND n.who != ? ORDER BY n.t LIMIT 1) = 'asystent'
+                     AND (SELECT MIN(n.t) FROM lines n WHERE n.t > lines.t AND n.who = 'asystent') - lines.t <= 30 THEN 1
+                ELSE 0 END""", (self.TYPED, self.SOUND, self.SOUND))
+            self.db.execute("PRAGMA user_version = 2")
+            self.db.commit()
         # Czat w widgecie: każda nowa linia i każde oznaczenie „do mnie” idzie też na szynę zdarzeń.
         self.on_add = None    # (Line, caption, to_me) -> None
         self.on_mark = None   # (t) -> None
@@ -58,13 +69,19 @@ class Transcript:
         if self.on_mark is not None:
             self.on_mark(t)
 
-    def history(self, before: float | None = None, limit: int = 150) -> tuple[list[tuple[float, str, str, bool]], bool]:
+    def history(self, before: float | None = None, limit: int = 150, everything: bool = False
+                ) -> tuple[list[tuple[float, str, str, bool]], bool]:
         """Strona historii dla czatu w widgecie: najnowsze `limit` linii starszych niż `before`
-        (rosnąco po czasie) i czy jest coś jeszcze starszego. (t, who, tekst z podpisem, do_mnie)."""
+        (rosnąco po czasie) i czy jest coś jeszcze starszego. (t, who, tekst z podpisem, do_mnie).
+        Bez `everything` tylko rozmowa z asystentem: do niego, napisane w czacie i jego odpowiedzi."""
+        only = "" if everything else " AND (COALESCE(to_me, 0) = 1 OR who IN ('asystent', ?))"
+        args: list = [time.time() - self.retention, before if before is not None else 1e18]
+        if not everything:
+            args.append(self.TYPED)
         with self.lock:
             rows = self.db.execute("SELECT t, who, COALESCE(caption, text), COALESCE(to_me, 0) FROM lines "
-                                   "WHERE t >= ? AND t < ? ORDER BY t DESC LIMIT ?",
-                                   (time.time() - self.retention, before if before is not None else 1e18, limit + 1)).fetchall()
+                                   f"WHERE t >= ? AND t < ?{only} ORDER BY t DESC LIMIT ?",
+                                   (*args, limit + 1)).fetchall()
         more = len(rows) > limit
         return [(t, w, x, bool(m)) for t, w, x, m in reversed(rows[:limit])], more
 

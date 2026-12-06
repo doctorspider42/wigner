@@ -221,7 +221,7 @@ Czasem gadać się nie da (dziecko śpi, open space, call), a czasem chcesz zoba
 
 - **Jeden wątek, jak w komunikatorze.** Nie ma „nowych tematów”, więc nie ma zakładek: na start ładuje się ostatnie ~120 linii, a starsze **dociągają się stronami przy przewijaniu do góry** (widok nie skacze), aż do początku bufora (24 h). Nic nie wisi w pamięci na zapas.
 - Twoje zdania po prawej (szare = powiedziane, z ikonką mikrofonu i imieniem z diaryzacji; niebieskie = napisane), Wigner po lewej w ramce. Trzy bursztynowe kropki = myśli, odpowiedź rośnie zdanie po zdaniu. Po przerwie > 15 min stoi separator z godziną.
-- **Rozmowa w pokoju, która nie była do Wignera,** zwija się w pigułkę 👥 z liczbą zdań. Klik ją rozwija. Bramka oznacza w bazie, co było „do mnie” (kolumna `to_me`), więc po restarcie podział się nie gubi.
+- **Tylko rozmowa z Wignerem.** W wątku są zdania z jego imieniem, napisane w czacie i te, na które naprawdę odpowiedział albo coś zrobił. Przepuszczone przez bramkę, ale przemilczane przez mózg ([CISZA]), zostają gadaniem w pokoju. Ikonka 👥 w nagłówku odsłania resztę (zwinięte pigułki do rozwinięcia). Asystent filtruje już w bazie (kolumna `to_me`), więc doczytywanie nie przewala gadania pod nosem.
 - **Pisanie:** `Enter` wysyła, `Shift+Enter` to nowa linia. Tekst idzie do mózgu **bez bramki**, jak „Wigner, …”, a mózg widzi go jako `CZŁOWIEK (napisał w czacie)`. Szybkie komendy („zgaś światło”) działają tak samo jak głosem.
 - **🔊 / 🔇** obok pola to ten sam przełącznik co „Odpowiadaj głosem” w trayu: wyłączony = odpowiedź tylko na ekranie.
 
@@ -657,7 +657,7 @@ Bramka basala słusznie uznaje „kurwa mać” za zdanie nie do asystenta, wię
 
 | | 👂 strażnik słów (`watch_words`) | 📋 stałe zlecenie (`standing_order`) |
 |---|---|---|
-| kiedy | przy **każdej** usłyszanej linii, jeszcze przed bramką | co N minut (2–40), tylko gdy padło coś nowego |
+| kiedy | przy **każdej** usłyszanej linii, jeszcze przed bramką | od 2 minut do 24 godzin, tylko gdy padło coś nowego |
 | czym | wzorzec: regex albo gotowy zestaw `@wulgaryzmy` | mały model w tle (Haiku przez `claude -p` albo gpt-6-sol przez `codex exec`), jak tagowanie mówców |
 | co widzi | jedną linię | transkrypcję **od poprzedniego przebiegu** (znacznik `last_t`, więc nic nie wypada i nic się nie dubluje) |
 | koszt | zero, wiersz w pliku po ~1 s | jedno wywołanie na przebieg, nic w ciszy |
@@ -853,7 +853,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `set_voice_replies` + `enabled` | odpowiedzi głosem albo same napisy (`data/settings.json` → `voice_replies`) |
 | `set_overlay` + `enabled` | pokaż / schowaj ramkę „Wigner steruje komputerem” (hamulec klik/Esc działa zawsze) |
 | `set_mcp` + `name`, `enabled` / `reload_mcp` | włącz/wyłącz własny serwer MCP / przeczytaj `data/mcp_servers.json` od nowa |
-| `chat_send` + `text` / `chat_history` + `before`, `limit` | wiadomość z czatu (bez bramki, jak „Wigner, …”) / strona historii: `limit` linii starszych niż `before` (brak = najnowsze) |
+| `chat_send` + `text` / `chat_history` + `before`, `limit`, `all` | wiadomość z czatu (bez bramki, jak „Wigner, …”) / strona historii: `limit` linii starszych niż `before` (brak = najnowsze), `all` = też rozmowa w pokoju |
 
 Mikrofon i imię zmienione z UI lądują w `data/settings.json` i przeżywają restart. Jawne `--device` / `--name` z linii poleceń wygrywają, więc jak chcesz, żeby wybór z UI się trzymał, odpalaj bez `-Device`.
 

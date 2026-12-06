@@ -867,6 +867,7 @@ class Assistant:
         if not v.directed and conv is not None and lp < UNSURE_LP and len(norm_words(text)) >= 2:
             log("  ", f"↪️ okno rozmowy + niepewny Whisper (pewność {lp:.2f}) — niech mózg oceni po brzmieniu")
             self.heard = (line.t, text)
+            self.mark_if_answered()
             self.route = (f"okno rozmowy ({conv:.0f} s po Twojej odpowiedzi), klasyfikator odrzucił (p={v.p:.2f}), "
                           f"ale rozpoznawanie mowy było bardzo niepewne ({lp:.2f}) — to może być przekręcony dalszy ciąg "
                           "rozmowy. Zaraz po Twojej akcji (zgaszenie, pauza, minutnik) taki bełkot to najczęściej jej "
@@ -880,11 +881,12 @@ class Assistant:
         if v.directed:
             self.missed = []
             self.heard = (line.t, text)
-            self.mark_heard()
+            self.mark_if_answered()
             self.route = (f"okno rozmowy ({conv:.0f} s po Twojej odpowiedzi), klasyfikator p={v.p:.2f}" if conv is not None
                           else f"klasyfikator bez imienia, p={v.p:.2f} przy progu {thr} — "
                           + ("pewne" if v.p >= 0.6 else "niepewne, łatwo o pomyłkę"))
             if self.try_fast(text):
+                self.mark_answered()
                 return
             threading.Thread(target=self.respond, daemon=True).start()
 
@@ -905,13 +907,24 @@ class Assistant:
         return {"t": t, "kind": kind, "who": self.chat_label(who), "text": text, "to_me": bool(to_me)}
 
     def mark_heard(self):
+        """Na pewno do asystenta (padło imię / fraza sytuacji) — od razu do wątku czatu."""
         for ln in getattr(self, "heard_lines", None) or []:
             self.store.mark_to_me(ln.t)
 
-    def emit_chat_history(self, before: float | None = None, limit: int = 150):
-        rows, more = self.store.history(before, max(1, min(int(limit), 500)))
+    def mark_if_answered(self):
+        """Bramka przepuściła, ale do wątku czatu trafi dopiero, gdy asystent naprawdę odpowie
+        (przemilczane [CISZA] zostaje rozmową w pokoju)."""
+        self.to_mark = getattr(self, "to_mark", []) + list(getattr(self, "heard_lines", None) or [])
+
+    def mark_answered(self):
+        for ln in getattr(self, "to_mark", []):
+            self.store.mark_to_me(ln.t)
+        self.to_mark = []
+
+    def emit_chat_history(self, before: float | None = None, limit: int = 150, everything: bool = False):
+        rows, more = self.store.history(before, max(1, min(int(limit), 500)), everything)
         events.bus.emit("chat_history", items=[self.chat_item(t, w, x, m) for t, w, x, m in rows],
-                        before=before, more=more)
+                        before=before, more=more, all=everything)
 
     def chat_text(self, text: str):
         """Wiadomość wpisana w czacie widgetu: na pewno do nas — bez bramki, jak „Wigner, …”."""
@@ -1013,7 +1026,9 @@ class Assistant:
             # Claude ma wiedzieć, że go uciszono — inaczej przy następnym pytaniu dokończy wykład
             log("🤖", f"{spoken} [przerwane]   (Claude: pierwsze słowo {info.get('ttft_s')} s)")
             self.store.add(f"{spoken} [przerwane przez człowieka]".strip(), who="asystent")
+            self.mark_answered()
         elif stream.silent:
+            self.to_mark = []
             log("🤐", f"Claude uznał, że to nie do niego ({secs} s)")
             # gdyby człowiek zaraz dodał „Wigner, to do ciebie” — mózg dostanie to zdanie z powrotem
             if getattr(self, "heard", None):
@@ -1025,6 +1040,7 @@ class Assistant:
             cache = f", cache {hit / max(1, fresh + hit + made):.0%} z {fresh + hit + made} tok." if (fresh or hit or made) else ""
             log("🤖", f"{spoken}   (Claude: pierwsze słowo {info.get('ttft_s')} s, całość {secs} s, {info.get('mode')}{cache})")
             self.store.add(spoken, who="asystent")
+            self.mark_answered()
         speaker.join()
 
     def try_fast(self, text: str) -> bool:
@@ -1816,10 +1832,12 @@ class Assistant:
     # --- strażnicy słów i stałe zlecenia (standing.py; data/watchers.json i data/orders.json piszą też narzędzia mózgu)
     def refresh_watchers(self):
         with self.watchers_lock:
-            try:
-                revision = standing.WATCHERS.stat().st_mtime_ns
-            except FileNotFoundError:
-                revision = 0
+            revision = []
+            for path in (standing.WATCHERS, standing.ORDERS):
+                try:
+                    revision.append(path.stat().st_mtime_ns)
+                except FileNotFoundError:
+                    revision.append(None)
             if revision != self.watchers_mtime:
                 items = standing.load_watchers()
                 active = []
@@ -1832,7 +1850,8 @@ class Assistant:
                             log("❓", f"Strażnik {item.get('name')}: {e}")
                 self.watchers = active
                 self.watchers_mtime = revision
-                events.bus.emit("watchers", items=[{**w, "enabled": w.get("enabled", True)} for w in items])
+                events.bus.emit("watchers", items=[{**w, "enabled": w.get("enabled", True)} for w in items],
+                                orders=standing.load_orders())
             return self.watchers
 
     def watch_heard(self, lines: list[gate.Line]):
@@ -2313,7 +2332,7 @@ class Assistant:
         elif c == "chat_send":
             self.chat_text(str(cmd.get("text", "")))
         elif c == "chat_history":
-            self.emit_chat_history(cmd.get("before"), cmd.get("limit") or 150)
+            self.emit_chat_history(cmd.get("before"), cmd.get("limit") or 150, bool(cmd.get("all")))
         elif c == "set_voice_replies":
             self.voice_on = bool(cmd.get("enabled"))
             save_settings(voice_replies=self.voice_on)

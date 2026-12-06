@@ -32,6 +32,8 @@ pub(super) struct Chat {
     pub open: bool,
     input: String,
     pinned: bool,
+    /// Pokaż też rozmowę w pokoju (domyślnie tylko rozmowa z Wignerem).
+    show_all: bool,
     pos: Option<[f32; 2]>,
     had_focus: bool,
     want_focus: bool,
@@ -47,6 +49,14 @@ pub(super) struct Chat {
     pub created: bool,
     /// Widoczność ostatnio wysłana do okna.
     shown: Option<bool>,
+    /// Ile klatek okno narysowało poza ekranem przy pierwszym otwarciu. Nowe okno viewportu eframe pokazuje
+    /// od razu, zanim cokolwiek narysuje (puste, wielkie mignięcie), a ukrytego w ogóle nie maluje — więc
+    /// rodzi się widoczne, ale za ekranem, i dopiero po narysowaniu wskakuje obok chmury.
+    warm: u8,
+    /// Okno już ma nasz rozmiar (eframe nakłada go dopiero przy pierwszej klatce, a rodzi okno w domyślnym
+    /// rozmiarze Windowsa ~1440×790) — do tego czasu jest ukryte.
+    sized: bool,
+    born: Option<std::time::Instant>,
     /// Kiedy schowany (klik w kulę najpierw zabiera fokus i chowa — ten sam klik nie może otworzyć od nowa).
     hidden_at: Option<std::time::Instant>,
 }
@@ -67,7 +77,13 @@ impl Chat {
         };
         self.pos = Some(pos);
         self.open = true;
-        self.created = true;
+        if !self.created {
+            // Pierwsze otwarcie: żadnych komend do okna, którego jeszcze nie ma — egui założyłoby je
+            // z pustym opisem (domyślny rozmiar Windowsa, ~1440×790, widoczne od razu), zanim dostanie nasz.
+            self.created = true;
+            self.shown = Some(true);
+            self.born = Some(std::time::Instant::now());
+        }
         self.had_focus = false;
         self.want_focus = true;
     }
@@ -92,7 +108,7 @@ impl Chat {
         }
         let id = chat_id();
         if self.open {
-            if let Some(p) = self.pos {
+            if let Some(p) = self.pos.filter(|_| self.warm >= WARM_FRAMES) {
                 ctx.send_viewport_cmd_to(id, ViewportCommand::OuterPosition(pos2(p[0], p[1])));
             }
             ctx.send_viewport_cmd_to(id, ViewportCommand::Visible(true));
@@ -105,24 +121,36 @@ impl Chat {
     }
 }
 
+const WARM_FRAMES: u8 = 2;
+const OFFSCREEN: [f32; 2] = [-32000.0, -32000.0];
+
 fn chat_id() -> ViewportId {
     ViewportId::from_hash_of(CHAT_VIEWPORT)
 }
 
 impl WidgetApp {
     pub(super) fn chat_window(&self, ctx: &egui::Context) {
-        let (pos, shooting, open) = match self.st.lock() {
-            Ok(s) => (s.chat.pos.unwrap_or([200.0, 200.0]), s.shooting, s.chat.open),
+        let (pos, shooting, open, warm, sized) = match self.st.lock() {
+            Ok(mut s) => {
+                if !s.chat.sized {
+                    let ok = ctx.input(|i| i.raw.viewports.get(&chat_id()).and_then(|v| v.outer_rect))
+                        .is_some_and(|r| (r.width() - CHAT_SIZE[0]).abs() < 8.0 && (r.height() - CHAT_SIZE[1]).abs() < 8.0);
+                    // zapas: gdyby informacja o oknie nie przyszła, pokaż i tak po 1 s
+                    s.chat.sized = ok || s.chat.born.is_some_and(|b| b.elapsed().as_millis() > 1000);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                }
+                (s.chat.pos.unwrap_or([200.0, 200.0]), s.shooting, s.chat.open, s.chat.warm >= WARM_FRAMES, s.chat.sized)
+            }
             Err(_) => return,
         };
-        let pos = if shooting { [-4000.0, -4000.0] } else { pos };
+        let pos = if shooting { [-4000.0, -4000.0] } else if warm { pos } else { OFFSCREEN };
         // Nieprzezroczyste: przezroczyste okno bez WS_EX_LAYERED (patrz zorder.rs) daje białą obwódkę.
         let builder = egui::ViewportBuilder::default()
             .with_title("Wigner — czat")
             .with_icon(crate::app_icon())
             .with_inner_size(CHAT_SIZE)
             .with_position(pos)
-            .with_visible(open)
+            .with_visible(open && sized)
             .with_decorations(false)
             .with_resizable(false)
             .with_taskbar(false)
@@ -140,6 +168,16 @@ impl WidgetApp {
             }
             s.tick();
             egui::CentralPanel::no_frame().show(ui, |ui| s.chat_ui(ui));
+            if s.chat.open && s.chat.warm < WARM_FRAMES {
+                s.chat.warm += 1;
+                if s.chat.warm >= WARM_FRAMES && !s.shooting {
+                    if let Some(p) = s.chat.pos {
+                        ui.ctx().send_viewport_cmd(ViewportCommand::OuterPosition(pos2(p[0], p[1])));
+                    }
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Focus);
+                }
+                ui.ctx().request_repaint();
+            }
             if !s.chat.open {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
                 s.chat.shown = Some(false);
@@ -348,7 +386,7 @@ impl State {
         if self.model.connected.is_some() && !self.model.chat_loaded && self.chat.asked_for != Some(self.model.counters.connects) {
             self.chat.asked_for = Some(self.model.counters.connects);
             self.model.chat_loading = true;
-            let _ = self.commander.send(&Command::ChatHistory { before: None, limit: Some(PAGE) });
+            let _ = self.commander.send(&Command::ChatHistory { before: None, limit: Some(PAGE), all: self.chat.show_all });
         }
     }
 
@@ -358,7 +396,7 @@ impl State {
             return;
         }
         let Some(oldest) = self.model.chat.first().map(|l| l.t) else { return };
-        if self.commander.send(&Command::ChatHistory { before: Some(oldest), limit: Some(PAGE) }).is_ok() {
+        if self.commander.send(&Command::ChatHistory { before: Some(oldest), limit: Some(PAGE), all: self.chat.show_all }).is_ok() {
             self.model.chat_loading = true;
             self.chat.older_from_h = Some(content_h);
         }
@@ -444,6 +482,17 @@ impl State {
                 if icon_btn(ui, "x", false, "Zwiń (Esc)").clicked() {
                     self.chat.hide();
                 }
+                let all = self.chat.show_all;
+                if icon_btn(ui, "people", all, if all { "Ukryj rozmowę w pokoju" } else { "Pokaż też rozmowę w pokoju (nie do Wignera)" }).clicked() {
+                    // inna lista od asystenta: od nowa, najnowsza strona
+                    self.chat.show_all = !all;
+                    self.chat.asked_for = None;
+                    self.chat.older_from_h = None;
+                    self.model.chat.clear();
+                    self.model.chat_loaded = false;
+                    self.model.chat_more = false;
+                    self.model.chat_loading = false;
+                }
                 if icon_btn(ui, "pin", self.chat.pinned, if self.chat.pinned { "Odepnij" } else { "Przypnij (nie chowaj po kliknięciu obok)" }).clicked() {
                     self.chat.pinned = !self.chat.pinned;
                 }
@@ -513,7 +562,15 @@ impl State {
     /// Wątek: bąbelki + zwinięta rozmowa w pokoju + na żywo „myśli” / „mówi”; u góry doczytywanie.
     fn chat_talk(&mut self, ui: &mut egui::Ui) {
         // pożyczamy linie na czas rysowania (bez klonowania całej historii co klatkę)
-        let items = std::mem::take(&mut self.model.chat);
+        let all_items = std::mem::take(&mut self.model.chat);
+        // na żywo przychodzi wszystko — bez „pokaż wszystko” gadanie w pokoju nie wchodzi do wątku
+        let shown: Vec<ChatItem>;
+        let items: &[ChatItem] = if self.chat.show_all {
+            &all_items
+        } else {
+            shown = all_items.iter().filter(|l| is_talk(l)).cloned().collect();
+            &shown
+        };
         let live = self.model.thinking || self.model.speaking;
         let live_text = self.model.speaking_text.clone().filter(|t| {
             live && !t.is_empty() && items.iter().rev().find(|l| l.kind == "assistant").is_none_or(|l| l.text != *t || l.t < now_unix() - 60.0)
@@ -586,7 +643,7 @@ impl State {
                 }
                 ui.add_space(4.0);
             });
-        self.model.chat = items;
+        self.model.chat = all_items;
         let content_h = out.content_size.y;
         // właśnie doszła starsza strona: przesuń widok o to, co doszło nad nim — zostajesz, gdzie byłeś
         if !self.model.chat_loading {

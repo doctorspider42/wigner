@@ -84,6 +84,14 @@ pub struct Watcher {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct StandingOrder {
+    pub name: String,
+    pub task: String,
+    pub file: String,
+    pub every_min: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SpeakerPart {
     pub who: String,
     pub text: String,
@@ -259,8 +267,9 @@ pub enum Command {
     /// Wiadomość wpisana w czacie (bez bramki, jak „Wigner, …”).
     ChatSend { text: String },
     /// Poproś o stronę historii z bufora: `limit` linii starszych niż `before` (brak = najnowsze).
+    /// `all` = też rozmowa w pokoju (domyślnie tylko to, co do asystenta, i jego odpowiedzi).
     /// Odpowiedź: `chat_history`.
-    ChatHistory { before: Option<f64>, limit: Option<u32> },
+    ChatHistory { before: Option<f64>, limit: Option<u32>, all: bool },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -336,7 +345,7 @@ pub enum EventKind {
     TimerRing { what: String },
     /// Aktualna lista przypomnień (po każdej zmianie pliku).
     Reminders { items: Vec<Reminder> },
-    Watchers { items: Vec<Watcher> },
+    Watchers { items: Vec<Watcher>, #[serde(default)] orders: Vec<StandingOrder> },
     /// Philips Hue: sparowane? i stan parowania z UI.
     HueState(HueState),
     /// Nowa linia w buforze transkrypcji (czat w widgecie).
@@ -350,6 +359,8 @@ pub enum EventKind {
         before: Option<f64>,
         #[serde(default)]
         more: bool,
+        #[serde(default)]
+        all: bool,
     },
     /// Rozkład opóźnienia jednej odpowiedzi: od końca mowy do pierwszego dźwięku / akcji.
     Latency {
