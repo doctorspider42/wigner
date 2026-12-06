@@ -498,7 +498,7 @@ impl AssistantModel {
                 }
                 self.transcript.push(Line { t, who: Who::System, text: format!("⏰ {what}"), caption: None, gate: None, asr_ms: None, audio_s: None, wav: None, speaker_parts: Vec::new() });
             }
-            EventKind::Watchers { items } => self.watchers = Some(items.clone()),
+            EventKind::Watchers { items, .. } => self.watchers = Some(items.clone()),
             EventKind::Reminders { items } => self.reminders = Some(items.clone()),
             EventKind::Mcp { servers, .. } => self.mcp = servers.clone(),
             EventKind::HueState(h) => self.hue = Some(h.clone()),
