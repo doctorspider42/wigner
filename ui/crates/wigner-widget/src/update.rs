@@ -125,12 +125,12 @@ impl Updater {
 }
 
 /// Repo Wignera: widget leży w ui/target/release.
-fn find_root() -> Option<PathBuf> {
+pub(crate) fn find_root() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     exe.ancestors().skip(1).find(|d| d.join("assistant.py").is_file()).map(Path::to_path_buf)
 }
 
-fn hidden(c: &mut Command) -> &mut Command {
+pub(crate) fn hidden(c: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -20,6 +20,7 @@ enum Source {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Transcript,
+    Interruptions,
     Events,
     Log,
     Raw,
@@ -68,6 +69,9 @@ pub struct DebugApp {
     tab: Tab,
     filter: String,
     show_replay: bool,
+    show_speakers: bool,
+    #[cfg(windows)]
+    recordings: crate::recordings::Recordings,
     hide_logs_in_events: bool,
     timeline_s: f64,
     follow: bool,
@@ -116,6 +120,9 @@ impl DebugApp {
             tab: Tab::Transcript,
             filter: String::new(),
             show_replay: true,
+            show_speakers: true,
+            #[cfg(windows)]
+            recordings: crate::recordings::Recordings::new(),
             hide_logs_in_events: true,
             timeline_s: 60.0,
             follow: true,
@@ -582,12 +589,16 @@ impl DebugApp {
     fn bottom_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, Tab::Transcript, "📜 Transkrypcja");
+            ui.selectable_value(&mut self.tab, Tab::Interruptions, "Wtrącenia");
             ui.selectable_value(&mut self.tab, Tab::Events, "⚡ Zdarzenia");
             ui.selectable_value(&mut self.tab, Tab::Log, "🗒 Log asystenta");
             ui.selectable_value(&mut self.tab, Tab::Raw, "🧾 Złe linie");
             ui.separator();
             ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("🔍 filtr").desired_width(180.0));
             ui.checkbox(&mut self.follow, "przewijaj");
+            if self.tab == Tab::Transcript {
+                ui.checkbox(&mut self.show_speakers, "Pokaż mówców");
+            }
             if self.tab == Tab::Events {
                 ui.checkbox(&mut self.show_replay, "z powtórką");
                 ui.checkbox(&mut self.hide_logs_in_events, "bez `log`");
@@ -605,7 +616,16 @@ impl DebugApp {
         let scroll = || egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(follow);
         match self.tab {
             Tab::Transcript => {
-                let rows: Vec<_> = m.transcript.iter().filter(|l| pass(&l.text)).collect();
+                #[cfg(windows)]
+                let local = self.source == Source::Live && m.connected.is_some_and(|a| a.ip().is_loopback());
+                #[cfg(windows)]
+                if local {
+                    self.recordings.refresh();
+                    if let Some(message) = &self.recordings.error {
+                        ui.colored_label(AMBER, message);
+                    }
+                }
+                let rows: Vec<_> = m.transcript.iter().filter(|l| pass(l.caption.as_deref().unwrap_or(&l.text))).collect();
                 scroll().show_rows(ui, row_h, rows.len(), |ui, range| {
                     for l in &rows[range] {
                         ui.horizontal(|ui| {
@@ -616,17 +636,76 @@ impl DebugApp {
                                 Who::System => ("⚙", AMBER),
                             };
                             ui.label(who);
+                            #[cfg(windows)]
+                            if local && l.who == Who::Human {
+                                let path = l.wav.as_deref().and_then(|name| self.recordings.files.get(name));
+                                let button = ui.add_enabled(path.is_some(), egui::Button::new("🔊").small())
+                                    .on_hover_text("Odtwórz nagranie tego fragmentu")
+                                    .on_disabled_hover_text("Nagranie niedostępne");
+                                if button.clicked() {
+                                    if let Some(path) = path {
+                                        self.recordings.error = crate::recordings::play(path).err();
+                                    }
+                                }
+                            }
                             match &l.gate {
                                 Some(g) if g.directed => ui.label(RichText::new(format!("🟩 {:.2}", g.p)).monospace().color(GREEN)),
                                 Some(g) => ui.label(RichText::new(format!("⬜ {:.2}", g.p)).monospace().color(DIM)),
                                 None if l.who == Who::Human => ui.label(RichText::new(" … ").monospace().color(AMBER)),
                                 None => ui.label(RichText::new("      ").monospace()),
                             };
-                            ui.label(RichText::new(&l.text).color(c));
+                            if self.show_speakers && l.who == Who::Human && !l.speaker_parts.is_empty() {
+                                for part in &l.speaker_parts {
+                                    ui.label(RichText::new(&part.who).strong().color(CYAN));
+                                    ui.label(RichText::new(&part.text).color(c));
+                                }
+                            } else {
+                                if self.show_speakers && l.who == Who::Human {
+                                    ui.label(RichText::new("brak oznaczenia").small().color(DIM));
+                                }
+                                ui.label(RichText::new(l.caption.as_deref().unwrap_or(&l.text)).color(c));
+                            }
                             if let (Some(ms), Some(a)) = (l.asr_ms, l.audio_s) {
                                 ui.label(RichText::new(format!("[{a:.1} s audio, ASR {ms:.0} ms]")).small().color(DIM));
                             }
                         });
+                    }
+                });
+            }
+            Tab::Interruptions => {
+                ui.label("Ocena próbna basala · próg przerwania 70%");
+                if m.barge_reviews.is_empty() {
+                    ui.weak("Wpisy pojawią się, gdy Whisper rozpozna mowę podczas odpowiedzi Wignera.");
+                }
+                #[cfg(windows)]
+                let local = self.source == Source::Live && m.connected.is_some_and(|a| a.ip().is_loopback());
+                #[cfg(windows)]
+                if local {
+                    self.recordings.refresh();
+                    if let Some(message) = &self.recordings.error { ui.colored_label(AMBER, message); }
+                }
+                scroll().show(ui, |ui| {
+                    for r in m.barge_reviews.iter().filter(|r| pass(&r.heard) || pass(&r.spoken)) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.monospace(fmt_clock(r.sampled));
+                            #[cfg(windows)]
+                            if local {
+                                let path = r.wav.as_ref().and_then(|name| self.recordings.files.get(name));
+                                if ui.add_enabled(path.is_some(), egui::Button::new("🔊").small())
+                                    .on_hover_text("Odsłuch fragmentu analizowanego przez Whisper")
+                                    .on_disabled_hover_text("Nagranie niedostępne").clicked() {
+                                    if let Some(path) = path { self.recordings.error = crate::recordings::play(path).err(); }
+                                }
+                            }
+                            ui.strong(&r.heard);
+                        });
+                        ui.weak(format!("Wigner: {}", if r.spoken.is_empty() { "jeszcze przed odtworzeniem" } else { &r.spoken }));
+                        if let (Some(stop), Some(score)) = (r.would_interrupt, r.score) {
+                            ui.label(format!("Basal: {} ({:.0}%)", if stop { "przerwałby" } else { "mówiłby dalej" }, 100.0 * score));
+                        } else { ui.colored_label(AMBER, format!("Brak oceny: {}", r.error.as_deref().unwrap_or("brak wyniku"))); }
+                        ui.label(if r.interrupted { "Wigner przerwał" } else { "Wigner nie przerwał" });
+                        if let Some(e) = &r.audio_error { ui.colored_label(AMBER, e); }
+                        ui.separator();
                     }
                 });
             }

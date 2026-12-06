@@ -10,6 +10,7 @@ use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     Prefs,
+    Chat,
     ToggleVisible,
     ToggleLocked,
     ToggleVoice,
@@ -184,6 +185,7 @@ fn icon(look: TrayLook, busy: bool) -> Icon {
 
 impl Tray {
     pub fn new(ctx: &egui::Context, visible: bool, locked: bool) -> Result<Self, String> {
+        let chat = MenuItem::new(&format!("Czat	{}", crate::hotkey::LABEL), true, None);
         let prefs = MenuItem::new("⚙ Preferencje…", true, None);
         let vis = CheckMenuItem::new("Pokaż chmurę", true, visible, None);
         let mov = CheckMenuItem::new("Zablokuj pozycję", true, locked, None);
@@ -193,6 +195,7 @@ impl Tray {
 
         let menu = Menu::new();
         let e = |r: Result<(), tray_icon::menu::Error>| r.map_err(|e| e.to_string());
+        e(menu.append(&chat))?;
         e(menu.append(&prefs))?;
         e(menu.append(&PredefinedMenuItem::separator()))?;
         e(menu.append(&vis))?;
@@ -204,6 +207,7 @@ impl Tray {
 
         let (tx, rx) = mpsc::channel();
         let ids = [
+            (chat.id().clone(), TrayAction::Chat),
             (prefs.id().clone(), TrayAction::Prefs),
             (vis.id().clone(), TrayAction::ToggleVisible),
             (mov.id().clone(), TrayAction::ToggleLocked),

@@ -4513,6 +4513,7 @@ dependencies = [
  "serde_json",
  "wigner-cloud",
  "wigner-proto",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4541,11 +4542,13 @@ dependencies = [
 name = "wigner-widget"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "eframe",
  "embed-resource",
  "env_logger",
  "log",
  "profiling",
+ "rfd",
  "serde",
  "serde_json",
  "tracing",

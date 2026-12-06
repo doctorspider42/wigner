@@ -93,7 +93,7 @@ impl Demo {
                 let effort = if brain == "codex" { Some(effort.clone().unwrap_or_else(|| "low".into())) } else { None };
                 self.emit_brain(brain, &model, effort, thinking.unwrap_or(false));
             }
-            Command::RemoveReminder { .. } | Command::AddReminder { .. } | Command::SaveIntegration { .. } | Command::RemoveIntegration { .. } | Command::HueDiscover | Command::HuePair { .. } | Command::HueRemove | Command::SetMcp { .. } | Command::ReloadMcp | Command::Shutdown | Command::SetFast { .. } | Command::SetOverlay { .. } | Command::SetVoiceReplies { .. } | Command::SetOperator { .. } | Command::PermAnswer { .. } | Command::SetBrainPerms { .. } | Command::RemovePermRule { .. } | Command::SetProfile(_) | Command::SetSituation { .. } | Command::AskSituation { .. } => {
+            Command::SetWatcherEnabled { .. } | Command::SetMicProcessing { .. } | Command::RemoveReminder { .. } | Command::AddReminder { .. } | Command::SaveIntegration { .. } | Command::RemoveIntegration { .. } | Command::HueDiscover | Command::HuePair { .. } | Command::HueRemove | Command::SetMcp { .. } | Command::ReloadMcp | Command::Shutdown | Command::ChatSend { .. } | Command::ChatHistory | Command::SetFast { .. } | Command::SetOverlay { .. } | Command::SetVoiceReplies { .. } | Command::SetOperator { .. } | Command::PermAnswer { .. } | Command::SetBrainPerms { .. } | Command::RemovePermRule { .. } | Command::SetProfile(_) | Command::SetSituation { .. } | Command::AskSituation { .. } => {
                 self.emit(json!({"t": now, "type": "log", "icon": "🧪", "msg": format!("Demo: {cmd:?} (bez efektu)")}));
             }
             Command::ClearSituation => {
@@ -135,11 +135,12 @@ impl Demo {
         let speech = (1.0..2.8).contains(&local);
 
         // (offset, czy tylko gdy „do mnie”, zdarzenie)
-        let script: [(f64, bool, serde_json::Value); 10] = [
+        let script: [(f64, bool, serde_json::Value); 11] = [
             (1.0, false, json!({"type": "vad", "active": true})),
             (2.8, false, json!({"type": "vad", "active": false})),
             (2.8, false, json!({"type": "segment", "dur_s": 1.8})),
             (3.3, false, json!({"type": "asr", "text": said, "dur_s": 1.8, "ms": 470 + cycle % 5 * 31})),
+            (3.31, false, json!({"type": "speaker_turns", "parts": [{"who": format!("głos {}", cycle % 2 + 1), "text": said}]})),
             (3.65, false, json!({"type": "gate", "text": said, "p": if directed {0.87} else {0.08}, "directed": directed, "threshold": 0.3,
                 "signals": {"directed": if directed {0.91} else {0.12}, "to_assistant": if directed {0.88} else {0.05},
                             "reply_to_human": if directed {0.04} else {0.71}, "phone": 0.02}, "ms": 340 + cycle % 3 * 17})),

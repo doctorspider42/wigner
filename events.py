@@ -23,7 +23,7 @@ VERSION = "wigner-events/1"
 BACKLOG = 500
 NOISY = {"level", "voice"}  # nie trzymamy w powtórce — byłby to tylko szum
 SAMPLED = {"level": 1.0, "voice": 0.5}  # do pliku sesji: najwyżej raz na tyle sekund
-STICKY = {"devices", "name", "brain_config", "voice_config", "reminders", "mcp", "fast_config", "overlay_config", "voice_replies_config", "operator_config", "brain_perms", "situation", "profile", "speakers"}  # ostatnia wersja zawsze leci nowemu klientowi, nawet jak wypadła z powtórki
+STICKY = {"watchers", "devices", "name", "brain_config", "voice_config", "reminders", "mcp", "fast_config", "overlay_config", "voice_replies_config", "operator_config", "brain_perms", "situation", "profile", "speakers"}  # ostatnia wersja zawsze leci nowemu klientowi, nawet jak wypadła z powtórki
 
 
 class Bus:

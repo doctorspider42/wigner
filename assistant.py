@@ -1,4 +1,4 @@
-"""Zawsze-słuchający asystent: mikrofon -> Silero VAD -> Whisper -> bufor 45 min -> basal (bramka) -> Claude -> głos.
+"""Zawsze-słuchający asystent: mikrofon -> Silero VAD -> Whisper -> bufor 24 h -> basal (bramka) -> Claude -> głos.
 
   python assistant.py --list-devices
   python assistant.py --device 4
@@ -24,6 +24,7 @@ import httpx
 import numpy as np
 
 import brain
+from sound_events import SoundDetector, TimedSound, align_sounds, marked_text
 import fast
 import integrations
 import reminders
@@ -33,6 +34,7 @@ import standing
 import perms
 import events
 import gate
+from mic_audio import MicPipeline, MicSettings
 from datetime import datetime
 
 from transcript import Transcript
@@ -95,18 +97,20 @@ def load_whisper(name: str, device: str):
     raise SystemExit("Whisper nie wstał nigdzie")
 
 
-def transcribe(model, audio: np.ndarray, context: str | None = None) -> str:
+def transcribe(model, audio: np.ndarray, context: str | None = None, *, word_times=False) -> str:
     """`context` — podpowiedź dla Whispera (ostatnia odpowiedź asystenta) TYLKO w trybie rozmowy:
     pomaga rozpoznać krótkie kontynuacje („a teraz zapal”). Na stałe by szkodziła — hotwords=imię
     sprawiało, że Whisper wstawiał imię wszędzie."""
     segs, _ = model.transcribe(audio, language="pl", beam_size=1, condition_on_previous_text=False,
-                               no_speech_threshold=0.6, initial_prompt=context or None)
+                               no_speech_threshold=0.6, initial_prompt=context or None, word_timestamps=word_times)
     segs = list(segs)
     # pewność Whispera (najsłabszy kawałek): bełkot ma ~-1, wyraźna mowa ~-0,3 — patrz UNSURE_LP
     transcribe.last_lp = min((s.avg_logprob for s in segs), default=0.0)
     text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.8).strip()
     # kawałki z czasami (względem początku nagrania) — do podziału wypowiedzi między mówców
     transcribe.last_parts = [(s.start, s.end, s.text.strip()) for s in segs if s.no_speech_prob < 0.8 and s.text.strip()]
+    transcribe.last_words = [(w.start, w.end, w.word) for s in segs if s.no_speech_prob < 0.8
+                             for w in (s.words or [])] if word_times else []
     raw = " ".join(s.text.strip() for s in segs).strip()
     why = None
     if not raw:
@@ -174,6 +178,7 @@ def install_crash_logging():
 
 # ---------------------------------------------------------------- ustawienia + urządzenia
 SETTINGS = DATA / "settings.json"
+_SETTINGS_LOCK = threading.Lock()
 
 
 def load_settings() -> dict:
@@ -184,21 +189,25 @@ def load_settings() -> dict:
 
 
 def save_settings(**changes):
-    st = load_settings()
-    st.update(changes)
-    SETTINGS.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _SETTINGS_LOCK:
+        st = load_settings()
+        st.update(changes)
+        pending = SETTINGS.with_suffix(".tmp")
+        pending.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+        pending.replace(SETTINGS)
 
 
 def input_devices() -> list[dict]:
-    """Wejścia z MME (hostapi 0) — MME samo przepróbkowuje do 16 kHz, WASAPI shared już nie."""
+    """MME dla dotychczasowych ustawień oraz wejścia WASAPI w formacie urządzenia."""
     import sounddevice as sd
     try:
         default = sd.query_devices(kind="input")["index"]
     except Exception:
         default = None
-    return [{"index": i, "name": d["name"], "default": i == default}
+    hosts = sd.query_hostapis()
+    return [{"index": i, "name": d["name"], "host": hosts[d["hostapi"]]["name"], "default": i == default}
             for i, d in enumerate(sd.query_devices())
-            if d["max_input_channels"] > 0 and d["hostapi"] == 0]
+            if d["max_input_channels"] > 0 and (d["hostapi"] == 0 or hosts[d["hostapi"]]["name"] == "Windows WASAPI")]
 
 
 # ---------------------------------------------------------------- przerywanie (barge-in)
@@ -251,7 +260,7 @@ def addressed_by_name(text: str, threshold: float = 0.66) -> str | None:
 STOP_WORDS = {"dosc", "stop", "stopp", "przestan", "wystarczy", "starczy", "cisza", "zamknij", "zatkaj",
               "basta", "niewazne", "spokoj", "koniec", "halt"}
 # przerywają tylko, gdy to krótka wypowiedź (≤3 słowa własne): „dobra”, „okej dzięki”
-SOFT_STOP_WORDS = {"dobra", "dobrze", "okej", "ok", "dzieki", "dziekuje", "jasne", "rozumiem"}
+SOFT_STOP_WORDS = {"dobra", "dobrze", "okej", "ok", "jasne", "rozumiem"}
 BARGE_MIN_RMS = 0.006
 FOLLOWUP_S = gate.FOLLOWUP_S   # okno rozmowy po odpowiedzi asystenta: bramka z niższym progiem   # poniżej — cisza w pokoju, nie ma czego słuchać
 
@@ -359,13 +368,39 @@ def speak_sapi(text: str, stop: threading.Event | None = None):
 
 
 # ---------------------------------------------------------------- główna pętla
+def microphone_blocks(assistant):
+    previous = None
+    while True:
+        item = assistant.audio_q.get()
+        if item is None:
+            return
+        if isinstance(item, np.ndarray):  # plik WAV / test segmentera
+            yield item, None
+            continue
+        pipeline, data = item
+        if pipeline is not assistant.mic_pipeline:
+            continue
+        if previous is not pipeline:
+            assistant.reset_segmenter = True
+            assistant.handoff = None
+            assistant.barge_ring.clear()
+            previous = pipeline
+        yield from pipeline.process(data, assistant.mic_settings)
+
+
 class Assistant:
     def __init__(self, args):
         self.args = args
         self.store = Transcript(DATA / "transcript.db")
+        self.store.on_add = lambda line, caption, to_me: events.bus.emit("chat_line", **self.chat_item(line.t, line.who, caption or line.text, to_me))
+        self.store.on_mark = lambda t: events.bus.emit("chat_mark", t=t)
         self.http = httpx.Client(timeout=120)
         self.gate_http = httpx.Client(timeout=20)   # werdykt po 20 s i tak jest bez sensu
-        self.audio_q: queue.Queue[np.ndarray] = queue.Queue()
+        self.audio_q = queue.Queue()
+        self.sound_detector = None
+        threading.Thread(target=self.load_sound_detector, daemon=True, name="yamnet").start()
+        self.mic_settings = MicSettings(**load_settings().get("mic_processing", {}))
+        self.mic_pipeline = None
         self.mute_until = 0.0           # nie słuchamy, gdy asystent mówi (inaczej gada sam ze sobą)
         self.busy = threading.Lock()    # jedna odpowiedź Claude'a naraz
         self.pending = False
@@ -391,6 +426,8 @@ class Assistant:
         self.interrupted: str | None = None
         self.played: list[str] = []
         self.reply_sentences: list[str] = []
+        self.barge_reviews = queue.Queue(maxsize=8)
+        threading.Thread(target=self.review_barge_loop, daemon=True, name="barge-review").start()
         self.barge_active = False
         self.barge_ring: collections.deque = collections.deque(maxlen=int(2.5 * SR / CHUNK))
         self.asr_lock = threading.Lock()   # Whisper: segmenter i nasłuch przerwań nie naraz
@@ -423,8 +460,9 @@ class Assistant:
         self.tagged_keys: set = set()
         self.heard_lines: list[gate.Line] = []
         self.writer = standing.Writer(log)
-        self.watchers: list[tuple[dict, re.Pattern]] = []
+        self.watchers: list[tuple[dict, re.Pattern | None]] = []
         self.watchers_mtime = None
+        self.watchers_lock = threading.Lock()
         Transcript.human_label = staticmethod(self.speakers.label)
         brain.EXTRA_PROMPTS.append(self.speakers_prompt)
         if h := self.speakers.health():
@@ -456,6 +494,12 @@ class Assistant:
         log("🟢", f"Gotowy. Bramka: basal, próg {gate.THRESHOLD}. Mózg: {self.brain_label()} (trwała sesja, strumień)")
 
     # --- audio -> segmenty mowy
+    def load_sound_detector(self):
+        try:
+            self.sound_detector = SoundDetector()
+        except Exception as e:
+            log("⚠️", f"Detektor odgłosów niedostępny: {e}")
+
     def segmenter(self):
         preroll: list[np.ndarray] = []
         cur: list[np.ndarray] | None = None
@@ -463,49 +507,90 @@ class Assistant:
         handed, quiet = False, 0   # segment zaczęty z dźwięku przekazanego po mówieniu asystenta
         peek_from, peeked = 0, False   # wczesny podgląd: od którego kawałka końcówka, czy ta pauza już sprawdzona
         peek_samples = PEEK_SILENCE_MS * SR / 1000
-        while True:
-            chunk = self.audio_q.get()
-            if chunk is None:
-                break
+        listen_pre = collections.deque(maxlen=PREROLL_CHUNKS)
+        listen_cur = []
+        samples = 0
+        pending = []
+
+        def flush_before(cutoff):
+            for item in pending[:]:
+                if item.sample < cutoff:
+                    self.record_sound(item.event, item.wall_start)
+                    pending.remove(item)
+
+        for chunk, listen in microphone_blocks(self):
             muted = time.time() < self.mute_until
             if self.reset_segmenter:   # zmieniono mikrofon / asystent skończył mówić
+                keep = sum(len(a) for a, _ in (self.handoff or []))
+                flush_before(samples - keep if keep else float("inf"))
+                if self.sound_detector:
+                    if tail := self.sound_detector.finish_burp():
+                        self.record_sound(tail)
+                    self.sound_detector.reset()
                 self.reset_segmenter = False
                 if cur is not None:
                     events.bus.emit("vad", active=False)
                 cur, preroll, lvl = None, [], []
+                listen_pre.clear()
+                listen_cur.clear()
                 self.vad.reset_states()
                 if self.handoff:   # ktoś zaczął mówić pod koniec odpowiedzi — kontynuujemy jego zdanie
-                    cur, self.handoff = list(self.handoff), None
+                    cur = [speech for speech, _ in self.handoff]
+                    listen_cur = [full for _, full in self.handoff if full is not None]
+                    self.handoff = None
                     handed, quiet = True, 0
                     self.seg_no += 1
                     self.seg_start_t = time.time()
                     peek_from, peeked = 0, False
                     events.bus.emit("vad", active=True)
+            samples += len(chunk)
             lvl.append(chunk)
             if len(lvl) >= 2:  # ~64 ms => ~15 Hz dla UI
                 a = np.concatenate(lvl)
                 lvl = []
                 events.bus.emit("level", rms=round(float(np.sqrt(np.mean(a * a))), 5),
                                 peak=round(float(np.max(np.abs(a))), 4), muted=muted)
+            if self.sound_detector:
+                try:
+                    sounds = self.sound_detector.feed(chunk)
+                except Exception as e:
+                    self.sound_detector = None
+                    log("⚠️", f"Detektor odgłosów wyłączony: {e}")
+                else:
+                    for sound in sounds:
+                        # YAMNet ocenia poprzednie 15 600 próbek. Bez pomiaru granic
+                        # środkiem tego okna przybliżamy położenie krótkiego odgłosu.
+                        ago = sound.start_ago_s - sound.duration_s / 2 if sound.duration_s else 7800 / SR
+                        pending.append(TimedSound(sound, samples - round(ago * SR), time.time() - sound.start_ago_s))
             if muted or self.barge_active:
+                flush_before(samples - 2 * SR if self.barge_active and not muted else float("inf"))
                 if cur is not None:
                     events.bus.emit("vad", active=False)
                 cur, preroll = None, []
+                listen_pre.clear()
+                listen_cur.clear()
                 self.vad.reset_states()
                 if self.barge_active and not muted:
-                    self.barge_ring.append(chunk)   # asystent mówi — zbieramy do nasłuchu przerwań
+                    self.barge_ring.append((chunk, listen))   # asystent mówi — zbieramy do nasłuchu przerwań
                 continue
             ev = self.vad(chunk)
             if cur is None:
+                if listen is not None:
+                    listen_pre.append(listen)
                 preroll = (preroll + [chunk])[-PREROLL_CHUNKS:]
+                if pending:
+                    flush_before(samples - sum(map(len, preroll)))
                 if ev and "start" in ev:
                     cur = preroll[:]
+                    listen_cur = list(listen_pre)
                     self.seg_no += 1
                     self.seg_start_t = time.time()
                     peek_from, peeked = 0, False
                     events.bus.emit("vad", active=True)
             else:
                 cur.append(chunk)
+                if listen is not None:
+                    listen_cur.append(listen)
                 # przekazany początek (z końcówki mówienia asystenta): VAD nie widział startu mowy,
                 # więc sam nie zgłosi końca — liczymy ciszę ręcznie
                 if handed and not self.vad.triggered:
@@ -524,8 +609,39 @@ class Assistant:
                 if (ev and "end" in ev) or handoff_end or len(cur) * CHUNK / SR > MAX_SEGMENT_S:
                     events.bus.emit("vad", active=False)
                     self.seg_closed = self.seg_no
-                    self.on_segment(np.concatenate(cur))
+                    speech = np.concatenate(cur)
+                    start = samples - len(speech)
+                    flush_before(start)
+                    sounds = [((item.sample - start) / SR, item) for item in pending]
+                    pending.clear()
+                    self.on_segment(speech, np.concatenate(listen_cur) if len(listen_cur) == len(cur) else None, sounds)
+                    listen_cur.clear()
+                    listen_pre.clear()
                     cur, preroll, handed = None, [], False
+        flush_before(float("inf"))
+        if self.sound_detector and (tail := self.sound_detector.finish_burp()):
+            self.record_sound(tail)
+
+    def record_sound(self, sound, started=None, inline=False):
+        if started is None:
+            started = time.time() - sound.start_ago_s
+        if not inline:
+            self.store.add(f"[{sound.caption}]", who=Transcript.SOUND, t=started)
+        events.bus.emit("sound_detected", label=sound.label, caption=sound.caption,
+                        score=round(sound.score, 3), duration_s=sound.duration_s, inline=inline)
+        if sound.duration_s is None:
+            return
+        try:
+            for watcher, _ in self.refresh_watchers():
+                if watcher["pattern"] == standing.BURP_PATTERN:
+                    values = {"czas": datetime.fromtimestamp(started).strftime("%Y-%m-%d %H:%M:%S"),
+                              "dlugosc": sound.duration_s}
+                    cols = watcher["columns"]
+                    rows = [[values[c] for c in cols]]
+                    self.writer.put(watcher["file"], [standing.BURP_COLUMNS[c] for c in cols], rows)
+                    events.bus.emit("watch_hit", name=watcher["name"], file=watcher["file"], rows=rows)
+        except Exception as e:
+            log("💥", f"Strażnik beknięć: {e}")
 
     # --- wczesny podgląd szybkich akcji
     def maybe_peek(self, cur: list, start: int):
@@ -584,7 +700,7 @@ class Assistant:
         ago = time.time() - self.last_spoke_end
         return ago if ago < FOLLOWUP_S else None
 
-    def save_segment(self, audio: np.ndarray) -> str:
+    def save_segment(self, audio: np.ndarray, listen=None) -> str:
         """Ostatnie 100 wypowiedzi jako WAV — żeby dało się odsłuchać, co naprawdę padło."""
         d = DATA / "segments"
         d.mkdir(exist_ok=True)
@@ -594,19 +710,28 @@ class Assistant:
             w.setsampwidth(2)
             w.setframerate(SR)
             w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+        if listen is not None:
+            archive = d / "odsluch"
+            archive.mkdir(exist_ok=True)
+            with wave.open(str(archive / path.name), "wb") as w:
+                w.setparams((1, 2, 48000, 0, "NONE", ""))
+                w.writeframes((np.clip(listen, -1, 1) * 32767).astype("<i2").tobytes())
         for old in sorted(d.glob("*.wav"))[:-100]:
+            (d / "odsluch" / old.name).unlink(missing_ok=True)
             old.unlink(missing_ok=True)
         return path.name
 
-    def on_segment(self, audio: np.ndarray):
+    def on_segment(self, audio: np.ndarray, listen=None, sounds=()):
         self.heard_at = time.time()
         dur = len(audio) / SR
         if dur < 0.4:
+            for _, item in sounds:
+                self.record_sound(item.event, item.wall_start)
             events.bus.emit("segment_dropped", dur_s=round(dur, 2), why="za krótki (<0,4 s)")
             return
         conv = self.in_conversation()
         try:
-            wav_name = self.save_segment(audio)
+            wav_name = self.save_segment(audio, listen)
         except OSError:
             wav_name = None
         events.bus.emit("segment", dur_s=round(dur, 2), wav=wav_name, conversation_s=round(conv, 1) if conv is not None else None)
@@ -622,22 +747,31 @@ class Assistant:
                                        daemon=True, name="diar")
             dthread.start()
         with self.asr_lock:
-            text = transcribe(self.whisper, audio, context)
+            text = transcribe(self.whisper, audio, context, word_times=bool(sounds))
+            parts = transcribe.last_parts
+            lp = transcribe.last_lp
+            marks = align_sounds(text, transcribe.last_words, sounds) if sounds and text else []
         asr_ms = (time.perf_counter() - t0) * 1000
         if dthread is not None:
             dthread.join(timeout=3.0)
         self.who_prefix = ""
-        events.bus.emit("asr", text=text, dur_s=round(dur, 2), ms=round(asr_ms, 1))
+        decision = perms.voice_decision(text) if text and self.perm_pending else None
+        for _, item in sounds:
+            self.record_sound(item.event, item.wall_start, inline=bool(marks) and not decision)
+        if decision:
+            marks = []
+        events.bus.emit("asr", text=text, caption=marked_text(text, marks) if marks else None,
+                        dur_s=round(dur, 2), ms=round(asr_ms, 1))
         if not text:
             return
         self.trace = {"text": text, "heard": self.heard_at, "vad_s": self.args.silence_ms / 1000,
                       "asr_s": asr_ms / 1000, "gate_s": 0.0, "gate_at": time.time(), "route": "po imieniu"}
-        history = self.store.since(gate.CONTEXT_SECONDS)
-        if self.perm_pending and (d := perms.voice_decision(text)):
+        history = self.store.since(gate.CONTEXT_SECONDS, speech_only=True)
+        if decision:
             log("🎤", self.who_prefix + text)
-            self.perm_resolve(next(iter(self.perm_pending)), d, via="głosem")
+            self.perm_resolve(next(iter(self.perm_pending)), decision, via="głosem")
             return
-        line = self.add_heard(text, diar.get("turns"))
+        line = self.add_heard(text, diar.get("turns"), parts, marks)
         self.watch_heard(self.heard_lines)
         self.maybe_tag_speakers()
         sit = self.situations.get()
@@ -662,6 +796,7 @@ class Assistant:
             events.bus.emit("gate", text=text, p=1.0, directed=True, threshold=gate.THRESHOLD,
                             signals={"po_imieniu": 1.0}, ms=0.0)
             self.route = f"po imieniu („{named}”) — na pewno do Ciebie"
+            self.mark_heard()
             missed = [(line.t - t, txt) for t, txt in getattr(self, "missed", []) if line.t - t <= RECALL_S]
             if name_only(text, named):
                 # „zgaś światło” → (bramka: nie do mnie) → „Wigner?” = to było do ciebie, zrób to
@@ -729,7 +864,6 @@ class Assistant:
                 self.run_situation_action(text, act, dur, asr_ms, via="basal")
                 return
             log("  ", f"👀 basal: może {act.keys} (akcja {v.action_p:.2f}, do mnie {v.p:.2f}) — za mało pewne, decyduje zwykła ścieżka")
-        lp = getattr(transcribe, "last_lp", 0.0)
         if not v.directed and conv is not None and lp < UNSURE_LP and len(norm_words(text)) >= 2:
             log("  ", f"↪️ okno rozmowy + niepewny Whisper (pewność {lp:.2f}) — niech mózg oceni po brzmieniu")
             self.heard = (line.t, text)
@@ -746,12 +880,53 @@ class Assistant:
         if v.directed:
             self.missed = []
             self.heard = (line.t, text)
+            self.mark_heard()
             self.route = (f"okno rozmowy ({conv:.0f} s po Twojej odpowiedzi), klasyfikator p={v.p:.2f}" if conv is not None
                           else f"klasyfikator bez imienia, p={v.p:.2f} przy progu {thr} — "
                           + ("pewne" if v.p >= 0.6 else "niepewne, łatwo o pomyłkę"))
             if self.try_fast(text):
                 return
             threading.Thread(target=self.respond, daemon=True).start()
+
+    # ------------------------------------------------------------------ czat w widgecie
+
+    def chat_label(self, who: str) -> str:
+        """Kto mówił, po ludzku („Józef”), albo "" gdy nie wiadomo / nie dotyczy."""
+        if who in ("mikrofon", "asystent", Transcript.SOUND, Transcript.TYPED):
+            return ""
+        sp = getattr(self, "speakers", None)
+        try:
+            return sp.label(who) if sp is not None else ""
+        except Exception:   # noqa: BLE001 — etykieta to ozdobnik
+            return ""
+
+    def chat_item(self, t: float, who: str, text: str, to_me: bool) -> dict:
+        kind = {"asystent": "assistant", Transcript.SOUND: "sound", Transcript.TYPED: "typed"}.get(who, "heard")
+        return {"t": t, "kind": kind, "who": self.chat_label(who), "text": text, "to_me": bool(to_me)}
+
+    def mark_heard(self):
+        for ln in getattr(self, "heard_lines", None) or []:
+            self.store.mark_to_me(ln.t)
+
+    def emit_chat_history(self):
+        items = [self.chat_item(t, w, x, m) for t, w, x, m in self.store.history()]
+        events.bus.emit("chat_history", items=items[-2000:])
+
+    def chat_text(self, text: str):
+        """Wiadomość wpisana w czacie widgetu: na pewno do nas — bez bramki, jak „Wigner, …”."""
+        text = " ".join(text.split())[:2000]
+        if not text:
+            return
+        line = self.store.add(text, who=Transcript.TYPED, to_me=True)
+        self.heard_lines = []
+        log("⌨️", text)
+        self.trace = None
+        self.missed = []
+        self.heard = (line.t, text)
+        self.route = "napisane na klawiaturze w czacie widgetu (nie powiedziane na głos) — na pewno do Ciebie"
+        if self.try_fast(text):
+            return
+        threading.Thread(target=self.respond, daemon=True).start()
 
     def respond(self):
         if not self.busy.acquire(blocking=False):
@@ -1028,6 +1203,7 @@ class Assistant:
         """Fraza z bieżącej sytuacji => akcja (klawisz, muzyka, głośność, światło). Po cichu: na prezentacji
         z głośników nie ma lecieć „Dalej.”. Do transkrypcji trafia notka, żeby mózg i bramka widziały, że zrobione.
         `via` = „tekst” (fraza pasuje dosłownie, bez bramki) albo „basal” (wskazał ją w bramce)."""
+        self.mark_heard()
         if via == "tekst":
             log("🎤", self.who_prefix + text)
             log("  ", f"🎬 akcja sytuacji: {act.keys}  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms, bez bramki i mózgu]")
@@ -1207,11 +1383,56 @@ class Assistant:
         self.handoff = None
         tail = chunks[-int(1.0 * SR / CHUNK):]
         if tail:
-            rms = float(np.sqrt(np.mean(np.concatenate(tail) ** 2)))
+            rms = float(np.sqrt(np.mean(np.concatenate([speech for speech, _ in tail]) ** 2)))
             if rms >= BARGE_MIN_RMS * 1.5:
                 self.handoff = chunks[-int(2.0 * SR / CHUNK):]
                 events.bus.emit("barge_handoff", secs=round(len(self.handoff) * CHUNK / SR, 2), rms=round(rms, 4))
         self.reset_segmenter = True   # po mówieniu normalne słuchanie od czystej karty
+
+    def queue_barge_review(self, sampled, audio, heard, spoken, interrupted):
+        try:
+            self.barge_reviews.put_nowait((sampled, audio, heard, spoken, interrupted))
+        except queue.Full:
+            events.bus.emit("barge_review", sampled=sampled, heard=heard, spoken=spoken,
+                            interrupted=interrupted, error="Kolejka prób pełna")
+
+    def review_barge_loop(self):
+        # Independent from TTS and the real stop decision, including network and disk I/O.
+        folder = DATA / "segments" / "wtracenia"
+        with httpx.Client(timeout=5) as client:
+            while True:
+                sampled, audio, heard, spoken, interrupted = self.barge_reviews.get()
+                result = dict(sampled=sampled, heard=heard, spoken=spoken, interrupted=interrupted)
+                try:
+                    folder.mkdir(parents=True, exist_ok=True)
+                    path = folder / f"barge-{time.time_ns()}.wav"
+                    with wave.open(str(path), "wb") as w:
+                        w.setparams((1, 2, SR, 0, "NONE", ""))
+                        w.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
+                    result["wav"] = path.name
+                    for old in sorted(folder.glob("barge-*.wav"))[:-25]:
+                        old.unlink(missing_ok=True)
+                except OSError as exc:
+                    result["audio_error"] = str(exc)
+                try:
+                    history = [line for line in self.store.since(gate.CONTEXT_SECONDS, speech_only=True) if line.t < sampled][-6:]
+                    last = gate.Line(t=sampled, text=heard)
+                    state = gate.build_state(history, last, situation=(
+                        "Trwa odpowiedź głosowa. Ostatnie zdanie przekazane do odtwarzania: "
+                        + (spoken or "(synteza jeszcze trwa)") + ". Mikrofon może łapać echo głośnika."))
+                    response = client.post(gate.BASAL_URL, json={"state": state, "lang": "pl",
+                        "questions": {"interrupt": {"type": "noul",
+                            "instructions": "Czy człowiek chce teraz zatrzymać Wignera, poprawić go lub przejąć głos?",
+                            "criteria": {"true": "Wyraźna prośba o zatrzymanie, korekta albo pytanie do mówiącego asystenta.",
+                                         "false": "Potakiwanie, podziękowanie, rozmowa z kimś innym, echo, szum lub brak jasnej intencji."}}}})
+                    response.raise_for_status()
+                    score = float(response.json()["answers"]["interrupt"]["noul"])
+                    if not 0 <= score <= 1:
+                        raise ValueError("Niepoprawny wynik basala")
+                    result.update(score=score, would_interrupt=score >= 0.7)
+                except (httpx.HTTPError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+                    result["error"] = str(exc)
+                events.bus.emit("barge_review", **result)
 
     def barge_loop(self):
         """Co ~0,7 s Whisper słucha ostatnich ~2,5 s. Słowa, które asystent właśnie mówi, to echo
@@ -1221,10 +1442,12 @@ class Assistant:
             chunks = list(self.barge_ring)
             if len(chunks) < 25 or not self.barge_active:
                 continue
-            audio = np.concatenate(chunks)
+            audio = np.concatenate([speech for speech, _ in chunks])
             rms = float(np.sqrt(np.mean(audio[-SR:] ** 2)))
             if rms < BARGE_MIN_RMS:
                 continue   # cisza — szkoda GPU
+            sampled = time.time()
+            spoken = self.played[-1] if self.played else ""
             t0 = time.perf_counter()
             with self.asr_lock:
                 segs, _ = self.whisper.transcribe(audio, language="pl", beam_size=1, condition_on_previous_text=False)
@@ -1233,6 +1456,7 @@ class Assistant:
                 continue
             if any(h in heard.lower() for h in HALLUCINATIONS):   # „Dziękuję za oglądanie” z szumu
                 events.bus.emit("barge_check", heard=heard, own=[], hit=None, rms=round(rms, 4), why="halucynacja Whispera")
+                self.queue_barge_review(sampled, audio, heard, spoken, False)
                 continue
             echo = set(norm_words(" ".join(self.played + list(self.reply_sentences))))
             own = [w for w in norm_words(heard) if w not in echo]
@@ -1240,13 +1464,16 @@ class Assistant:
             hit = next((w for w in own if w in STOP_WORDS), None)
             if hit is None and name and name[0] in own:
                 hit = name[0]
-            if hit is None and own and len(own) <= 3 and own[0] in SOFT_STOP_WORDS:
+            if (hit is None and 0 < len(own) <= 3 and own[0] in SOFT_STOP_WORDS
+                    and all(w in SOFT_STOP_WORDS or w in {"dzieki", "dziekuje"} for w in own[1:])):
                 hit = own[0]   # krótkie „dobra”, „okej” — samo, bez dalszego ciągu
             events.bus.emit("barge_check", heard=heard, own=own, hit=hit, rms=round(rms, 4),
                             ms=round((time.perf_counter() - t0) * 1000))
             if hit:
                 self.interrupt(f"usłyszałem „{heard}” (słowo: {hit})")
+                self.queue_barge_review(sampled, audio, heard, spoken, True)
                 return
+            self.queue_barge_review(sampled, audio, heard, spoken, False)
 
     def interrupt(self, why: str):
         """Natychmiast: cisza w głośniku, porzucamy resztę zdań, przerywamy Claude'a."""
@@ -1320,7 +1547,7 @@ class Assistant:
                 return True
         return False
 
-    def add_heard(self, text: str, turns) -> gate.Line:
+    def add_heard(self, text: str, turns, parts, marks) -> gate.Line:
         """Wypowiedź do bufora — podzielona na mówców, jeśli diaryzacja ich rozpoznała. Zwraca linię dla
         bramki: ostatni mówca, ale z pełnym tekstem (bramka i reszta ścieżki działają jak dotąd)."""
         self.who_prefix = ""
@@ -1329,16 +1556,22 @@ class Assistant:
             if turns is None and self.speakers.last_err and self.speakers_checked < time.time() - 30:
                 log("👥", f"diaryzacja nie odpowiedziała ({self.speakers.last_err[:80]}) — ta wypowiedź bez mówcy")
                 self.speakers_checked = time.time()
-            self.heard_lines = [self.store.add(text)]
+            self.heard_lines = [self.store.add(text, caption=marked_text(text, marks) if marks else None)]
             return self.heard_lines[0]
-        pieces = speakers.split_by_speaker(getattr(transcribe, "last_parts", []), turns) or [(turns[0].slot, text)]
+        pieces = speakers.split_by_speaker(parts, turns) or [(turns[0].slot, text)]
         now = time.time()
-        lines = [self.store.add(piece, who=speakers.who_for(epoch, slot) if slot is not None else "mikrofon",
-                                t=now - (len(pieces) - 1 - i) * 0.001)
-                 for i, (slot, piece) in enumerate(pieces)]
+        lines, captions = [], []
+        offset = 0
+        for i, (slot, piece) in enumerate(pieces):
+            local = [(p-offset, label) for p, label in marks if offset <= p <= offset + len(piece)]
+            caption = marked_text(piece, local) if local else None
+            captions.append(caption or piece)
+            lines.append(self.store.add(piece, who=speakers.who_for(epoch, slot) if slot is not None else "mikrofon",
+                                        t=now - (len(pieces) - 1 - i) * 0.001, caption=caption))
+            offset += len(piece) + 1
         self.heard_lines = lines
         labels = [self.speakers.label(l.who) for l in lines]
-        events.bus.emit("speaker_turns", parts=[{"who": lb, "text": l.text} for lb, l in zip(labels, lines)],
+        events.bus.emit("speaker_turns", parts=[{"who": lb, "text": caption} for lb, caption in zip(labels, captions)],
                         turns=[[round(t.start, 2), round(t.end, 2), t.slot + 1] for t in turns])
         if len(lines) == 1:
             self.who_prefix = f"[{labels[0]}] "
@@ -1372,7 +1605,7 @@ class Assistant:
         kto jest kim. Bramka by tego nie przepuściła („siema” to nie polecenie), a imiona mają się nadać same."""
         if not self.speakers.ok:
             return
-        recent = self.store.since(90)
+        recent = self.store.since(90, speech_only=True)
         humans = [l for l in recent if l.who != "asystent"]
         unt = self.speakers.untagged(l.who for l in humans)
         cues = [l for l in humans if speakers.intro_cue(l.text)]
@@ -1407,8 +1640,7 @@ class Assistant:
             if not unt:
                 self.tagged_keys.add(key)
                 return
-            prompt = speakers.tag_prompt(Transcript.fmt(self.store.since(90)), unt, roster, brain.SILENT,
-                                         brain.load_profile().get("name") or "")
+            prompt = speakers.tag_prompt(Transcript.fmt(self.store.since(90, speech_only=True)), unt, roster, brain.SILENT)
             t0 = time.perf_counter()
             raw, engine, model = self.ask_background(prompt, speakers.TAG_SYSTEM)
             tags = speakers.parse_tags(raw)
@@ -1581,21 +1813,33 @@ class Assistant:
         events.bus.emit("interrupted", why=f"stop sterowania: {why}", played=" ".join(self.played))
 
     # --- strażnicy słów i stałe zlecenia (standing.py; data/watchers.json i data/orders.json piszą też narzędzia mózgu)
+    def refresh_watchers(self):
+        with self.watchers_lock:
+            try:
+                revision = standing.WATCHERS.stat().st_mtime_ns
+            except FileNotFoundError:
+                revision = 0
+            if revision != self.watchers_mtime:
+                items = standing.load_watchers()
+                active = []
+                for item in items:
+                    if item.get("enabled", True):
+                        try:
+                            pat = item["pattern"]
+                            active.append((item, None if pat == standing.BURP_PATTERN else standing.compile_pattern(pat)))
+                        except ValueError as e:
+                            log("❓", f"Strażnik {item.get('name')}: {e}")
+                self.watchers = active
+                self.watchers_mtime = revision
+                events.bus.emit("watchers", items=[{**w, "enabled": w.get("enabled", True)} for w in items])
+            return self.watchers
+
     def watch_heard(self, lines: list[gate.Line]):
         """Każda usłyszana linia, PRZED bramką: trafienia strażników = wiersze w plikach (zapis w tle)."""
         try:
-            m = standing.WATCHERS.stat().st_mtime if standing.WATCHERS.exists() else 0
-            if m != self.watchers_mtime:
-                self.watchers_mtime = m
-                self.watchers = []
-                for w in standing.load_watchers():
-                    try:
-                        self.watchers.append((w, standing.compile_pattern(w["pattern"])))
-                    except ValueError as e:
-                        log("❓", f"Strażnik {w.get('name')}: {e}")
-                if self.watchers:
-                    log("👂", "Strażnicy: " + ", ".join(f"{w['name']} → {Path(w['file']).name}" for w, _ in self.watchers))
-            for w, pat in self.watchers:
+            for w, pat in self.refresh_watchers():
+                if pat is None:
+                    continue
                 rows = []
                 for line in lines:
                     who = self.speakers.name_of(line.who) or self.speakers.label(line.who)
@@ -1631,7 +1875,7 @@ class Assistant:
 
     def run_order(self, o: dict):
         now = time.time()
-        lines = [l for l in self.store.since(self.store.retention) if l.t > o["last_t"]]
+        lines = [l for l in self.store.since(self.store.retention, speech_only=True) if l.t > o["last_t"]]
         if not any(l.who != "asystent" for l in lines):
             standing.update_order(o["id"], next_t=now + o["every_min"] * 60)
             return
@@ -1678,6 +1922,7 @@ class Assistant:
         mtime = None
         while True:
             try:
+                self.refresh_watchers()
                 m = reminders.FILE.stat().st_mtime if reminders.FILE.exists() else 0
                 if m != mtime:
                     mtime = m
@@ -1781,22 +2026,32 @@ class Assistant:
         """Otwiera nowy strumień, a dopiero potem zamyka stary — jak nowy nie wstanie, stary dalej gra."""
         import sounddevice as sd
 
+        info = sd.query_devices(device, "input")
+        rate = int(info["default_samplerate"])
+        channels = min(2, info["max_input_channels"])
+        pipeline = MicPipeline(rate, self.mic_settings)
+
         def cb(indata, frames, t, status):
-            self.audio_q.put(indata[:, 0].copy())
+            self.audio_q.put((pipeline, indata.copy()))
 
         with self.mic_lock:
-            new = sd.InputStream(device=device, channels=1, samplerate=SR, blocksize=CHUNK,
+            new = sd.InputStream(device=device, channels=channels, samplerate=rate, blocksize=0,
                                  dtype="float32", callback=cb)
-            new.start()
+            try:
+                new.start()
+            except Exception:
+                new.close()
+                raise
             old, self.stream = self.stream, new
             self.device = device
-            self.reset_segmenter = True   # nie sklejaj mowy z dwóch mikrofonów w jeden segment
+            self.mic_pipeline = pipeline
+        log("🎙️", f'{info["name"]} / {sd.query_hostapis(info["hostapi"])["name"]}, {rate} Hz, {channels} kanały')
         if old is not None:
             old.stop()
             old.close()
 
     def emit_devices(self):
-        events.bus.emit("devices", devices=input_devices(), current=self.device, switchable=not self.args.wav)
+        events.bus.emit("devices", devices=input_devices(), current=self.device, switchable=not self.args.wav, processing=dataclasses.asdict(self.mic_settings))
 
     def set_device(self, device: int | None):
         if self.args.wav:
@@ -1804,7 +2059,8 @@ class Assistant:
         self._open_mic(device)
         name = next((d["name"] for d in input_devices() if d["index"] == device), "domyślny systemowy")
         log("🎙️", f"Mikrofon: [{device}] {name}")
-        save_settings(device=device)
+        info = next((d for d in input_devices() if d["index"] == device), {})
+        save_settings(device=device, device_name=info.get("name"), device_host=info.get("host"))
         self.emit_devices()
 
     def run_mic(self):
@@ -1975,6 +2231,14 @@ class Assistant:
             self.set_brain(s.kind, s.model, getattr(s, "effort", None), s.thinking)
         elif c == "set_brain":
             self.set_brain(str(cmd.get("brain") or "claude"), cmd.get("model"), cmd.get("effort"), cmd.get("thinking"))
+        elif c == "set_watcher_enabled":
+            standing.set_watcher_enabled(cmd["id"], cmd["enabled"])
+            self.refresh_watchers()
+        elif c == "set_mic_processing":
+            settings = MicSettings(**cmd["processing"])
+            save_settings(mic_processing=dataclasses.asdict(settings))
+            self.mic_settings = settings
+            self.emit_devices()
         elif c == "set_device":
             try:
                 self.set_device(cmd.get("index"))
@@ -2045,6 +2309,10 @@ class Assistant:
                 save_settings(perm_rules=rules)
                 log("🗑️", f"Usunięta reguła zgody: {perms.rule_label(gone)}")
             self.emit_brain_perms()
+        elif c == "chat_send":
+            self.chat_text(str(cmd.get("text", "")))
+        elif c == "chat_history":
+            self.emit_chat_history()
         elif c == "set_voice_replies":
             self.voice_on = bool(cmd.get("enabled"))
             save_settings(voice_replies=self.voice_on)
@@ -2130,7 +2398,12 @@ def main():
     if args.brain == "claude" and args.model:
         brain.MODEL = args.model
     gate.ASSISTANT_NAME = args.name or st.get("name") or gate.ASSISTANT_NAME
-    if args.device is None and "device" in st:
+    if args.device is None and st.get("device_host") and st.get("device_name"):
+        match = next((d for d in input_devices() if d["host"] == st["device_host"] and d["name"] == st["device_name"]), None)
+        if match is None:
+            log("⚠️", f'Brak wejścia {st["device_name"]}, używam domyślnego')
+        args.device = match["index"] if match else None
+    elif args.device is None and "device" in st:
         args.device = st["device"]
     elif args.device is None and st.get("device_name"):
         # instalator zapisuje mikrofon po nazwie (WASAPI); MME ucina nazwy do 31 znaków

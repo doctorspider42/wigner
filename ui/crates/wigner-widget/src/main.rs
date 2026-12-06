@@ -7,11 +7,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod hotkey;
 mod prof;
 #[cfg(feature = "prof")]
 mod prof_scopes;
 mod look;
 mod prefs;
+mod mic_studio;
 mod tray;
 mod update;
 mod zorder;

@@ -34,7 +34,7 @@
 ## 🧠 Jak to działa
 
 ```
-🎤 mikrofon ─► Silero VAD ─┬► Whisper large-v3-turbo ─► 📜 bufor 45 min (SQLite)
+🎤 mikrofon ─► Silero VAD ─┬► Whisper large-v3-turbo ─► 📜 bufor 24 h (SQLite)
    (ciągle,    (tylko gdy  │ (GPU, ~0,5 s / wypowiedź)       „Józef (głos 2): …”
     ~0% CPU)    ktoś mówi) └► 👥 Nemotron 3 Diarization            │
                               (kto mówi, równolegle)              ▼
@@ -193,17 +193,39 @@ Wymaga zalogowanego [Claude Code](https://claude.com/claude-code) (albo [Codexa]
 cd ui; cargo run --release -p wigner-widget       # albo: ..\start.ps1 -Widget
 ```
 
-Bez ramki, bez paska zadań, z **prawdziwą przezroczystością** (DX12 + DirectComposition): widać tapetę między iskrami, a kliki przelatują do pulpitu. Domyślnie siedzi w prawym dolnym rogu, **pod wszystkimi oknami**, jak naklejka na tapecie.
+Bez ramki, bez paska zadań, z **prawdziwą przezroczystością** (DX12 + DirectComposition): widać tapetę między iskrami, a kliki obok kuli przelatują do pulpitu. Klik w samą kulę otwiera [czat](#-czat-i-historia-pisz-zamiast-mówić), prawy klik preferencje. Domyślnie siedzi w prawym dolnym rogu, **pod wszystkimi oknami**, jak naklejka na tapecie.
 
 **Tray** (fioletowa kulka obok zegara): podwójny klik albo prawy klik → menu:
 
 | | |
 |---|---|
+| Czat (`Ctrl+Alt+Space`) | wysuwa [czat z historią](#-czat-i-historia-pisz-zamiast-mówić) obok chmury |
 | ⚙ Preferencje… | na wierzchu (nigdy / **gdy myśli i mówi** / zawsze), wielkość na pulpicie, liczba cząsteczek, jasność, iskry, smugi, obrót, napisy, „wróć do rogu”, **imię asystenta, mikrofon** |
 | Pokaż chmurę | chowa chmurę bez zamykania |
-| Przesuwanie myszą | okno zaczyna łapać mysz: przeciągasz, gdzie chcesz, 2× klik otwiera preferencje; potem wyłącz, żeby kliki znowu przelatywały |
+| Zablokuj pozycję | odznaczone: chmurę da się chwycić i przeciągnąć, gdzie chcesz; zaznaczone: klik w kulę tylko otwiera czat |
 | Okno debug | odpala `wigner-debug.exe` obok |
 | Zakończ | zapisuje i zamyka **cały Wigner**: widget, asystenta z mózgiem i narzędziami, serwer głosu i bramkę `basal-serve` (szukane po portach 8000 i 47801, ok. 1,5 s). Ollamy nie rusza |
+
+### 💬 Czat i historia: pisz zamiast mówić
+
+<img src="docs/chat.png" alt="Czat Wignera: rozmowa z bąbelkami (pisane, mówione, odpowiedzi) i zakładka Historia z wyszukiwarką" width="100%">
+
+Czasem gadać się nie da (dziecko śpi, open space, call), a czasem chcesz zobaczyć, co Wigner odpowiedział 10 minut temu. Do tego jest panel czatu, który **wyrasta z kuli**:
+
+| jak otworzyć | |
+|---|---|
+| klik w kulę | po najechaniu pod kulą pojawia się „napisz”, klik wysuwa panel obok chmury |
+| `Ctrl+Alt+Space` | globalny skrót z dowolnego okna, drugi raz chowa (Win+Shift+W i podobne bywają zajęte) |
+| tray → Czat | jak wyżej |
+| `Esc` / klik obok / ✕ | zwija (przypięty 📌 zostaje na wierzchu) |
+
+- **Rozmowa:** ostatnie 24 h prosto z bufora transkrypcji, na żywo. Twoje zdania po prawej (szare = powiedziane, z ikonką mikrofonu i imieniem z diaryzacji; niebieskie = napisane), Wigner po lewej w ramce. Trzy bursztynowe kropki = myśli, odpowiedź rośnie zdanie po zdaniu.
+- **Rozmowa w pokoju, która nie była do Wignera,** zwija się w pigułkę 👥 z liczbą zdań. Klik ją rozwija. Bramka oznacza w bazie, co było „do mnie” (kolumna `to_me`), więc po restarcie podział się nie gubi.
+- **Pisanie:** `Enter` wysyła, `Shift+Enter` to nowa linia. Tekst idzie do mózgu **bez bramki**, jak „Wigner, …”, a mózg widzi go jako `CZŁOWIEK (napisał w czacie)`. Szybkie komendy („zgaś światło”) działają tak samo jak głosem.
+- **🔊 / 🔇** obok pola to ten sam przełącznik co „Odpowiadaj głosem” w trayu: wyłączony = odpowiedź tylko na ekranie.
+- **Historia:** te same 24 h pocięte na rozmowy (przerwa > 15 min = nowa), pogrupowane po dniach, z wyszukiwarką po treści i imionach. Klik przenosi do tej rozmowy.
+
+Pod spodem: komendy `chat_send` / `chat_history` i zdarzenia `chat_line`, `chat_mark`, `chat_history` na tej samej szynie co reszta ([protokół](#protokół-zdarzeń)). Projekt powstał najpierw na kanwie, jak preferencje. Zrzut bez otwierania okna na pulpicie: `WIGNER_CHAT=1` (albo `=historia`) `wigner-widget --screenshot plik.pam`.
 
 ### 🎛️ Style animacji
 
@@ -257,7 +279,8 @@ Zamiast jednej długiej ściany jest **pasek nawigacji po lewej**: na górze ży
 - **Podgląd stanów:** domyślnie leci pokaz, czyli kula w pasku sama przechodzi przez wszystkie stany, z tymi samymi „kopnięciami” co na żywo i udawanym głosem. Widać, jak styl wygląda, kiedy asystent myśli albo mówi, zanim się go wybierze. Podgląd ma własnego reżysera i chmury na pulpicie nie rusza.
 
   <img src="docs/preview-states.png" alt="Podgląd w preferencjach: Knight Rider czeka, słucha, myśli, mówi (głos KITT-a)" width="100%">
-- **Na wierzchu „gdy myśli i mówi”:** chmura siedzi na pulpicie i wyskakuje nad okna tylko na czas odpowiedzi, a ~3 s po niej wraca. Animacja gaśnie przy krawędziach, więc nic nie wychodzi poza kadr.
+- **Gdy myśli i odpowiada** — chmura wyskakuje nad okna również podczas odpowiedzi bez głosu. Przy włączonych napisach ostatni tekst wygasa przez 2,5 s.
+- **Odgłosy otoczenia** — lokalny YAMNet rozpoznaje m.in. kichnięcia, beknięcia, śmiech, klaskanie i miauczenie również poza rozmową. Trafiają do transkryptu na 24 godziny i do okna debug. Podczas rozmowy Wigner widzi np. `OTOCZENIE: [kichnięcie]` i może powiedzieć „na zdrowie”. Sam odgłos nie wywołuje odpowiedzi ani komendy. Przy pierwszym uruchomieniu model pobiera się w tle.
 - **Płynnie i oszczędnie:** płynność 30 · 60 · 120 · 240 FPS (domyślnie 60). Wiadomości z asystenta nie dokładają klatek ponad limit. Panel preferencji to osobny, odroczony viewport z własnym rytmem (podgląd ok. 30 FPS, niezależnie od chmury na pulpicie). Zasłonięta albo ukryta chmura nic nie rysuje i budzi się 2×/s. Ikonę w trayu i kolejność okien ruszamy tylko przy zmianie, bo `Shell_NotifyIcon` w każdej klatce zjadał ponad połowę CPU. Na RTX 2070 widoczna chmura to ok. 0,18% rdzenia na 1 FPS (60 FPS ≈ 11%), zasłonięta 0% GPU. Profil: `WIGNER_PROF=1`, a z `--features prof` dochodzi top 25 scope'ów egui/eframe/wgpu.
 
 Wąskie okno (poniżej 720 px) zwija pasek do samych ikon. Czcionki są systemowe: Segoe UI / Segoe UI Light / Consolas. Zrzut dowolnej strony bez otwierania okna na pulpicie: `WIGNER_PAGE=teraz wigner-widget --prefs --screenshot plik.pam` (okno idzie poza ekran, obok działającego widgetu).
@@ -806,6 +829,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `operator_start` → `operator_end` | `task`, `brain`, `model` → `secs`, `interrupted` (czerwona kropka w trayu) |
 | `mcp` / `mcp_status` | serwery `[{name,builtin,enabled,status,description,tools}]` (sticky) / surowy stan z mózgu |
 | `log` / `error` | lustro konsoli / `msg` |
+| `chat_line` / `chat_mark` / `chat_history` | nowa linia bufora `{t,kind,who,text,to_me}` (`kind`: heard / typed / assistant / sound) / linia `t` była „do mnie” / całe 24 h `items[…]` — czat w widgecie |
 
 | `devices` | `devices[{index,name,default}]`, `current` (`null` = domyślny), `switchable` |
 | `name` | `name`: imię, na które reaguje bramka i którym przedstawia się Claude |
@@ -829,6 +853,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `set_voice_replies` + `enabled` | odpowiedzi głosem albo same napisy (`data/settings.json` → `voice_replies`) |
 | `set_overlay` + `enabled` | pokaż / schowaj ramkę „Wigner steruje komputerem” (hamulec klik/Esc działa zawsze) |
 | `set_mcp` + `name`, `enabled` / `reload_mcp` | włącz/wyłącz własny serwer MCP / przeczytaj `data/mcp_servers.json` od nowa |
+| `chat_send` + `text` / `chat_history` | wiadomość z czatu (bez bramki, jak „Wigner, …”) / poproś o historię z bufora |
 
 Mikrofon i imię zmienione z UI lądują w `data/settings.json` i przeżywają restart. Jawne `--device` / `--name` z linii poleceń wygrywają, więc jak chcesz, żeby wybór z UI się trzymał, odpalaj bez `-Device`.
 
@@ -876,7 +901,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 | [perm_server.py](perm_server.py) · [perms.py](perms.py) | zgody w trybie agenta: serwer MCP pod `--permission-prompt-tool`, reguły „zawsze”, odpowiedź głosem |
 | [situation.py](situation.py) | sytuacja od mózgu (`[SYTUACJA …]`): opis dla bramki, szybkie akcje fraza → klawisze, wygasanie |
 | [brain.py](brain.py) | mózg: trwała sesja Claude Code albo `codex app-server`, strumień, przerywanie, cięcie odpowiedzi na zdania |
-| [transcript.py](transcript.py) | bufor transkrypcji w SQLite, retencja 45 min |
+| [transcript.py](transcript.py) | bufor transkrypcji w SQLite, retencja 24 h |
 | [scenarios.py](scenarios.py) · [eval_gate.py](eval_gate.py) | zestaw testowy i ewaluacja |
 | [events.py](events.py) | szyna zdarzeń dla UI (TCP, JSON lines, powtórka po połączeniu) |
 | [speakers.py](speakers.py) · [diar_server.py](diar_server.py) | kto mówi: serwer Nemotron 3 Diarization (osobny venv, HTTP na 127.0.0.1:47802, strumień z pamięcią głosów) + imiona z tagu `[OSOBA …]` w `data/speakers.json` |

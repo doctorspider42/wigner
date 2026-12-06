@@ -1,6 +1,10 @@
 basal @ https://github.com/rkinas/basal/archive/refs/tags/v2.8.1.tar.gz
 faster-whisper
+av>=19
+filelock
 silero-vad
+onnxruntime
+huggingface-hub
 sounddevice
 numpy
 httpx

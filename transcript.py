@@ -9,7 +9,7 @@ from pathlib import Path
 
 from gate import Line
 
-RETENTION_MIN = 45
+RETENTION_MIN = 24 * 60
 
 
 def _plain_label(who: str) -> str:
@@ -17,6 +17,8 @@ def _plain_label(who: str) -> str:
 
 
 class Transcript:
+    SOUND = "otoczenie"
+    TYPED = "klawiatura"   # napisane w czacie widgetu (nie mówione)
     # Etykieta ludzkiej wypowiedzi w tekście dla mózgu. Z rozpoznawaniem mówców (speakers.py)
     # podmieniana na „Józef (głos 2)” / „głos 3”.
     human_label = staticmethod(_plain_label)
@@ -25,28 +27,63 @@ class Transcript:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.execute("CREATE TABLE IF NOT EXISTS lines (t REAL, who TEXT, text TEXT)")
+        cols = {row[1] for row in self.db.execute("PRAGMA table_info(lines)")}
+        if "caption" not in cols:
+            self.db.execute("ALTER TABLE lines ADD COLUMN caption TEXT")
+        if "to_me" not in cols:   # 1 = wypowiedź była do asystenta (bramka / imię / czat)
+            self.db.execute("ALTER TABLE lines ADD COLUMN to_me INTEGER DEFAULT 0")
+        # Czat w widgecie: każda nowa linia i każde oznaczenie „do mnie” idzie też na szynę zdarzeń.
+        self.on_add = None    # (Line, caption, to_me) -> None
+        self.on_mark = None   # (t) -> None
         self.retention = retention_min * 60
         self.lock = threading.Lock()
 
-    def add(self, text: str, who: str = "mikrofon", t: float | None = None) -> Line:
+    def add(self, text: str, who: str = "mikrofon", t: float | None = None, caption: str | None = None,
+            to_me: bool = False) -> Line:
         line = Line(t=t or time.time(), text=text, who=who)
         with self.lock:
-            self.db.execute("INSERT INTO lines VALUES (?,?,?)", (line.t, line.who, line.text))
+            self.db.execute("INSERT INTO lines (t,who,text,caption,to_me) VALUES (?,?,?,?,?)",
+                            (line.t, line.who, line.text, caption, int(to_me)))
             self.db.execute("DELETE FROM lines WHERE t < ?", (time.time() - self.retention,))
             self.db.commit()
+        if self.on_add is not None:
+            self.on_add(line, caption, to_me)
         return line
 
-    def since(self, seconds: float) -> list[Line]:
+    def mark_to_me(self, t: float):
+        """Bramka / imię uznały wypowiedź (dodaną wcześniej) za skierowaną do asystenta."""
         with self.lock:
-            rows = self.db.execute("SELECT t, who, text FROM lines WHERE t >= ? ORDER BY t",
-                                   (time.time() - seconds,)).fetchall()
+            self.db.execute("UPDATE lines SET to_me = 1 WHERE t = ?", (t,))
+            self.db.commit()
+        if self.on_mark is not None:
+            self.on_mark(t)
+
+    def history(self, seconds: float | None = None) -> list[tuple[float, str, str, bool]]:
+        """(t, who, tekst z podpisem, do_mnie) — do historii w widgecie."""
+        with self.lock:
+            rows = self.db.execute("SELECT t, who, COALESCE(caption, text), COALESCE(to_me, 0) FROM lines "
+                                   "WHERE t >= ? ORDER BY t", (time.time() - (seconds or self.retention),)).fetchall()
+        return [(t, w, x, bool(m)) for t, w, x, m in rows]
+
+    def since(self, seconds: float, *, speech_only: bool = False) -> list[Line]:
+        column = "text" if speech_only else "COALESCE(caption, text)"
+        query = f"SELECT t, who, {column} FROM lines WHERE t >= ?"
+        args: list[float | str] = [time.time() - seconds]
+        if speech_only:
+            query += " AND who != ?"
+            args.append(self.SOUND)
+        with self.lock:
+            rows = self.db.execute(query + " ORDER BY t", args).fetchall()
         return [Line(t=t, who=w, text=x) for t, w, x in rows]
 
     @staticmethod
     def fmt(lines: list[Line]) -> str:
-        return "\n".join(
-            f"[{datetime.fromtimestamp(l.t).strftime('%H:%M:%S')}] "
-            f"{'ASYSTENT' if l.who == 'asystent' else Transcript.human_label(l.who)}: {l.text}" for l in lines)
+        labels = {Transcript.SOUND: "OTOCZENIE", "asystent": "ASYSTENT", Transcript.TYPED: "CZŁOWIEK (napisał w czacie)"}
+        formatted = []
+        for line in lines:
+            label = labels.get(line.who) or Transcript.human_label(line.who)
+            formatted.append(f"[{datetime.fromtimestamp(line.t):%H:%M:%S}] {label}: {line.text}")
+        return "\n".join(formatted)
 
     def dump(self, path: str | Path) -> Path:
         p = Path(path)

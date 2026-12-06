@@ -7,13 +7,15 @@ Zlecenia typu „zapisuj wszystkie przekleństwa” albo „notuj pomysły na pr
   usłyszanej linii, jeszcze przed bramką. Trafienie = wiersz w pliku od razu, bez modelu i za darmo.
 * **stałe zlecenie** (data/orders.json) — co N minut mały model w tle (jak tagowanie mówców) dostaje transkrypcję
   od poprzedniego przebiegu (znacznik `last_t`, nie „ostatnie N minut”) i zwraca wiersze do dopisania. Bez nowych
-  ludzkich linii nie ma wywołania. Odstęp krótszy niż retencja transkrypcji (45 min), żeby nic nie wypadło.
+  ludzkich linii nie ma wywołania. Odstęp krótszy niż retencja transkrypcji (24 h), żeby nic nie wypadło.
 
 Wiersze trafiają do .xlsx (COM w tle przez office.py, także do skoroszytu otwartego u człowieka), .csv albo
 .txt/.md. Zapisy idą przez jeden wątek z kolejką (COM w jednym apartamencie, kilka trafień = jedno otwarcie pliku).
 Piszą dwa procesy (narzędzia mózgu w pc_tools i asystent), więc zapis plików JSON jest atomowy.
 """
 from __future__ import annotations
+
+from filelock import FileLock
 
 import csv
 import json
@@ -39,9 +41,12 @@ PRESETS = {
                   r"|\bsra(?:ć|m|sz|ł|ła|li|j)\b|\bkurde\b|\bkurna\b",
 }
 # Klucze kolumn strażnika → nagłówek przy nowym pliku
-COLUMNS = {"czas": "Czas", "data": "Data", "godzina": "Godzina", "slowo": "Słowo", "zdanie": "Zdanie", "osoba": "Osoba"}
+COLUMNS = {"czas": "Czas", "data": "Data", "godzina": "Godzina", "slowo": "Słowo", "zdanie": "Zdanie", "osoba": "Osoba",
+           "przeprosiny": "Za przeproszeniem (✓)"}
 DEFAULT_COLUMNS = ["czas", "slowo", "zdanie", "osoba"]
-MIN_EVERY, MAX_EVERY = 2, 40          # minuty; retencja transkrypcji to 45 min
+BURP_PATTERN = "@bekniecia"
+BURP_COLUMNS = {"czas": "Czas rozpoczęcia", "dlugosc": "Długość (s)"}
+MIN_EVERY, MAX_EVERY = 2, 40          # minuty; retencja transkrypcji to 24 h
 
 
 def _load(path: Path) -> list[dict]:
@@ -99,24 +104,56 @@ def _find(items: list[dict], key: str) -> list[dict]:
 
 # ---------------------------------------------------------------- strażnicy
 def add_watcher(name: str, pattern: str, file: str, columns: list[str] | None = None) -> dict:
-    compile_pattern(pattern)
-    cols = [c.strip().lower().replace("ł", "l").replace("ó", "o") for c in (columns or DEFAULT_COLUMNS)]
-    bad = [c for c in cols if c not in COLUMNS]
+    sound = pattern.strip() == BURP_PATTERN
+    if not sound:
+        compile_pattern(pattern)
+    allowed = BURP_COLUMNS if sound else COLUMNS
+    cols = [c.strip().lower().replace("ł", "l").replace("ó", "o").replace("ś", "s").replace("ć", "c")
+            for c in (columns or (BURP_COLUMNS if sound else DEFAULT_COLUMNS))]
+    bad = [c for c in cols if c not in allowed]
     if bad:
-        raise ValueError(f"nieznane kolumny {bad}; do wyboru: {', '.join(COLUMNS)}")
+        raise ValueError(f"nieznane kolumny {bad}; do wyboru: {', '.join(allowed)}")
     w = {"id": uuid.uuid4().hex[:6], "name": name.strip() or pattern, "pattern": pattern.strip(),
          "file": str(resolve_file(file)), "columns": cols, "created": round(time.time())}
-    items = [x for x in load_watchers() if x.get("name", "").lower() != w["name"].lower()]   # ta sama nazwa = podmiana
-    _save(WATCHERS, items + [w])
+    with _watcher_lock():
+        items = load_watchers()
+        for index, previous in enumerate(items):
+            if previous["name"].casefold() == w["name"].casefold():
+                w.update(id=previous["id"], enabled=previous.get("enabled", True), created=previous.get("created", w["created"]))
+                items[index] = w
+                break
+        else:
+            w["enabled"] = True
+            items.append(w)
+        _save(WATCHERS, items)
     return w
 
 
+def _watcher_lock():
+    WATCHERS.parent.mkdir(parents=True, exist_ok=True)
+    return FileLock(str(WATCHERS) + ".lock", timeout=5)
+
+
+def set_watcher_enabled(watcher_id: str, enabled: bool):
+    if not isinstance(enabled, bool):
+        raise ValueError("enabled musi być wartością logiczną")
+    with _watcher_lock():
+        items = load_watchers()
+        item = next((w for w in items if w["id"] == watcher_id), None)
+        if item is None:
+            raise ValueError("Ten strażnik już nie istnieje")
+        if item.get("enabled", True) != enabled:
+            item["enabled"] = enabled
+            _save(WATCHERS, items)
+
+
 def remove_watcher(key: str) -> list[dict]:
-    items = load_watchers()
-    gone = _find(items, key)
-    if gone:
-        _save(WATCHERS, [x for x in items if x not in gone])
-    return gone
+    with _watcher_lock():
+        items = load_watchers()
+        gone = _find(items, key)
+        if gone:
+            _save(WATCHERS, [x for x in items if x not in gone])
+        return gone
 
 
 def matches(pattern: re.Pattern, text: str) -> list[str]:
@@ -126,7 +163,8 @@ def matches(pattern: re.Pattern, text: str) -> list[str]:
 def watcher_row(columns: list[str], t: float, word: str, text: str, who: str) -> list[str]:
     d = datetime.fromtimestamp(t)
     val = {"czas": d.strftime("%Y-%m-%d %H:%M:%S"), "data": d.strftime("%Y-%m-%d"), "godzina": d.strftime("%H:%M:%S"),
-           "slowo": word.lower(), "zdanie": text, "osoba": who}
+           "slowo": word.lower(), "zdanie": text, "osoba": who,
+           "przeprosiny": "✓" if re.search(r"za\s+przeproszeniem", text, re.I) else ""}
     return [val[c] for c in columns]
 
 
@@ -193,12 +231,12 @@ def parse_rows(text: str, width: int) -> list[list[str]]:
 
 
 # ---------------------------------------------------------------- zapis wierszy
-def _safe(v: str) -> str:
+def _safe(v: str | float) -> str | float:
     """Tekst od =, +, -, @ Excel wziąłby za formułę — apostrof wymusza tekst (i nie widać go w komórce)."""
-    return "'" + v if v[:1] in ("=", "+", "-", "@") else v
+    return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v
 
 
-def append_rows(path: Path, header: list[str], rows: list[list[str]]) -> str:
+def append_rows(path: Path, header: list[str], rows: list[list[str | float]]) -> str:
     """Dopisz wiersze na końcu pliku; nowy (albo pusty) plik dostaje najpierw nagłówek."""
     ext = path.suffix.lower()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -219,7 +257,7 @@ def append_rows(path: Path, header: list[str], rows: list[list[str]]) -> str:
         with open(path, "a", encoding="utf-8") as f:
             if new:
                 f.write("\t".join(header) + "\n")
-            f.writelines("\t".join(x.replace("\n", " ") for x in r) + "\n" for r in rows)
+            f.writelines("\t".join(str(x).replace("\n", " ") for x in r) + "\n" for r in rows)
     return f"dopisano {len(rows)} do {path.name}"
 
 
@@ -234,7 +272,7 @@ class Writer:
         self.log = log
         threading.Thread(target=self._run, daemon=True, name="standing-writer").start()
 
-    def put(self, path: str, header: list[str], rows: list[list[str]], tries: int = 0):
+    def put(self, path: str, header: list[str], rows: list[list[str | float]], tries: int = 0):
         if rows:
             self.q.put((path, tuple(header), rows, tries))
 
@@ -267,7 +305,8 @@ class Writer:
 
 
 def describe_watcher(w: dict) -> str:
-    return f"[{w['id']}] {w['name']}: {w['pattern'][:60]} → {w['file']} ({', '.join(w['columns'])})"
+    state = "włączony" if w.get("enabled", True) else "wyłączony"
+    return f"[{w['id']}] {w['name']} ({state}): {w['pattern'][:60]} → {w['file']} ({', '.join(w['columns'])})"
 
 
 def describe_order(o: dict) -> str:

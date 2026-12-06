@@ -11,17 +11,19 @@ pub enum Page {
     Personal,
     Now,
     Reminders,
+    Watchers,
     Integrations,
     Look,
     System,
 }
 
 /// (strona, nazwa, ikona z `look::draw_icon`, podtytuł)
-const PAGES: [(Page, &str, &str, &str); 7] = [
+const PAGES: [(Page, &str, &str, &str); 8] = [
     (Page::Assistant, "Asystent", "voice", "Mózg, głos i to, co Wigner może robić na Twoim komputerze."),
     (Page::Personal, "Personalizacja", "person", "Jak Wigner ma z Tobą rozmawiać. Zawsze, w Claude i w Codexie, od następnego pytania."),
     (Page::Now, "Teraz", "clock", "Chwilowy kontekst. Wigner ustawia go sam, gdy coś się zaczyna, i sam go zamyka. Tu możesz go poprawić."),
     (Page::Reminders, "Przypomnienia", "bell", "Minutniki i przypomnienia. Przeżyją restart komputera."),
+    (Page::Watchers, "Strażnicy", "ear", "Reguły zapisu słów z rozmowy do plików."),
     (Page::Integrations, "Integracje", "plug", "Co jeszcze Wigner potrafi obsłużyć: światła, dom, pamięć, pliki."),
     (Page::Look, "Wygląd", "spark", "Chmura na pulpicie: styl, wielkość i kiedy jest na wierzchu. Podgląd w kuli po lewej."),
     (Page::System, "System", "sliders", "Aktualizacje i diagnostyka."),
@@ -33,6 +35,7 @@ impl Page {
         match std::env::var("WIGNER_PAGE").as_deref() {
             Ok("personalizacja") => Page::Personal,
             Ok("teraz") => Page::Now,
+            Ok("straznicy") => Page::Watchers,
             Ok("przypomnienia") => Page::Reminders,
             Ok("integracje") => Page::Integrations,
             Ok("wyglad") => Page::Look,
@@ -319,6 +322,7 @@ impl State {
                         Page::Assistant => self.page_assistant(ui, wide),
                         Page::Personal => self.page_personal(ui),
                         Page::Now => self.page_now(ui),
+                        Page::Watchers => self.page_watchers(ui),
                         Page::Reminders => self.page_reminders(ui),
                         Page::Look => self.page_look(ui, wide),
                         Page::System => self.page_system(ui),
@@ -377,6 +381,52 @@ impl State {
 
     fn page_assistant(&mut self, ui: &mut egui::Ui, wide: bool) {
         let gap = 34.0;
+        if let Some(current) = self.model.mic_processing.filter(|_| self.model.devices_switchable && self.model.connected.is_some()) {
+            look::section(ui, "mikrofon");
+            if self.mic_draft.is_some_and(|(value, sent)| value == current || sent.elapsed().as_secs() >= 2) {
+                self.mic_draft = None;
+            }
+            let previous = self.mic_draft.map_or(current, |(value, _)| value);
+            let mut draft = previous;
+            if let Some(i) = look::segmented_sm(ui, "mic-channel", &["Miks 1 + 2", "Wejście 1", "Wejście 2"], draft.channel.into()) {
+                draft.channel = i as u8;
+            }
+            ui.add_space(6.0);
+            egui::Grid::new("mic-processing").spacing([14.0, 5.0]).show(ui, |ui| {
+                for (title, value, range, suffix, step) in [
+                    ("Wzmocnienie", &mut draft.gain_db, -12.0..=30.0, " dB", 0.1),
+                    ("Próg kompresora", &mut draft.threshold_db, -48.0..=0.0, " dBFS", 0.1),
+                    ("Kompresja", &mut draft.ratio, 1.0..=20.0, ":1", 0.1),
+                    ("Limit szczytów", &mut draft.ceiling_db, -12.0..=0.0, " dBFS", 0.1),
+                ] {
+                    ui.colored_label(look::TEXT2, title);
+                    ui.add(egui::Slider::new(value, range).step_by(step).suffix(suffix).trailing_fill(true));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+            let device = self.model.current_device;
+            if self.studio.as_ref().and_then(|s| s.as_ref().ok()).is_some_and(|s| s.device != device) {
+                self.studio = None;
+            }
+            if self.model.muted {
+                self.studio = None;
+                ui.colored_label(look::DIM, "Mikrofon wyciszony");
+            } else if self.model.connected.is_some_and(|addr| addr.ip().is_loopback()) {
+                let studio = self.studio.get_or_insert_with(|| crate::mic_studio::Studio::open(device));
+                match studio {
+                    Ok(studio) => studio.ui(ui, draft),
+                    Err(msg) => { ui.colored_label(look::RED, msg.as_str()); }
+                }
+            }
+            if draft != previous {
+                match self.commander.send(&Command::SetMicProcessing { processing: draft }) {
+                    Ok(()) => self.mic_draft = Some((draft, Instant::now())),
+                    Err(msg) => { self.cmd_status = Some((now_unix(), Err(msg))); }
+                }
+            }
+            ui.add_space(gap);
+        }
         // ---------------- mózg
         look::section(ui, "mózg");
         if let Some(b) = self.model.brain.clone() {
@@ -991,6 +1041,38 @@ impl State {
 
     // ------------------------------------------------------------------ Przypomnienia, Wygląd, System
 
+    fn page_watchers(&mut self, ui: &mut egui::Ui) {
+        if self.model.connected.is_none() {
+            ui.label("Brak połączenia z Wignerem.");
+            return;
+        }
+        let Some(items) = &self.model.watchers else {
+            ui.label("Czekam na listę strażników.");
+            return;
+        };
+        if items.is_empty() {
+            ui.label("Nie masz jeszcze strażników. Powiedz Wignerowi, jakie słowa ma zapisywać i do którego pliku.");
+        }
+        let mut change = None;
+        for watcher in items {
+            ui.push_id(&watcher.id, |ui| {
+                look::card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let mut enabled = watcher.enabled;
+                    if ui.checkbox(&mut enabled, &watcher.name).changed() {
+                        change = Some((watcher.id.clone(), enabled));
+                    }
+                    ui.label(egui::RichText::new(&watcher.pattern).monospace());
+                    ui.add(egui::Label::new(&watcher.file).wrap().selectable(true));
+                });
+            });
+            ui.add_space(6.0);
+        }
+        if let Some((id, enabled)) = change {
+            self.send(Command::SetWatcherEnabled { id, enabled }, "stan strażnika");
+        }
+    }
+
     fn page_reminders(&mut self, ui: &mut egui::Ui) {
         let gap = 26.0;
         let now = now_unix();
@@ -1127,7 +1209,7 @@ impl State {
                 Layer::Active => 1,
                 Layer::Top => 2,
             };
-            let r = look::segmented(ui, &["nigdy", "gdy myśli i mówi", "zawsze"], cur, &[true, true, true]);
+            let r = look::segmented(ui, &["nigdy", "gdy myśli i odpowiada", "zawsze"], cur, &[true, true, true]);
             if let Some(i) = r {
                 self.prefs.layer = opts[i];
             }
@@ -1153,6 +1235,9 @@ impl State {
             let p = &mut self.prefs;
             if look::setting_row(ui, "Widoczna", "Chmura na pulpicie. Wyłączona: Wigner dalej słucha, tylko go nie widać.", p.visible, true).clicked() {
                 p.visible = !p.visible;
+            }
+            if p.layer == Layer::Active && look::setting_row(ui, "Także gdy słyszy mowę", "Pokaż chmurę już w chwili wykrycia głosu.", p.show_on_speech, false).clicked() {
+                p.show_on_speech = !p.show_on_speech;
             }
             if look::setting_row(ui, "Napisy", "To, co Wigner mówi, pojawia się pod chmurą.", p.subtitles, false).clicked() {
                 p.subtitles = !p.subtitles;

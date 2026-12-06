@@ -8,6 +8,8 @@
 
 mod app;
 mod demo;
+#[cfg(windows)]
+mod recordings;
 mod widgets;
 
 use eframe::egui;

@@ -24,10 +24,21 @@ pub struct HelloState {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AudioDevice {
+    #[serde(default)]
+    pub host: String,
     pub index: i64,
     pub name: String,
     #[serde(default)]
     pub default: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct MicProcessing {
+    pub gain_db: f32,
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub ceiling_db: f32,
+    pub channel: u8,
 }
 
 /// Personalizacja: szybkie wybory (puste = domyślnie) + własny tekst. Ten sam kształt w zdarzeniu i komendzie.
@@ -61,6 +72,36 @@ pub struct Profile {
 pub struct SituationAction {
     pub phrases: Vec<String>,
     pub keys: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Watcher {
+    pub id: String,
+    pub name: String,
+    pub pattern: String,
+    pub file: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SpeakerPart {
+    pub who: String,
+    pub text: String,
+}
+
+/// Linia czatu / historii: wypowiedź z bufora transkrypcji (24 h).
+/// `kind`: "heard" (mikrofon) / "typed" (czat) / "assistant" / "sound".
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ChatItem {
+    pub t: f64,
+    pub kind: String,
+    /// Kto mówił po ludzku („Józef (głos 2)”), "" gdy nie wiadomo.
+    #[serde(default)]
+    pub who: String,
+    pub text: String,
+    /// Do asystenta (bramka / imię / czat) — reszta to rozmowa w pokoju.
+    #[serde(default)]
+    pub to_me: bool,
 }
 
 /// Przypomnienie / minutnik z data/reminders.json (przeżywa restart asystenta).
@@ -154,7 +195,9 @@ pub struct HueState {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
     ListDevices,
+    SetWatcherEnabled { id: String, enabled: bool },
     SetDevice { index: Option<i64> },
+    SetMicProcessing { processing: MicProcessing },
     SetName { name: String },
     /// Szybkie komendy (światła, muzyka, głośność, minutnik od razu, bez mózgu).
     SetFast { enabled: bool },
@@ -213,11 +256,29 @@ pub enum Command {
     HueRemove,
     /// Zamknij cały stos (asystent + jego procesy, serwer głosu, bramka) — „Zakończ” w trayu.
     Shutdown,
+    /// Wiadomość wpisana w czacie (bez bramki, jak „Wigner, …”).
+    ChatSend { text: String },
+    /// Poproś o historię z bufora (odpowiedź: `chat_history`).
+    ChatHistory,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BargeReview {
+    pub sampled: f64,
+    pub heard: String,
+    pub spoken: String,
+    pub interrupted: bool,
+    pub would_interrupt: Option<bool>,
+    pub score: Option<f32>,
+    pub wav: Option<String>,
+    pub error: Option<String>,
+    pub audio_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventKind {
+    BargeReview(BargeReview),
     Hello {
         pid: u32,
         #[serde(default)]
@@ -241,9 +302,10 @@ pub enum EventKind {
     /// Silero VAD: początek / koniec mowy.
     Vad { active: bool },
     /// Wycięty segment mowy idzie do Whispera.
-    Segment { dur_s: f32 },
+    Segment { dur_s: f32, #[serde(default)] wav: Option<String> },
     /// Whisper skończył.
-    Asr { text: String, dur_s: f32, ms: f32 },
+    Asr { text: String, caption: Option<String>, dur_s: f32, ms: f32 },
+    SpeakerTurns { parts: Vec<SpeakerPart> },
     /// Werdykt bramki basala.
     Gate {
         text: String,
@@ -263,6 +325,8 @@ pub enum EventKind {
         silent: bool,
         secs: f32,
     },
+    Burp { score: f32 },
+    SoundDetected { label: String, score: f32, caption: Option<String>, #[serde(default)] inline: bool },
     TtsStart { text: String },
     /// Odpowiedź strumieniem: to, co asystent już powiedział (rośnie zdanie po zdaniu).
     TtsText { text: String },
@@ -271,8 +335,15 @@ pub enum EventKind {
     TimerRing { what: String },
     /// Aktualna lista przypomnień (po każdej zmianie pliku).
     Reminders { items: Vec<Reminder> },
+    Watchers { items: Vec<Watcher> },
     /// Philips Hue: sparowane? i stan parowania z UI.
     HueState(HueState),
+    /// Nowa linia w buforze transkrypcji (czat w widgecie).
+    ChatLine(ChatItem),
+    /// Linia o czasie `t` okazała się „do asystenta”.
+    ChatMark { t: f64 },
+    /// Cała historia z bufora (na prośbę `chat_history`).
+    ChatHistory { items: Vec<ChatItem> },
     /// Rozkład opóźnienia jednej odpowiedzi: od końca mowy do pierwszego dźwięku / akcji.
     Latency {
         text: String,
@@ -376,6 +447,8 @@ pub enum EventKind {
     /// Lista wejść audio + aktualnie używane (`None` = domyślne systemowe).
     Devices {
         devices: Vec<AudioDevice>,
+        #[serde(default)]
+        processing: Option<MicProcessing>,
         current: Option<i64>,
         #[serde(default)]
         switchable: bool,
@@ -421,19 +494,24 @@ impl EventKind {
             EventKind::Hello { .. } => "hello",
             EventKind::Status { .. } => "status",
             EventKind::Ready => "ready",
+            EventKind::BargeReview(_) => "barge_review",
             EventKind::Level { .. } => "level",
             EventKind::Vad { .. } => "vad",
             EventKind::Segment { .. } => "segment",
             EventKind::Asr { .. } => "asr",
+            EventKind::SpeakerTurns { .. } => "speaker_turns",
             EventKind::Gate { .. } => "gate",
             EventKind::Voice { .. } => "voice",
             EventKind::BrainStart => "brain_start",
             EventKind::BrainEnd { .. } => "brain_end",
+            EventKind::Burp { .. } => "burp",
+            EventKind::SoundDetected { .. } => "sound_detected",
             EventKind::TtsStart { .. } => "tts_start",
             EventKind::TtsText { .. } => "tts_text",
             EventKind::TtsEnd => "tts_end",
             EventKind::Timer { .. } => "timer",
             EventKind::TimerRing { .. } => "timer_ring",
+            EventKind::Watchers { .. } => "watchers",
             EventKind::Reminders { .. } => "reminders",
             EventKind::Mcp { .. } => "mcp",
             EventKind::HueState(_) => "hue_state",
@@ -458,6 +536,9 @@ impl EventKind {
             EventKind::Name { .. } => "name",
             EventKind::BrainConfig { .. } => "brain_config",
             EventKind::VoiceConfig { .. } => "voice_config",
+            EventKind::ChatLine(_) => "chat_line",
+            EventKind::ChatMark { .. } => "chat_mark",
+            EventKind::ChatHistory { .. } => "chat_history",
             EventKind::Unknown => "?",
         }
     }

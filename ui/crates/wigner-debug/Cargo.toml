@@ -14,5 +14,8 @@ wigner-cloud = { workspace = true, features = ["egui", "assistant"] }
 log.workspace = true
 env_logger.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media_Audio"] }
+
 [build-dependencies]
 embed-resource = "3"

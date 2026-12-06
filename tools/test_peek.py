@@ -75,7 +75,7 @@ def main(paths: list[str]):
         A.transcribe(o.whisper, warm[-n:])
     last_voice = [0.0]
 
-    def on_segment(audio):
+    def on_segment(audio, listen=None, sounds=()):
         t_end = time.time() - T0[0]
         with o.asr_lock:
             text = A.transcribe(o.whisper, audio)
@@ -88,6 +88,7 @@ def main(paths: list[str]):
             else:
                 print(f"   koniec wypowiedzi {t_end:5.2f} s: „{text}” → nic (do bramki)")
 
+    o.sound_detector = None
     o.on_segment = on_segment
     if "-v" in sys.argv:
         real = A.transcribe

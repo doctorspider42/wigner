@@ -68,9 +68,12 @@ pub struct Line {
     pub t: f64,
     pub who: Who,
     pub text: String,
+    pub caption: Option<String>,
     pub gate: Option<GateInfo>,
     pub asr_ms: Option<f32>,
     pub audio_s: Option<f32>,
+    pub wav: Option<String>,
+    pub speaker_parts: Vec<crate::event::SpeakerPart>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -156,6 +159,7 @@ pub struct AssistantModel {
     /// Imię asystenta (bramka + prompt Claude'a). `None` = asystent jeszcze nie powiedział.
     pub name: Option<String>,
     pub devices: Vec<AudioDevice>,
+    pub mic_processing: Option<crate::event::MicProcessing>,
     /// Aktualny mikrofon; `None` = domyślny systemowy.
     pub current_device: Option<i64>,
     /// Czy asystent w ogóle może zmienić wejście (nie może w trybie `--wav`).
@@ -170,6 +174,7 @@ pub struct AssistantModel {
     pub voice_at: Option<f64>,
     /// Co asystent właśnie mówi (do napisów).
     pub speaking_text: Option<String>,
+    subtitle_ended: Option<f64>,
 
     pub level_rms: f32,
     pub level_peak: f32,
@@ -177,11 +182,15 @@ pub struct AssistantModel {
     pub levels: VecDeque<(f64, f32, f32)>,
     pub last_event_at: Option<f64>,
 
+    pub barge_reviews: VecDeque<crate::event::BargeReview>,
     pub transcript: Vec<Line>,
+    pending_wav: Option<String>,
+    pending_speaker_line: Option<usize>,
     pub last_gate: Option<(String, GateInfo)>,
     pub spans: VecDeque<Span>,
     pub timers: Vec<Timer>,
     /// Przypomnienia i minutniki (trwałe, z pliku asystenta). Gdy przyszła ta lista, `timers` jest zbędne.
+    pub watchers: Option<Vec<crate::event::Watcher>>,
     pub reminders: Option<Vec<crate::event::Reminder>>,
     pub mcp: Vec<crate::event::McpServer>,
     pub hue: Option<crate::event::HueState>,
@@ -211,6 +220,10 @@ pub struct AssistantModel {
     pub situation: Option<(String, f64, Vec<crate::event::SituationAction>)>,
     /// Od kiedy trwa bieżąca sytuacja [unix s] (0 = nie wiadomo).
     pub situation_since: f64,
+    /// Czat: linie z bufora transkrypcji (posortowane po czasie, bez dubli).
+    pub chat: Vec<crate::event::ChatItem>,
+    /// Czy przyszła już historia (`chat_history`) w tym połączeniu.
+    pub chat_loaded: bool,
     /// Mózg właśnie układa sytuację z „Co teraz robisz?” (tekst prośby).
     pub situation_asking: Option<String>,
     /// Ostatnie podgrzewanie w tle: (t, co, opis).
@@ -243,6 +256,28 @@ fn push_capped<T>(q: &mut VecDeque<T>, v: T, cap: usize) {
 }
 
 impl AssistantModel {
+    /// Dokłada linie czatu (historia i na żywo mogą się nakładać — dubel po czasie wylatuje).
+    pub fn chat_merge(&mut self, items: &[crate::event::ChatItem]) {
+        for it in items {
+            match self.chat.binary_search_by(|l| l.t.total_cmp(&it.t)) {
+                Ok(i) => {
+                    let to_me = self.chat[i].to_me || it.to_me;
+                    self.chat[i] = crate::event::ChatItem { to_me, ..it.clone() };
+                }
+                Err(i) => self.chat.insert(i, it.clone()),
+            }
+        }
+        let cut = now_unix() - 24.0 * 3600.0;
+        let old = self.chat.partition_point(|l| l.t < cut);
+        self.chat.drain(..old);
+    }
+
+    pub fn subtitle(&self, now: f64) -> Option<(&str, f32)> {
+        let age = self.subtitle_ended.map_or(0.0, |end| (now - end).max(0.0));
+        let alpha = (1.0 - age / 2.5).clamp(0.0, 1.0) as f32;
+        self.speaking_text.as_deref().filter(|_| alpha > 0.0).map(|text| (text, alpha))
+    }
+
     pub fn apply(&mut self, msg: ClientMsg) {
         match msg {
             ClientMsg::Connected { addr } => {
@@ -268,6 +303,8 @@ impl AssistantModel {
                 self.gate_busy = false;
                 self.thinking = false;
                 self.speaking = false;
+                self.speaking_text = None;
+                self.subtitle_ended = None;
                 self.operating = false;   // asystent padł = operator też (pc_tools to jego dziecko)
                 self.perm_requests.clear();
                 self.last_disconnect = Some(reason);
@@ -348,12 +385,16 @@ impl AssistantModel {
                     self.close(SpanKind::Speech, t);
                 }
             }
-            EventKind::Segment { dur_s } => {
+            EventKind::Segment { dur_s, wav } => {
+                self.pending_wav.clone_from(wav);
+                self.pending_speaker_line = None;
                 self.counters.segments += 1;
                 self.asr_busy = true;
                 self.open(SpanKind::Asr, t, format!("{dur_s:.1} s audio"));
             }
-            EventKind::Asr { text, dur_s, ms } => {
+            EventKind::Asr { text, caption, dur_s, ms } => {
+                let wav = self.pending_wav.take();
+                self.pending_speaker_line = (!text.is_empty()).then_some(self.transcript.len());
                 self.asr_busy = false;
                 push_capped(&mut self.asr_ms, *ms, MAX_LATENCIES);
                 if let Some(s) = self.close(SpanKind::Asr, t) {
@@ -366,10 +407,18 @@ impl AssistantModel {
                         t,
                         who: Who::Human,
                         text: text.clone(),
+                        caption: caption.clone(),
                         gate: None,
                         asr_ms: Some(*ms),
                         audio_s: Some(*dur_s),
+                        wav,
+                        speaker_parts: Vec::new(),
                     });
+                }
+            }
+            EventKind::SpeakerTurns { parts } => {
+                if let Some(i) = self.pending_speaker_line.take() {
+                    self.transcript[i].speaker_parts.clone_from(parts);
                 }
             }
             EventKind::Gate { text, p, directed, threshold, signals, ms } => {
@@ -407,10 +456,19 @@ impl AssistantModel {
                     s.label = if *silent { "[CISZA]".into() } else { reply.clone() };
                 }
                 if !silent {
-                    self.transcript.push(Line { t, who: Who::Assistant, text: reply.clone(), gate: None, asr_ms: None, audio_s: None });
+                    self.transcript.push(Line { t, who: Who::Assistant, text: reply.clone(), caption: None, gate: None, asr_ms: None, audio_s: None, wav: None, speaker_parts: Vec::new() });
                 }
             }
+            EventKind::SoundDetected { inline: true, .. } => {}
+            EventKind::Burp { .. } | EventKind::SoundDetected { .. } => {
+                let label = match &e.kind {
+                    EventKind::SoundDetected { label, caption, .. } => caption.as_deref().unwrap_or(label),
+                    _ => "beknięcie", // starsze logi
+                };
+                self.transcript.push(Line { t, who: Who::System, text: format!("[{label}]"), caption: None, gate: None, asr_ms: None, audio_s: None, wav: None, speaker_parts: Vec::new() });
+            }
             EventKind::TtsStart { text } => {
+                self.subtitle_ended = None;
                 self.speaking = true;
                 self.speaking_text = Some(text.clone());
                 self.open(SpanKind::Tts, t, text.clone());
@@ -423,7 +481,7 @@ impl AssistantModel {
             }
             EventKind::TtsEnd => {
                 self.speaking = false;
-                self.speaking_text = None;
+                self.subtitle_ended = Some(t);
                 self.close(SpanKind::Tts, t);
             }
             EventKind::Timer { secs, what } => {
@@ -434,11 +492,22 @@ impl AssistantModel {
                 if let Some(i) = self.timers.iter().position(|x| x.what == *what) {
                     self.timers.remove(i);
                 }
-                self.transcript.push(Line { t, who: Who::System, text: format!("⏰ {what}"), gate: None, asr_ms: None, audio_s: None });
+                self.transcript.push(Line { t, who: Who::System, text: format!("⏰ {what}"), caption: None, gate: None, asr_ms: None, audio_s: None, wav: None, speaker_parts: Vec::new() });
             }
+            EventKind::Watchers { items } => self.watchers = Some(items.clone()),
             EventKind::Reminders { items } => self.reminders = Some(items.clone()),
             EventKind::Mcp { servers, .. } => self.mcp = servers.clone(),
             EventKind::HueState(h) => self.hue = Some(h.clone()),
+            EventKind::ChatLine(item) => self.chat_merge(std::slice::from_ref(item)),
+            EventKind::ChatMark { t } => {
+                if let Some(l) = self.chat.iter_mut().rev().find(|l| (l.t - t).abs() < 1e-6) {
+                    l.to_me = true;
+                }
+            }
+            EventKind::ChatHistory { items } => {
+                self.chat_merge(items);
+                self.chat_loaded = true;
+            }
             EventKind::Latency { text, total_s, silent, stages } => push_capped(
                 &mut self.latency,
                 LatencyTrace { t: e.t, text: text.clone(), total_s: *total_s, silent: *silent, stages: stages.clone() },
@@ -482,7 +551,8 @@ impl AssistantModel {
                 self.last_error = Some((t, msg.clone()));
                 push_capped(&mut self.log, LogLine { t, icon: "💥".into(), msg: msg.clone() }, MAX_LOG);
             }
-            EventKind::Devices { devices, current, switchable } => {
+            EventKind::Devices { devices, current, switchable, processing } => {
+                self.mic_processing = *processing;
                 self.devices = devices.clone();
                 self.current_device = *current;
                 self.devices_switchable = *switchable;
@@ -508,6 +578,7 @@ impl AssistantModel {
                     efforts: efforts.clone(),
                 });
             }
+            EventKind::BargeReview(review) => push_capped(&mut self.barge_reviews, review.clone(), 150),
             EventKind::Unknown => {}
         }
         if !e.replay {
@@ -568,6 +639,18 @@ mod tests {
     }
 
     #[test]
+    fn text_only_reply_survives_start_and_end_between_frames() {
+        let mut model = AssistantModel::default();
+        model.apply(ev(r#"{"t":1,"type":"tts_start","text":"Raz","silent":true}"#));
+        model.apply(ev(r#"{"t":1,"type":"tts_text","text":"Raz dwa"}"#));
+        model.apply(ev(r#"{"t":1,"type":"tts_end"}"#));
+        assert!(!model.speaking);
+        assert_eq!(model.subtitle(1.0), Some(("Raz dwa", 1.0)));
+        assert!(model.subtitle(3.49).is_some());
+        assert!(model.subtitle(3.5).is_none());
+    }
+
+    #[test]
     fn pipeline_builds_spans_and_transcript() {
         let mut m = AssistantModel::default();
         m.apply(ClientMsg::Connected { addr: "127.0.0.1:1".parse().unwrap() });
@@ -586,6 +669,45 @@ mod tests {
         assert!(m.spans.iter().all(|s| s.end.is_some()));
         assert_eq!(m.counters.directed, 1);
         assert_eq!(m.take_fresh().len(), 7);
+    }
+
+    #[test]
+    fn inline_sound_is_displayed_once_and_gate_uses_plain_text() {
+        let mut m = AssistantModel::default();
+        m.apply(ev(r#"{"t":1,"type":"sound_detected","label":"śmiech","score":0.8,"inline":true}"#));
+        m.apply(ev(r#"{"t":2,"type":"asr","text":"Wigner, patrz!","caption":"Wigner, [śmiech] patrz!","dur_s":2,"ms":100}"#));
+        m.apply(ev(r#"{"t":3,"type":"gate","text":"Wigner, patrz!","p":1,"directed":true,"threshold":0.3,"signals":{},"ms":0}"#));
+        assert_eq!(m.transcript.len(), 1);
+        assert_eq!(m.transcript[0].caption.as_deref(), Some("Wigner, [śmiech] patrz!"));
+        assert!(m.transcript[0].gate.as_ref().unwrap().directed);
+    }
+
+    #[test]
+    fn speaker_parts_belong_to_the_current_asr_line() {
+        let mut m = AssistantModel::default();
+        let asr = r#"{"t":1,"type":"asr","text":"Tak. Tak.","dur_s":2,"ms":200}"#;
+        let turns = r#"{"t":2,"type":"speaker_turns","parts":[{"who":"głos 1","text":"Tak."},{"who":"Anna (głos 2)","text":"Tak."}]}"#;
+        m.apply(ev(turns)); // powtórka może zaczynać się w połowie fragmentu
+        m.apply(ev(asr));
+        m.apply(ev(asr));
+        m.apply(ev(turns));
+        assert!(m.transcript[0].speaker_parts.is_empty());
+        assert_eq!(m.transcript[1].speaker_parts[1].who, "Anna (głos 2)");
+        assert_eq!(m.transcript[1].text, "Tak. Tak.");
+    }
+
+    #[test]
+    fn audio_belongs_only_to_its_segment() {
+        let mut m = AssistantModel::default();
+        let audio = r#"{"t":1,"type":"segment","dur_s":2,"wav":"a.wav"}"#;
+        let speech = r#"{"t":2,"type":"asr","text":"Tak","dur_s":2,"ms":200}"#;
+        m.apply(ev(audio));
+        m.apply(ev(speech));
+        m.apply(ev(audio));
+        m.apply(ev(r#"{"t":3,"type":"asr","text":"","dur_s":2,"ms":200}"#));
+        m.apply(ev(speech));
+        assert_eq!(m.transcript[0].wav.as_deref(), Some("a.wav"));
+        assert!(m.transcript[1].wav.is_none());
     }
 
     #[test]

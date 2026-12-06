@@ -17,6 +17,8 @@ const PREFS_VIEWPORT: &str = "wigner-prefs";
 mod pages;
 #[path = "perm_window.rs"]
 mod perm_window;
+#[path = "chat_window.rs"]
+mod chat_window;
 use pages::Page;
 
 /// Co pokazuje kula w preferencjach: to, co chmura na pulpicie, pokaz wszystkich stanów po kolei,
@@ -61,6 +63,8 @@ pub struct State {
     rx: Receiver<ClientMsg>,
     commander: Commander,
     model: AssistantModel,
+    studio: Option<Result<crate::mic_studio::Studio, String>>,
+    mic_draft: Option<(wigner_proto::event::MicProcessing, Instant)>,
     director: Director,
     last_frame: Instant,
     tray_error: Option<String>,
@@ -92,8 +96,6 @@ pub struct State {
     form: IntegForm,
     form_err_since: f64,
     confirm_remove: bool,
-    /// Napis: tekst + kiedy przestał być mówiony (do wygaszania).
-    subtitle: Option<(String, Option<f64>)>,
     started: Instant,
     win: crate::zorder::WinTweaks,
     applied_through: Option<bool>,
@@ -104,7 +106,7 @@ pub struct State {
     render_state: Option<eframe::egui_wgpu::RenderState>,
     /// Ostatnia klatka reżysera chmury (podgląd w preferencjach rusza się tak samo).
     cloud_frame: Option<wigner_cloud::CloudFrame>,
-    /// Do kiedy (unix s) asystent liczy się jako „zajęty” — tryb na wierzchu „gdy działa”.
+    /// Do kiedy (unix s) asystent liczy się jako „zajęty” na potrzeby aktualizacji.
     busy_until: f64,
     /// Warstwa faktycznie wysłana do okna.
     applied_layer: Option<Layer>,
@@ -127,6 +129,10 @@ pub struct State {
     prefs_signal: usize,
     /// Proces do zrzutu ekranu (test UI): okna poza ekranem, bez zapisu preferencji.
     shooting: bool,
+    /// Czat wysuwany obok chmury.
+    chat: chat_window::Chat,
+    /// Globalny skrót Ctrl+Alt+Space (zapala wątek skrótu).
+    hotkey: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl WidgetApp {
@@ -176,7 +182,7 @@ impl State {
         // nie „rysuj natychmiast”, tylko „najpóźniej przy następnej klatce” — egui bierze najbliższy termin,
         // więc wiadomości nie zwiększają FPS, a przy zwolnionym tempie budzą najwyżej z jego opóźnieniem
         let (rx, commander) = wigner_proto::spawn(prefs.addr.clone(), move || {
-            ctx.request_repaint_after(std::time::Duration::from_millis(fm.load(std::sync::atomic::Ordering::Relaxed) as u64))
+            ctx.request_repaint_after_for(std::time::Duration::from_millis(fm.load(std::sync::atomic::Ordering::Relaxed) as u64), ViewportId::ROOT)
         });
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
             egui_glue::install(rs, &cloud_settings(&prefs));
@@ -200,6 +206,8 @@ impl State {
             name_edit: String::new(),
             name_dirty: false,
             cmd_status: None,
+            studio: None,
+            mic_draft: None,
             rem_time: "18:00".into(),
             rem_text: String::new(),
             rem_repeat: 0,
@@ -217,7 +225,6 @@ impl State {
             form: IntegForm::default(),
             form_err_since: 0.0,
             confirm_remove: false,
-            subtitle: None,
             started: Instant::now(),
             win: Default::default(),
             applied_through: None,
@@ -248,8 +255,11 @@ impl State {
             updater: crate::update::Updater::new(),
             prefs_signal: crate::prefs_event(),
             shooting,
+            chat: Default::default(),
+            hotkey: crate::hotkey::spawn(&cc.egui_ctx),
         }
         .with_perm_demo()
+        .with_chat_demo()
     }
 
     fn send(&mut self, cmd: Command, what: &str) {
@@ -259,7 +269,7 @@ impl State {
 
     /// Warstwa okna teraz (tryb „gdy działa” zależy od nastroju asystenta).
     fn layer_now(&self) -> Layer {
-        self.prefs.layer.effective(now_unix() < self.busy_until)
+        self.prefs.current_layer(&self.model)
     }
 
     /// Wysyła do okna tylko to, co się zmieniło w preferencjach.
@@ -283,6 +293,11 @@ impl State {
         for a in tray.poll() {
             match a {
                 TrayAction::Prefs => self.prefs_open = true,
+                TrayAction::Chat => {
+                    if !self.chat.open {
+                        self.toggle_chat(ctx);
+                    }
+                }
                 TrayAction::ToggleVisible => self.prefs.visible = !self.prefs.visible,
                 TrayAction::ToggleLocked => self.prefs.locked = !self.prefs.locked,
                 TrayAction::ToggleVoice => {
@@ -335,9 +350,6 @@ impl State {
     /// Wiadomości od asystenta + krok reżysera. Wołane z obu okien (chmura i panel) — czas się
     /// nie dubluje, bo dt liczymy od ostatniego wywołania.
     fn tick(&mut self) -> wigner_cloud::CloudFrame {
-        while let Ok(msg) = self.rx.try_recv() {
-            self.model.apply(msg);
-        }
         let fresh = self.model.take_fresh();
         assistant::react(&mut self.director, &fresh);
         let dt = self.last_frame.elapsed().as_secs_f32();
@@ -357,12 +369,16 @@ impl State {
         let mut frame = self.tick();
         frame.dt = self.root_painted.elapsed().as_secs_f32();
         self.root_painted = Instant::now();
-        if self.prefs.visible && !self.occluded {
+        if !self.prefs.visible {
+            self.dragging = false;
+            return;
+        }
+        if !self.occluded || self.layer_now() == Layer::Top {
             egui_glue::paint(ui, cloud_rect, frame, &cloud_settings(&self.prefs));
         }
 
         // debug: ile trwała ostatnia odpowiedź i co było wolne — u góry kwadratu z chmurą, 20 s
-        if self.prefs.debug_timing && self.prefs.visible {
+        if self.prefs.debug_timing {
             if let Some(l) = self.model.latency.back().filter(|l| now_unix() - l.t < 20.0) {
                 let mut job = egui::text::LayoutJob::default();
                 let font = egui::FontId::monospace((side * 0.038).clamp(10.0, 15.0));
@@ -381,44 +397,50 @@ impl State {
         }
 
         // napisy
-        if self.prefs.subtitles && self.prefs.visible {
-            match (&self.model.speaking_text, &mut self.subtitle) {
-                (Some(t), _) => self.subtitle = Some((t.clone(), None)),
-                (None, Some((_, end @ None))) => *end = Some(now_unix()),
-                _ => {}
-            }
-            if let Some((text, end)) = &self.subtitle {
-                let age = end.map(|e| now_unix() - e).unwrap_or(0.0);
-                let alpha = (1.0 - age / 2.5).clamp(0.0, 1.0) as f32;
-                if alpha <= 0.0 {
-                    self.subtitle = None;
-                } else {
-                    let r = egui::Rect::from_min_max(egui::pos2(full.left() + 8.0, cloud_rect.bottom() - side * 0.04), full.max - egui::vec2(8.0, 4.0));
-                    let font = egui::FontId::proportional((side * 0.05).clamp(12.0, 22.0));
-                    let galley = ui.painter().layout(text.clone(), font, Color32::WHITE.gamma_multiply(alpha), r.width());
-                    let pos = egui::pos2(r.center().x - galley.size().x / 2.0, r.top());
-                    let bg = egui::Rect::from_min_size(pos, galley.size()).expand(6.0);
-                    ui.painter().rect_filled(bg, 8.0, Color32::from_black_alpha((140.0 * alpha) as u8));
-                    ui.painter().galley(pos, galley, Color32::WHITE);
-                }
+        if self.prefs.subtitles {
+            if let Some((text, alpha)) = self.model.subtitle(now_unix()) {
+                let r = egui::Rect::from_min_max(egui::pos2(full.left() + 8.0, cloud_rect.bottom() - side * 0.04), full.max - egui::vec2(8.0, 4.0));
+                let font = egui::FontId::proportional((side * 0.05).clamp(12.0, 22.0));
+                let galley = ui.painter().layout(text.to_owned(), font, Color32::WHITE.gamma_multiply(alpha), r.width());
+                // Przy dłuższej odpowiedzi przewijaj napis do najnowszego zdania.
+                let y = r.top().min(r.bottom() - galley.size().y);
+                let pos = egui::pos2(r.center().x - galley.size().x / 2.0, y);
+                let bg = egui::Rect::from_min_size(pos, galley.size()).intersect(r).expand(4.0);
+                ui.painter().rect_filled(bg, 8.0, Color32::from_black_alpha((140.0 * alpha) as u8));
+                ui.painter().with_clip_rect(r).galley(pos, galley, Color32::WHITE);
             }
         }
 
-        // chwyć za chmurę i przeciągnij — bez ramek i napisów; okno łapie mysz tylko nad chmurą
+        // klik w chmurę = czat; przy odblokowanej pozycji chwyć i przeciągnij; prawy klik = preferencje.
+        // Okno łapie mysz tylko nad samą chmurą, poza nią kliki lecą do pulpitu.
         if self.hover_cloud {
             let grab = egui::Rect::from_center_size(cloud_rect.center(), egui::Vec2::splat(side * CLOUD_GRAB_RADIUS * 2.0));
-            let resp = ui.interact(grab, ui.scope_id().with("drag"), egui::Sense::click_and_drag());
-            if resp.drag_started() {
+            let movable = !self.prefs.locked;
+            let resp = ui.interact(grab, ui.scope_id().with("drag"), if movable { egui::Sense::click_and_drag() } else { egui::Sense::click() });
+            if movable && resp.drag_started() {
                 self.dragging = true;
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
             if !ui.ctx().input(|i| i.pointer.primary_down()) {
                 self.dragging = false;
             }
-            if resp.secondary_clicked() || resp.double_clicked() {
+            if resp.clicked() {
+                let ctx = ui.ctx().clone();
+                self.toggle_chat(&ctx);
+            }
+            if resp.secondary_clicked() {
                 self.prefs_open = true;
             }
-            ui.ctx().set_cursor_icon(if self.dragging { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+            ui.ctx().set_cursor_icon(if self.dragging { egui::CursorIcon::Grabbing } else if movable { egui::CursorIcon::Grab } else { egui::CursorIcon::PointingHand });
+            if !self.chat.open && !self.dragging {
+                // podpowiedź pod kulą: „napisz”
+                let g = ui.painter().layout_no_wrap("napisz".into(), egui::FontId::proportional((side * 0.045).clamp(11.0, 15.0)), look::TEXT);
+                let c = egui::pos2(cloud_rect.center().x, grab.bottom() + g.size().y);
+                let pill = egui::Rect::from_center_size(c, g.size() + egui::vec2(20.0, 8.0));
+                ui.painter().rect_filled(pill, pill.height() / 2.0, Color32::from_rgba_unmultiplied(12, 14, 22, 220));
+                ui.painter().rect_stroke(pill, pill.height() / 2.0, egui::Stroke::new(1.0, look::LINE), egui::StrokeKind::Inside);
+                ui.painter().galley(c - g.size() / 2.0, g, look::TEXT);
+            }
         } else {
             self.dragging = false;
         }
@@ -630,7 +652,7 @@ impl State {
             ui.set_min_width(300.0);
             ui.selectable_value(&mut picked, None, "domyślny systemowy");
             for d in &devices {
-                ui.selectable_value(&mut picked, Some(d.index), format!("{}{}", d.name, if d.default { "  ★" } else { "" }));
+                ui.selectable_value(&mut picked, Some(d.index), format!("{} {}{}", d.name, d.host, if d.default { "  ★" } else { "" }));
             }
             ui.separator();
             if ui.button("odśwież listę").clicked() {
@@ -779,7 +801,11 @@ impl State {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame, tray: Option<&Tray>) {
         let _p = crate::prof::span("logic");
         crate::prof::frame(frame.info().cpu_usage);
-        // „gdy działa”: na wierzch, kiedy myśli/mówi; chwilę po skończeniu wraca na pulpit (bez migania)
+        // Zasłonięte okno może dostać samą logikę, bez klatki do narysowania.
+        while let Ok(msg) = self.rx.try_recv() {
+            self.model.apply(msg);
+        }
+        // Ostatnia aktywność odracza automatyczną aktualizację widżetu.
         if self.model.connected.is_some()
             && matches!(assistant::mood_from(&self.model), Mood::Pondering | Mood::Thinking | Mood::Speaking)
         {
@@ -801,7 +827,10 @@ impl State {
         }
         // Mysz łapiemy TYLKO nad samą chmurą (chwyć i przeciągnij); poza nią kliki lecą do pulpitu.
         // Przepuszczanie przełączamy sami (Win32), bo wersja winita zostawia białe tło — patrz zorder.rs.
-        let grabbable = !self.prefs.locked && self.prefs.visible;
+        if self.hotkey.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.toggle_chat(ctx);
+        }
+        let grabbable = self.prefs.visible;
         let over = grabbable && (self.dragging || self.win.cursor_over_cloud(frame, CLOUD_GRAB_RADIUS));
         if over && !self.hover_cloud {
             self.director.kick(0.15); // chmura „czuje” dotyk
@@ -866,13 +895,13 @@ ENDHDR
         egui::CentralPanel::no_frame().show(ui, |ui| { let _p = crate::prof::span("cloud"); self.cloud(ui) });
         let ctx = ui.ctx().clone();
         // przy otwartych preferencjach zrzut robi panel (osobny viewport), nie chmura
-        if !self.prefs_open && self.perm_open().is_none() {
+        if !self.prefs_open && self.perm_open().is_none() && !self.chat.open {
             self.take_screenshot(&ctx);
         }
         // nie co vsync, tylko z limitem — przy 60+ FPS sama chmura brała ~14% GPU.
         // Niewidoczna albo zasłonięta chmura: 2 klatki/s, tylko żeby zauważyć, że znów ją widać.
         // panel ma własny rytm (odroczony viewport), więc tu liczy się tylko chmura
-        let idle = !self.prefs.visible || self.occluded;
+        let idle = !self.prefs.visible || (self.occluded && self.layer_now() != Layer::Top);
         let ms = if idle { 500 } else { (1000 / self.prefs.fps.clamp(5, 240)).max(1) };
         self.frame_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
         ctx.request_repaint_after(std::time::Duration::from_millis(ms as u64));
@@ -889,13 +918,17 @@ impl eframe::App for WidgetApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let _p = crate::prof::span("ui_total");
-        let (open, perm) = match self.st.lock() {
+        let (open, perm, chat) = match self.st.lock() {
             Ok(mut s) => {
                 s.ui(ui);
-                (s.prefs_open, s.perm_open().is_some())
+                if !s.prefs_open || s.page != Page::Assistant || s.model.connected.is_none() || !s.model.devices_switchable { s.studio = None; }
+                (s.prefs_open, s.perm_open().is_some(), s.chat.open)
             }
-            Err(_) => (false, false),
+            Err(_) => (false, false, false),
         };
+        if chat {
+            self.chat_window(ui.ctx());
+        }
         // poza blokadą: przy osadzonych viewportach egui wołałoby callback od razu
         if open {
             self.prefs_window(ui.ctx());

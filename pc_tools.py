@@ -407,7 +407,7 @@ def watch_words(action: str, name: str | None = None, pattern: str | None = None
         if not (pattern and file):
             raise ValueError("add wymaga pattern i file")
         w = W.add_watcher(name or pattern, pattern, file, columns)
-        return f"strażnik ustawiony: {W.describe_watcher(w)}. Działa od następnej usłyszanej wypowiedzi."
+        return f"strażnik ustawiony: {W.describe_watcher(w)}."
     if action == "remove":
         gone = W.remove_watcher(name or "")
         return ("usunięto: " + "; ".join(W.describe_watcher(w) for w in gone)) if gone else f"nie ma strażnika „{name}”"
@@ -698,7 +698,8 @@ TOOLS = {
                                  "albo gotowy zestaw '@wulgaryzmy'), file (.xlsx/.csv/.txt; sama nazwa = Pulpit; istniejący "
                                  "plik dostaje wiersze na końcu), columns (z: czas, data, godzina, slowo, zdanie, osoba; "
                                  "domyślnie czas, slowo, zdanie, osoba). Jedno trafienie = jeden wiersz, zapis od razu. "
-                                 "list, remove (name = nazwa albo id).",
+                                 "Dla rzeczywistych beknięć z mikrofonu użyj pattern='@bekniecia' z kolumnami czas, dlugosc "
+                                 "(zmierzona długość w sekundach). list, remove (name = nazwa albo id).",
                     S({"action": {"type": "string", "enum": ["add", "list", "remove"]}, "name": {"type": "string"},
                        "pattern": {"type": "string"}, "file": {"type": "string"},
                        "columns": {"type": "array", "items": {"type": "string"}}}, ["action"])),
