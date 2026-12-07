@@ -385,11 +385,13 @@ def _system(data_dir: Path) -> str:
     return SYSTEM.replace("{full}", str(full)).replace("{name}", gate.ASSISTANT_NAME) + "".join("\n" + t for t in extra)
 
 
-def build_prompt(store: Transcript, data_dir: Path, route: str | None = None, situation: str | None = None) -> str:
+def build_prompt(store: Transcript, data_dir: Path, route: str | None = None, situation: str | None = None,
+                 through: float | None = None) -> str:
     """`route` — którędy zdanie do nas trafiło (po imieniu / okno rozmowy / bramka z p), żeby mózg
     wiedział, jak bardzo wątpić, czy to w ogóle do niego. `situation` — ustawiona przez mózg [SYTUACJA]."""
     store.dump(data_dir / "transcript_full.txt")
-    recent = Transcript.fmt(store.since(RECENT_SECONDS))
+    lines = store.since(RECENT_SECONDS)
+    recent = Transcript.fmt([line for line in lines if through is None or line.t <= through])
     how = f"Jak ta wypowiedź do Ciebie trafiła: {route}.\n\n" if route else ""
     sit = f"Ustawiona sytuacja: {situation}.\n\n" if situation else ""
     return (f"Teraz jest {datetime.now():%A %d.%m.%Y %H:%M}.\n\n"

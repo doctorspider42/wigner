@@ -225,6 +225,8 @@ Czasem gadać się nie da (dziecko śpi, open space, call), a czasem chcesz zoba
 - **Pisanie:** `Enter` wysyła, `Shift+Enter` to nowa linia. Tekst idzie do mózgu **bez bramki**, jak „Wigner, …”, a mózg widzi go jako `CZŁOWIEK (napisał w czacie)`. Szybkie komendy („zgaś światło”) działają tak samo jak głosem.
 - **🔊 / 🔇** obok pola to ten sam przełącznik co „Odpowiadaj głosem” w trayu: wyłączony = odpowiedź tylko na ekranie.
 
+Zaznacz fragment wiadomości myszą albo kliknij słowo dwukrotnie i naciśnij **Ctrl+C**. Cały dymek skopiujesz przez **prawy przycisk → Kopiuj całą wiadomość**.
+
 Pod spodem: komendy `chat_send` / `chat_history` i zdarzenia `chat_line`, `chat_mark`, `chat_history` na tej samej szynie co reszta ([protokół](#protokół-zdarzeń)). Projekt powstał najpierw na kanwie, jak preferencje. Zrzut bez otwierania okna na pulpicie: `WIGNER_CHAT=1 wigner-widget --screenshot plik.pam`.
 
 ### 🎛️ Style animacji
@@ -559,9 +561,9 @@ Mózg to **jeden proces, który chodzi cały czas**, a nie nowy `claude -p` przy
 
 ### ✋ Przerywanie: „dobra, dość”
 
-Kiedy asystent mówi, mikrofon **dalej słucha**. Co ~0,7 s Whisper sprawdza ostatnie ~2,5 s:
+Kiedy asystent mówi, mikrofon **dalej słucha**. Whisper rozpoznaje pełną wypowiedź po pauzie. Pytania skierowane do Wignera trafiają do kolejki w kolejności rozmowy. Mózg może przygotować następną odpowiedź, gdy poprzednia jeszcze gra. Głos odczytuje odpowiedzi kolejno. Co ~0,7 s Whisper sprawdza ostatnie ~2,5 s:
 - słowa, które asystent właśnie mówi, to **echo z głośników** i są odrzucane;
-- **słowo-stop** („dość”, „stop”, „przestań”, „wystarczy”, „starczy”, „cisza”, „zamknij się”, „nieważne”…), **jego imię** albo krótkie „dobra” / „okej, dzięki” → cisza w głośniku w ~10 ms, reszta zdań przepada, a model dostaje `interrupt` (Claude kończy turę w 0,05 s, Codex natychmiast);
+- **słowo-stop** („dość”, „stop”, „przestań”, „wystarczy”, „starczy”, „cisza”, „zamknij się”, „nieważne”…), **samo imię** albo krótkie „dobra” / „okej, dzięki” → cisza w głośniku w ~10 ms, reszta zdań przepada, a model dostaje `interrupt` (Claude kończy turę w 0,05 s, Codex natychmiast);
 - do transkrypcji trafia to, co zdążył powiedzieć, plus „[przerwane przez człowieka]”, żeby przy następnym pytaniu nie wracał do wykładu.
 
 `--no-barge-in` wraca do starego trybu (mikrofon wyciszony na czas mówienia).

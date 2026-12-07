@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import collections
 import dataclasses
+import difflib
 import json
 import os
 import queue
@@ -244,7 +245,6 @@ def name_only(text: str, named: str) -> bool:
 def addressed_by_name(text: str, threshold: float = 0.66) -> str | None:
     """Czy wypowiedź zaczyna się od imienia asystenta (do 2 pierwszych słów, po „hej”/„okej”).
     Rozmyte, bo Whisper przekręca: „Wigran”, „Wignerze”, „Vigner”. Zwraca usłyszane słowo albo None."""
-    import difflib
     name = norm_words(gate.ASSISTANT_NAME)
     if not name:
         return None
@@ -374,17 +374,47 @@ def microphone_blocks(assistant):
         if item is None:
             return
         if isinstance(item, np.ndarray):  # plik WAV / test segmentera
-            yield item, None
+            yield item, None, None, time.time() < assistant.mute_until
             continue
-        pipeline, data = item
+        pipeline, data, reference, muted = item
         if pipeline is not assistant.mic_pipeline:
             continue
         if previous is not pipeline:
             assistant.reset_segmenter = True
-            assistant.handoff = None
             assistant.barge_ring.clear()
             previous = pipeline
-        yield from pipeline.process(data, assistant.mic_settings)
+        for speech, full in pipeline.process(data, assistant.mic_settings):
+            yield speech, full, reference, muted
+
+
+@dataclasses.dataclass
+class ReplyAudio:
+    trace: dict | None = None
+    brain_start: float = dataclasses.field(default_factory=time.perf_counter)
+    chat_t: float = dataclasses.field(default_factory=time.time)
+    sentences: queue.Queue = dataclasses.field(default_factory=queue.Queue)
+    stopped: threading.Event = dataclasses.field(default_factory=threading.Event)
+    done: threading.Event = dataclasses.field(default_factory=threading.Event)
+    played: list[str] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
+class UserTurn:
+    text: str
+    route: str
+    trace: dict | None
+    marks: list
+    timestamp: float
+
+
+def playback_echo(text, spoken):
+    words = norm_words(text)
+    reference = norm_words(spoken)
+    if not words or not reference:
+        return False
+    # Whisper może zmienić końcówkę lub zgubić pojedyncze słowo z głośnika.
+    match = difflib.SequenceMatcher(None, words, reference, autojunk=False)
+    return sum(block.size for block in match.get_matching_blocks()) >= 0.8 * len(words)
 
 
 class Assistant:
@@ -402,7 +432,11 @@ class Assistant:
         self.mic_pipeline = None
         self.mute_until = 0.0           # nie słuchamy, gdy asystent mówi (inaczej gada sam ze sobą)
         self.busy = threading.Lock()    # jedna odpowiedź Claude'a naraz
-        self.pending = False
+        self.turns = queue.Queue()
+        self.audio_replies = queue.Queue()
+        self.generation_lock = threading.Lock()
+        self.generating_audio = None
+        self.playing_audio = None
         self.tts_lock = threading.Lock()
         self.mic_lock = threading.Lock()
         self.stream = None
@@ -410,7 +444,6 @@ class Assistant:
         self.reset_segmenter = False
         self.heard_at = time.time()   # koniec ostatniej wypowiedzi — do pomiaru „od końca pytania do głosu”
         self.last_spoke_end = 0.0      # kiedy asystent skończył mówić — okno rozmowy
-        self.handoff: list | None = None   # dźwięk z końcówki mówienia, oddawany zwykłemu słuchaniu
         self.last_reply = ""
         self.seg_no = 0          # numer bieżącego segmentu mowy (wczesny podgląd ↔ pełny segment)
         self.seg_closed = 0      # ostatni segment, który poszedł już do on_segment
@@ -426,8 +459,8 @@ class Assistant:
         # przerywanie: w trakcie mówienia mikrofon zbiera ostatnie ~2,5 s do pierścienia
         self.stop_speaking = threading.Event()
         self.interrupted: str | None = None
+        self.echo_until = 0.0
         self.played: list[str] = []
-        self.reply_sentences: list[str] = []
         self.barge_reviews = queue.Queue(maxsize=8)
         threading.Thread(target=self.review_barge_loop, daemon=True, name="barge-review").start()
         self.barge_active = False
@@ -493,6 +526,8 @@ class Assistant:
         self.emit_brain_perms()
         self.emit_situation()
         self.emit_speakers()
+        threading.Thread(target=self.response_loop, daemon=True, name="response-queue").start()
+        threading.Thread(target=self.playback_loop, daemon=True, name="reply-playback").start()
         events.bus.emit("ready")
         log("🟢", f"Gotowy. Bramka: basal, próg {gate.THRESHOLD}. Mózg: {self.brain_label()} (trwała sesja, strumień)")
 
@@ -507,7 +542,7 @@ class Assistant:
         preroll: list[np.ndarray] = []
         cur: list[np.ndarray] | None = None
         lvl: list[np.ndarray] = []
-        handed, quiet = False, 0   # segment zaczęty z dźwięku przekazanego po mówieniu asystenta
+        overlap = []  # listy zdań odtwarzanych w trakcie bieżącego segmentu
         peek_from, peeked = 0, False   # wczesny podgląd: od którego kawałka końcówka, czy ta pauza już sprawdzona
         peek_samples = PEEK_SILENCE_MS * SR / 1000
         listen_pre = collections.deque(maxlen=PREROLL_CHUNKS)
@@ -521,11 +556,10 @@ class Assistant:
                     self.record_sound(item.event, item.wall_start)
                     pending.remove(item)
 
-        for chunk, listen in microphone_blocks(self):
-            muted = time.time() < self.mute_until
-            if self.reset_segmenter:   # zmieniono mikrofon / asystent skończył mówić
-                keep = sum(len(a) for a, _ in (self.handoff or []))
-                flush_before(samples - keep if keep else float("inf"))
+        for chunk, listen, reference, muted in microphone_blocks(self):
+            if self.reset_segmenter:   # zmieniono mikrofon
+                overlap.clear()
+                flush_before(float("inf"))
                 if self.sound_detector:
                     if tail := self.sound_detector.finish_burp():
                         self.record_sound(tail)
@@ -537,15 +571,6 @@ class Assistant:
                 listen_pre.clear()
                 listen_cur.clear()
                 self.vad.reset_states()
-                if self.handoff:   # ktoś zaczął mówić pod koniec odpowiedzi — kontynuujemy jego zdanie
-                    cur = [speech for speech, _ in self.handoff]
-                    listen_cur = [full for _, full in self.handoff if full is not None]
-                    self.handoff = None
-                    handed, quiet = True, 0
-                    self.seg_no += 1
-                    self.seg_start_t = time.time()
-                    peek_from, peeked = 0, False
-                    events.bus.emit("vad", active=True)
             samples += len(chunk)
             lvl.append(chunk)
             if len(lvl) >= 2:  # ~64 ms => ~15 Hz dla UI
@@ -565,17 +590,18 @@ class Assistant:
                         # środkiem tego okna przybliżamy położenie krótkiego odgłosu.
                         ago = sound.start_ago_s - sound.duration_s / 2 if sound.duration_s else 7800 / SR
                         pending.append(TimedSound(sound, samples - round(ago * SR), time.time() - sound.start_ago_s))
-            if muted or self.barge_active:
-                flush_before(samples - 2 * SR if self.barge_active and not muted else float("inf"))
+            if muted:
+                overlap.clear()
+                flush_before(float("inf"))
                 if cur is not None:
                     events.bus.emit("vad", active=False)
                 cur, preroll = None, []
                 listen_pre.clear()
                 listen_cur.clear()
                 self.vad.reset_states()
-                if self.barge_active and not muted:
-                    self.barge_ring.append((chunk, listen))   # asystent mówi — zbieramy do nasłuchu przerwań
                 continue
+            if reference and self.barge_active and self.played is reference[0]:
+                self.barge_ring.append((chunk, listen))
             ev = self.vad(chunk)
             if cur is None:
                 if listen is not None:
@@ -594,22 +620,15 @@ class Assistant:
                 cur.append(chunk)
                 if listen is not None:
                     listen_cur.append(listen)
-                # przekazany początek (z końcówki mówienia asystenta): VAD nie widział startu mowy,
-                # więc sam nie zgłosi końca — liczymy ciszę ręcznie
-                if handed and not self.vad.triggered:
-                    quiet = quiet + 1 if float(np.sqrt(np.mean(chunk * chunk))) < BARGE_MIN_RMS else 0
-                    handoff_end = quiet * CHUNK / SR * 1000 >= self.args.silence_ms
-                else:
-                    handoff_end = False
                 v = self.vad
                 if v.triggered and v.temp_end:   # cisza w środku wypowiedzi (jeszcze nie jej koniec)
-                    if not peeked and v.current_sample - v.temp_end >= peek_samples and not (ev and "end" in ev):
+                    if not overlap and not self.barge_active and not peeked and v.current_sample - v.temp_end >= peek_samples and not (ev and "end" in ev):
                         peeked = True
                         self.maybe_peek(cur, peek_from)
                         peek_from = len(cur)
                 else:
                     peeked = False
-                if (ev and "end" in ev) or handoff_end or len(cur) * CHUNK / SR > MAX_SEGMENT_S:
+                if (ev and "end" in ev) or len(cur) * CHUNK / SR > MAX_SEGMENT_S:
                     events.bus.emit("vad", active=False)
                     self.seg_closed = self.seg_no
                     speech = np.concatenate(cur)
@@ -617,10 +636,18 @@ class Assistant:
                     flush_before(start)
                     sounds = [((item.sample - start) / SR, item) for item in pending]
                     pending.clear()
-                    self.on_segment(speech, np.concatenate(listen_cur) if len(listen_cur) == len(cur) else None, sounds)
+                    listening = np.concatenate(listen_cur) if len(listen_cur) == len(cur) else None
+                    if overlap:
+                        self.on_segment(speech, listening, sounds, playback=overlap)
+                    else:
+                        self.on_segment(speech, listening, sounds)
+                    overlap = []
                     listen_cur.clear()
                     listen_pre.clear()
-                    cur, preroll, handed = None, [], False
+                    cur, preroll = None, []
+            if cur is not None and reference:
+                if not overlap or reference[0] is not overlap[-1][0] or reference[1] != overlap[-1][1]:
+                    overlap.append(reference)
         flush_before(float("inf"))
         if self.sound_detector and (tail := self.sound_detector.finish_burp()):
             self.record_sound(tail)
@@ -724,7 +751,7 @@ class Assistant:
             old.unlink(missing_ok=True)
         return path.name
 
-    def on_segment(self, audio: np.ndarray, listen=None, sounds=()):
+    def on_segment(self, audio: np.ndarray, listen=None, sounds=(), playback=None):
         self.heard_at = time.time()
         dur = len(audio) / SR
         if dur < 0.4:
@@ -732,7 +759,7 @@ class Assistant:
                 self.record_sound(item.event, item.wall_start)
             events.bus.emit("segment_dropped", dur_s=round(dur, 2), why="za krótki (<0,4 s)")
             return
-        conv = self.in_conversation()
+        conv = 0.0 if playback else self.in_conversation()
         try:
             wav_name = self.save_segment(audio, listen)
         except OSError:
@@ -758,6 +785,15 @@ class Assistant:
         if dthread is not None:
             dthread.join(timeout=3.0)
         self.who_prefix = ""
+        reference = " ".join(played[count - 1] for played, count in playback or [] if count)
+        if playback and playback_echo(text, reference):
+            events.bus.emit("asr", text="", dur_s=round(dur, 2), ms=round(asr_ms, 1))
+            return
+        if playback and not self.perm_pending and norm_words(text) and all(w in STOP_WORDS | SOFT_STOP_WORDS for w in norm_words(text)):
+            events.bus.emit("asr", text=text, dur_s=round(dur, 2), ms=round(asr_ms, 1))
+            if self.barge_active and self.played is playback[-1][0]:
+                self.interrupt(f"usłyszałem „{text}”")
+            return
         with self.perm_lock:
             pending_id = next(iter(self.perm_pending), None)
         decision = perms.voice_decision(text) if text and pending_id else None
@@ -819,9 +855,9 @@ class Assistant:
                 self.route += (". Przed chwilą przemilczałeś (uznane za „nie do Ciebie”): "
                                + "; ".join(f"„{txt}” ({ago:.0f} s temu)" for ago, txt in missed))
             self.missed = []
-            if self.try_fast(text):
+            if self.try_fast(text, self.trace):
                 return
-            threading.Thread(target=self.respond, daemon=True).start()
+            self.enqueue_turn(UserTurn(text, self.route, self.trace, [], line.t))
             return
         # „Dziękuję.”, „Dzień dobry.”, „test, test” — nic do zrobienia (i ulubione halucynacje Whispera)
         if gate.courtesy_only(text):
@@ -850,7 +886,7 @@ class Assistant:
             events.bus.emit("error", msg=f"bramka (basal): {type(e).__name__}")
             if named:
                 self.route = "bramka nie działała, a to okno rozmowy albo padło imię — oceń sam"
-                threading.Thread(target=self.respond, daemon=True).start()
+                self.enqueue_turn(UserTurn(text, self.route, self.trace, [], line.t))
             return
         s = v.signals
         events.bus.emit("gate", text=text, p=round(v.p, 4), directed=v.directed, threshold=thr,
@@ -878,29 +914,25 @@ class Assistant:
             log("  ", f"👀 basal: może {act.keys} (akcja {v.action_p:.2f}, do mnie {v.p:.2f}) — za mało pewne, decyduje zwykła ścieżka")
         if not v.directed and conv is not None and lp < UNSURE_LP and len(norm_words(text)) >= 2:
             log("  ", f"↪️ okno rozmowy + niepewny Whisper (pewność {lp:.2f}) — niech mózg oceni po brzmieniu")
-            self.heard = (line.t, text)
-            self.mark_if_answered()
             self.route = (f"okno rozmowy ({conv:.0f} s po Twojej odpowiedzi), klasyfikator odrzucił (p={v.p:.2f}), "
                           f"ale rozpoznawanie mowy było bardzo niepewne ({lp:.2f}) — to może być przekręcony dalszy ciąg "
                           "rozmowy. Zaraz po Twojej akcji (zgaszenie, pauza, minutnik) taki bełkot to najczęściej jej "
                           "cofnięcie albo poprawka („jednak zapal”, „z powrotem”, „nie, w salonie”) — szukaj w nim brzmienia "
                           "takich słów. Jeśli coś takiego słychać, zrób to; jeśli to zwykły szum albo coś bez związku — "
                           f"{brain.SILENT}")
-            threading.Thread(target=self.respond, daemon=True).start()
+            self.enqueue_turn(UserTurn(text, self.route, self.trace, list(self.heard_lines), line.t))
             return
         if not v.directed:
             self.missed = [m for m in getattr(self, "missed", []) if line.t - m[0] <= RECALL_S] + [(line.t, text)]
         if v.directed:
             self.missed = []
-            self.heard = (line.t, text)
-            self.mark_if_answered()
             self.route = (f"okno rozmowy ({conv:.0f} s po Twojej odpowiedzi), klasyfikator p={v.p:.2f}" if conv is not None
                           else f"klasyfikator bez imienia, p={v.p:.2f} przy progu {thr} — "
                           + ("pewne" if v.p >= 0.6 else "niepewne, łatwo o pomyłkę"))
-            if self.try_fast(text):
-                self.mark_answered()
+            if self.try_fast(text, self.trace):
+                self.mark_heard()
                 return
-            threading.Thread(target=self.respond, daemon=True).start()
+            self.enqueue_turn(UserTurn(text, self.route, self.trace, list(self.heard_lines), line.t))
 
     # ------------------------------------------------------------------ czat w widgecie
 
@@ -923,16 +955,6 @@ class Assistant:
         for ln in getattr(self, "heard_lines", None) or []:
             self.store.mark_to_me(ln.t)
 
-    def mark_if_answered(self):
-        """Bramka przepuściła, ale do wątku czatu trafi dopiero, gdy asystent naprawdę odpowie
-        (przemilczane [CISZA] zostaje rozmową w pokoju)."""
-        self.to_mark = getattr(self, "to_mark", []) + list(getattr(self, "heard_lines", None) or [])
-
-    def mark_answered(self):
-        for ln in getattr(self, "to_mark", []):
-            self.store.mark_to_me(ln.t)
-        self.to_mark = []
-
     def emit_chat_history(self, before: float | None = None, limit: int = 150, everything: bool = False):
         rows, more = self.store.history(before, max(1, min(int(limit), 500)), everything)
         events.bus.emit("chat_history", items=[self.chat_item(t, w, x, m) for t, w, x, m in rows],
@@ -944,43 +966,50 @@ class Assistant:
         if not text:
             return
         line = self.store.add(text, who=Transcript.TYPED, to_me=True)
-        self.heard_lines = []
         log("⌨️", text)
-        self.trace = None
         self.missed = []
-        self.heard = (line.t, text)
-        self.route = "napisane na klawiaturze w czacie widgetu (nie powiedziane na głos) — na pewno do Ciebie"
+        route = "napisane na klawiaturze w czacie widgetu — na pewno do Ciebie"
         if self.try_fast(text):
             return
-        threading.Thread(target=self.respond, daemon=True).start()
+        self.enqueue_turn(UserTurn(text, route, None, [], line.t))
 
-    def respond(self):
-        if not self.busy.acquire(blocking=False):
-            self.pending = True  # już myśli — odpowie na to zaraz po skończeniu poprzedniego
-            events.bus.emit("respond_queued", why="Claude już myśli albo asystent mówi — odpowie po skończeniu")
-            return
-        try:
-            self.pending = True
-            rounds = 0
-            while self.pending:
-                self.pending = False
-                rounds += 1
-                time.sleep(0.1)  # daj szansę dokończyć zdanie, jeśli było rozbite na dwa segmenty
-                self.answer_streaming(rounds)
-                while self.operator_task and not self.interrupted:
-                    task, self.operator_task = self.operator_task, None
-                    self.operate(task)
-        finally:
-            self.busy.release()
+    def enqueue_turn(self, turn):
+        self.turns.put(turn)
+        if self.busy.locked() or self.barge_active:
+            events.bus.emit("respond_queued", why="wypowiedź w kolejce")
 
-    def answer_streaming(self, rounds: int, session=None, prompt: str | None = None):
+    def response_loop(self):
+        while True:
+            turn = self.turns.get()
+            try:
+                with self.busy:
+                    self.answer_streaming(1, turn=turn)
+                    while self.operator_task and not self.interrupted:
+                        task, self.operator_task = self.operator_task, None
+                        self.operate(task)
+            except Exception as exc:
+                events.bus.emit("error", msg=f"odpowiedź: {exc}")
+            finally:
+                self.turns.task_done()
+
+    def playback_loop(self):
+        while True:
+            audio = self.audio_replies.get()
+            try:
+                self.say_stream(queue_iter(audio.sentences), chat_t=audio.chat_t, audio=audio)
+            except Exception as exc:
+                events.bus.emit("error", msg=f"odczyt odpowiedzi: {exc}")
+            finally:
+                audio.done.set()
+                self.audio_replies.task_done()
+
+    def answer_streaming(self, rounds: int, session=None, prompt: str | None = None, turn=None):
         """Claude pisze -> ReplyStream tnie na zdania -> kolejka -> mowa. Pierwsze zdanie leci
         do syntezy, zanim Claude skończy pisać resztę. `session`/`prompt` — np. operator pulpitu."""
         events.bus.emit("brain_start", round=rounds)
         self.t_brain = time.perf_counter()
         # ślad opóźnień tylko dla odpowiedzi na wypowiedź (nie operator / przypomnienie / runda 2)
-        tr = getattr(self, "trace", None) if session is None and prompt is None and rounds == 1 else None
-        self.trace = None
+        tr = turn.trace if turn else None
         if tr is not None:
             tr["brain_at"] = time.time()
             try:
@@ -990,43 +1019,50 @@ class Assistant:
         self.cur_trace = tr
         if prompt is None:
             sit = self.situations.get()
-            prompt = brain.build_prompt(self.store, DATA, getattr(self, "route", None),
-                                        sit.describe() if sit else None)
-        sentences: queue.Queue = queue.Queue()
-        stream = brain.ReplyStream(on_sentence=sentences.put, on_tag=self.handle_tag)
+            prompt = brain.build_prompt(self.store, DATA, turn.route if turn else getattr(self, "route", None),
+                                        sit.describe() if sit else None, through=turn.timestamp if turn else None)
+        if turn:
+            prompt += f"\nBieżąca wypowiedź z kolejki, na którą teraz odpowiadasz: {turn.text}"
+        audio = ReplyAudio(trace=tr, brain_start=self.t_brain)
+        stream = brain.ReplyStream(on_sentence=audio.sentences.put, on_tag=self.handle_tag)
+        reply_t = audio.chat_t
+        self.audio_replies.put(audio)
+        with self.generation_lock:
+            self.generating_audio = audio
+            self.active_session = session or self.session
         self.interrupted = None
-        self.reply_sentences = stream.spoken   # cała odpowiedź (też niewypowiedziana) — do filtra echa
-        reply_t = time.time()
-        speaker = threading.Thread(target=self.say_stream, args=(queue_iter(sentences),), kwargs={"chat_t": reply_t}, daemon=True, name="speaker")
-        speaker.start()
-        info: dict
         try:
-            sess = self.active_session = session or self.session
-            info = sess.ask_stream(prompt, stream.feed)
-            info["mode"] = "sesja"
-            if info["is_error"] and not stream.spoken and not self.interrupted:
-                raise RuntimeError(f"Claude zwrócił błąd ({info['subtype']}): {info['text'][:200]}")
-        except Exception as e:
-            log("💥", f"Sesja Claude'a: {e}")
-            events.bus.emit("error", msg=f"sesja Claude'a: {e}")
-            if stream.spoken or stream.silent or session is not None:
-                info = {"text": " ".join(stream.spoken), "error": repr(e), "mode": "sesja (przerwana)", "secs": None}
-            else:   # zapas: stary, jednorazowy claude -p
-                dbg: dict = {}
-                try:
-                    reply, dt = brain.ask(self.store, DATA, debug=dbg)
-                except Exception as e2:
-                    reply, dt, dbg = "", 0.0, {"error": repr(e2)}
-                stream.feed(reply)
-                info = {**dbg, "text": reply, "secs": round(dt, 2), "mode": "jednorazowy (zapas)", "error": repr(e)}
-        stream.close()
-        sentences.put(None)
+            info: dict
+            try:
+                sess = session or self.session
+                info = sess.ask_stream(prompt, stream.feed)
+                info["mode"] = "sesja"
+                if info["is_error"] and not stream.spoken and not self.interrupted:
+                    raise RuntimeError(f"Claude zwrócił błąd ({info['subtype']}): {info['text'][:200]}")
+            except Exception as e:
+                log("💥", f"Sesja Claude'a: {e}")
+                events.bus.emit("error", msg=f"sesja Claude'a: {e}")
+                if stream.spoken or stream.silent or audio.stopped.is_set() or session is not None:
+                    info = {"text": " ".join(stream.spoken), "error": repr(e), "mode": "sesja (przerwana)", "secs": None}
+                else:   # zapas: stary, jednorazowy claude -p
+                    dbg: dict = {}
+                    try:
+                        reply, dt = brain.ask(self.store, DATA, debug=dbg)
+                    except Exception as e2:
+                        reply, dt, dbg = "", 0.0, {"error": repr(e2)}
+                    stream.feed(reply)
+                    info = {**dbg, "text": reply, "secs": round(dt, 2), "mode": "jednorazowy (zapas)", "error": repr(e)}
+            stream.close()
+        finally:
+            audio.sentences.put(None)
+            with self.generation_lock:
+                self.generating_audio = None
         events.bus.emit("brain_debug", round=rounds, prompt=prompt, stdout=info.get("text", ""),
                         returncode=0 if not info.get("error") else 1, name=gate.ASSISTANT_NAME,
                         **{k: v for k, v in info.items() if k not in ("text", "streamed", "stdout", "prompt", "name")})
-        if self.interrupted:
-            speaker.join()
-        spoken = " ".join(self.played) if self.interrupted else " ".join(stream.spoken)
+        if audio.stopped.is_set():
+            audio.done.wait()
+        spoken = " ".join(audio.played) if audio.stopped.is_set() else " ".join(stream.spoken)
         secs = info.get("secs") or round(time.perf_counter() - self.t_brain, 2)
         events.bus.emit("brain_end", reply="" if stream.silent else spoken, silent=stream.silent or not spoken, secs=secs)
         if tr is not None:
@@ -1035,30 +1071,30 @@ class Assistant:
             except Exception as e:  # noqa: BLE001 — debug nie może zepsuć odpowiedzi
                 log("⚠️", f"pomiar opóźnień: {type(e).__name__}: {e}")
         self.cur_trace = None
-        if self.interrupted:
+        if audio.stopped.is_set():
             # Claude ma wiedzieć, że go uciszono — inaczej przy następnym pytaniu dokończy wykład
             log("🤖", f"{spoken} [przerwane]   (Claude: pierwsze słowo {info.get('ttft_s')} s)")
             self.store.add(f"{spoken} [przerwane przez człowieka]".strip(), who="asystent", t=reply_t)
-            self.mark_answered()
         elif stream.silent:
-            self.to_mark = []
             log("🤐", f"Claude uznał, że to nie do niego ({secs} s)")
             # gdyby człowiek zaraz dodał „Wigner, to do ciebie” — mózg dostanie to zdanie z powrotem
-            if getattr(self, "heard", None):
-                self.missed = getattr(self, "missed", []) + [self.heard]
-                self.heard = None
+            if turn:
+                self.missed = getattr(self, "missed", []) + [(turn.timestamp, turn.text)]
         elif spoken:
             u = info.get("usage") or {}
             fresh, hit, made = u.get("input_tokens", 0), u.get("cache_read_input_tokens", 0), u.get("cache_creation_input_tokens", 0)
             cache = f", cache {hit / max(1, fresh + hit + made):.0%} z {fresh + hit + made} tok." if (fresh or hit or made) else ""
             log("🤖", f"{spoken}   (Claude: pierwsze słowo {info.get('ttft_s')} s, całość {secs} s, {info.get('mode')}{cache})")
             self.store.add(spoken, who="asystent", t=reply_t)
-            self.mark_answered()
-        speaker.join()
+        if turn and (spoken or audio.stopped.is_set()):
+            for line in turn.marks:
+                self.store.mark_to_me(line.t)
+        if not turn or self.operator_task:
+            audio.done.wait()
 
-    def try_fast(self, text: str) -> bool:
+    def try_fast(self, text: str, tr: dict | None = None) -> bool:
         """Szybka komenda zamiast mózgu? Tylko gdy włączone, mózg nic nie robi, a zdanie to SAMA komenda."""
-        if not self.fast_on or self.busy.locked():
+        if not self.fast_on or self.busy.locked() or self.barge_active or self.audio_replies.unfinished_tasks or self.turns.unfinished_tasks:
             return False
         t0 = time.perf_counter()
         f = fast.match(text, gate.ASSISTANT_NAME)
@@ -1071,19 +1107,21 @@ class Assistant:
                 self.hue.resolve(f.args["target"])   # nieznany pokój → niech mózg dopyta
             except Exception:
                 return False
-        tr = getattr(self, "trace", None)
-        self.trace = None
+        if not self.busy.acquire(blocking=False):
+            return False
         if tr is not None:
             tr.update(fast=f.what, fast_s=time.perf_counter() - t0)
         log("⚡", f"szybka komenda: {f.what} — „{f.say}”")
         events.bus.emit("fast", what=f.what, say=f.say, kind=f.kind)
-        threading.Thread(target=self.run_fast, args=(f, tr), daemon=True, name="fast").start()
+        try:
+            threading.Thread(target=self.run_fast, args=(f, tr), daemon=True, name="fast").start()
+        except RuntimeError:
+            self.busy.release()
+            raise
         return True
 
     def run_fast(self, f, tr: dict | None):
         """Akcja w tle i od razu „Już gaszę.” — mówimy, zanim mostek odpowie."""
-        if not self.busy.acquire(blocking=False):
-            return
         try:
             if tr is not None:
                 tr["brain_at"] = time.time()
@@ -1336,7 +1374,7 @@ class Assistant:
             events.bus.emit("warm", what="mózg", why=why)
             sess._refresh()
 
-    def say_stream(self, sentences, always: bool = False, chat_t: float | None = None):
+    def say_stream(self, sentences, always: bool = False, chat_t: float | None = None, audio=None):
         """Mówi zdania z iteratora (może się jeszcze zapełniać). Nic nie robi, jeśli nic nie przyjdzie.
         Głos wyłączony (tray / preferencje): te same zdania lecą tylko jako napisy pod chmurą.
         `always` = mów mimo to (dzwonek przypomnienia nie może być cichy)."""
@@ -1369,9 +1407,9 @@ class Assistant:
 
         barge = not self.args.no_barge_in
         with self.tts_lock:
-            self.stop_speaking.clear()
-            self.interrupted = None
-            self.played = []
+            self.stop_speaking = audio.stopped if audio else threading.Event()
+            self.playing_audio = audio
+            self.played = audio.played if audio else []
             spoken = self.played
             if barge:
                 self.start_barge()   # mikrofon dalej słucha — „dobra, dość” przerywa
@@ -1383,12 +1421,13 @@ class Assistant:
                 spoken.append(s)
                 events.bus.emit("tts_text", text=" ".join(spoken))   # napisy rosną zdanie po zdaniu
                 if len(spoken) == 1:
-                    if (ct := getattr(self, "cur_trace", None)) is not None:
+                    ct = audio.trace if audio else getattr(self, "cur_trace", None)
+                    if ct is not None:
                         ct.setdefault("audio_at", time.time())
                     now = time.perf_counter()
                     events.bus.emit("tts_first_audio",
-                                    since_brain_start_s=round(now - getattr(self, "t_brain", now), 2),
-                                    since_speech_end_s=round(time.time() - getattr(self, "heard_at", time.time()), 2))
+                                    since_brain_start_s=round(now - (audio.brain_start if audio else getattr(self, "t_brain", now)), 2),
+                                    since_speech_end_s=round(time.time() - (ct["heard"] if ct else getattr(self, "heard_at", time.time())), 2))
             try:
                 self.speak(chain(), on_play)
             finally:
@@ -1398,28 +1437,19 @@ class Assistant:
                 self.last_spoke_end = time.time()   # od teraz okno rozmowy (FOLLOWUP_S)
                 self.last_reply = " ".join(spoken)[-200:]
                 # krótki „ogon”: pogłos ostatniego słowa nie może odpalić nowej wypowiedzi
-                self.mute_until = time.time() + (0.0 if self.interrupted or self.handoff else 0.4)
+                self.playing_audio = None
+                self.echo_until = time.time() + 0.4
+                self.mute_until = 0.0 if barge else time.time() + 0.4
 
     # --- przerywanie w trakcie mówienia (barge-in)
     def start_barge(self):
         self.barge_ring.clear()
         self.barge_active = True
-        threading.Thread(target=self.barge_loop, daemon=True, name="barge-in").start()
+        threading.Thread(target=self.barge_loop, args=(self.played,), daemon=True, name="barge-in").start()
 
     def stop_barge(self):
-        """Koniec mówienia. Jeśli w ostatniej chwili ktoś zaczął mówić (np. kontynuację, zanim asystent
-        skończył), oddajemy te ~2 s normalnemu słuchaniu jako początek wypowiedzi — inaczej ginęła."""
         self.barge_active = False
-        chunks = list(self.barge_ring)
         self.barge_ring.clear()
-        self.handoff = None
-        tail = chunks[-int(1.0 * SR / CHUNK):]
-        if tail:
-            rms = float(np.sqrt(np.mean(np.concatenate([speech for speech, _ in tail]) ** 2)))
-            if rms >= BARGE_MIN_RMS * 1.5:
-                self.handoff = chunks[-int(2.0 * SR / CHUNK):]
-                events.bus.emit("barge_handoff", secs=round(len(self.handoff) * CHUNK / SR, 2), rms=round(rms, 4))
-        self.reset_segmenter = True   # po mówieniu normalne słuchanie od czystej karty
 
     def queue_barge_review(self, sampled, audio, heard, spoken, interrupted):
         try:
@@ -1466,10 +1496,10 @@ class Assistant:
                     result["error"] = str(exc)
                 events.bus.emit("barge_review", **result)
 
-    def barge_loop(self):
+    def barge_loop(self, played):
         """Co ~0,7 s Whisper słucha ostatnich ~2,5 s. Słowa, które asystent właśnie mówi, to echo
         z głośników — odrzucamy. Jeśli w reszcie jest słowo-stop albo imię asystenta: przerywamy."""
-        while self.barge_active and not self.stop_speaking.is_set():
+        while self.barge_active and self.played is played and not self.stop_speaking.is_set():
             time.sleep(0.7)
             chunks = list(self.barge_ring)
             if len(chunks) < 25 or not self.barge_active:
@@ -1484,17 +1514,17 @@ class Assistant:
             with self.asr_lock:
                 segs, _ = self.whisper.transcribe(audio, language="pl", beam_size=1, condition_on_previous_text=False)
                 heard = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.7).strip()
-            if not heard or not self.barge_active:
+            if not heard or not self.barge_active or self.played is not played:
                 continue
             if any(h in heard.lower() for h in HALLUCINATIONS):   # „Dziękuję za oglądanie” z szumu
                 events.bus.emit("barge_check", heard=heard, own=[], hit=None, rms=round(rms, 4), why="halucynacja Whispera")
                 self.queue_barge_review(sampled, audio, heard, spoken, False)
                 continue
-            echo = set(norm_words(" ".join(self.played + list(self.reply_sentences))))
+            echo = set(norm_words(" ".join(played)))
             own = [w for w in norm_words(heard) if w not in echo]
             name = norm_words(gate.ASSISTANT_NAME)
             hit = next((w for w in own if w in STOP_WORDS), None)
-            if hit is None and name and name[0] in own:
+            if hit is None and name and own == name:
                 hit = name[0]
             if (hit is None and 0 < len(own) <= 3 and own[0] in SOFT_STOP_WORDS
                     and all(w in SOFT_STOP_WORDS or w in {"dzieki", "dziekuje"} for w in own[1:])):
@@ -1511,9 +1541,11 @@ class Assistant:
         """Natychmiast: cisza w głośniku, porzucamy resztę zdań, przerywamy Claude'a."""
         if self.stop_speaking.is_set():
             return
-        self.interrupted = why
         self.stop_speaking.set()
-        getattr(self, "active_session", self.session).interrupt()
+        with self.generation_lock:
+            if self.playing_audio is not None and self.playing_audio is self.generating_audio:
+                self.interrupted = why
+                self.active_session.interrupt()
         log("✋", f"Przerwane: {why}")
         events.bus.emit("interrupted", why=why, played=" ".join(self.played))
 
@@ -2067,7 +2099,10 @@ class Assistant:
         pipeline = MicPipeline(rate, self.mic_settings)
 
         def cb(indata, frames, t, status):
-            self.audio_q.put((pipeline, indata.copy()))
+            captured = time.time()
+            played = self.played
+            reference = (played, len(played)) if self.barge_active or captured < self.echo_until else None
+            self.audio_q.put((pipeline, indata.copy(), reference, captured < self.mute_until))
 
         with self.mic_lock:
             new = sd.InputStream(device=device, channels=channels, samplerate=rate, blocksize=0,
@@ -2401,6 +2436,8 @@ class Assistant:
 
         threading.Thread(target=feeder, daemon=True).start()
         self.segmenter()
+        self.turns.join()
+        self.audio_replies.join()
         while self.busy.locked() or getattr(self, "tagging", False):   # poczekaj na ostatnią odpowiedź i tagowanie w tle
             time.sleep(0.2)
         time.sleep(1)

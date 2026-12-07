@@ -363,7 +363,7 @@ fn bubble(ui: &mut egui::Ui, text: &str, label: Option<(&str, Color32)>, fill: C
         p.galley(pos2(rect.min.x + pad.x, y), g, look::DIM);
         y += lab_h;
     }
-    p.galley(pos2(rect.min.x + pad.x, y), galley.clone(), look::TEXT);
+    let text_rect = Rect::from_min_size(pos2(rect.min.x + pad.x, y), galley.size());
     if extra_dots {
         // „pisze dalej”: kursor
         let end = galley.rect.max;
@@ -377,7 +377,20 @@ fn bubble(ui: &mut egui::Ui, text: &str, label: Option<(&str, Color32)>, fill: C
         let hit = Rect::from_center_size(c, vec2(16.0, 16.0));
         ui.interact(hit, ui.scope_id().with(("chat_tip", rect.min.y as i64)), Sense::hover()).on_hover_text(tip);
     }
-    resp
+    let background = ui.interact(rect, resp.id.with("message"), Sense::click());
+    let selection = ui.place(text_rect, egui::Label::new(galley).selectable(true));
+    let message = selection.union(background);
+    copy_menu(&message, text);
+    message
+}
+
+fn copy_menu(response: &egui::Response, text: &str) {
+    response.context_menu(|ui| {
+        if ui.button("Kopiuj całą wiadomość").clicked() {
+            ui.ctx().copy_text(text.to_owned());
+            ui.close();
+        }
+    });
 }
 
 impl State {
@@ -515,8 +528,21 @@ impl State {
         ui.add_space(10.0);
 
         // ---- treść
-        let footer_h = 58.0;
-        let body_h = (ui.available_height() - footer_h).max(60.0);
+        let font = FontId::proportional(14.0);
+        let spacing = ui.spacing().item_spacing;
+        let edit_frame = egui::Frame::new()
+            .fill(look::FIELD)
+            .stroke(Stroke::new(1.0, Color32::from_rgb(42, 51, 80)))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin { left: 12, right: 8, top: 8, bottom: 8 });
+        let margin = edit_frame.total_margin().sum();
+        // Dwa przyciski po 30 px, wysyłka 34 px i trzy odstępy w wierszu.
+        let edit_width = (ui.available_width() - 94.0 - 3.0 * spacing.x - margin.x).max(1.0);
+        let line_h = ui.fonts_mut(|f| f.row_height(&font));
+        let text_h = ui.painter().layout(self.chat.input.clone(), font.clone(), look::TEXT, edit_width).size().y;
+        let edit_height = text_h.max(line_h).min((ui.available_height() * 0.4).clamp(line_h, 6.0 * line_h));
+        let row_height = (edit_height + margin.y).max(34.0);
+        let body_h = (ui.available_height() - row_height - 10.0 - 2.0 * spacing.y).max(1.0);
         ui.allocate_ui(vec2(ui.available_width(), body_h), |ui| {
             ui.set_min_height(body_h);
             self.chat_talk(ui);
@@ -539,31 +565,31 @@ impl State {
                     self.send(Command::SetChatMic { armed: !armed }, if armed { "anulowano nasłuch" } else { "powiedz do Wignera" });
                 }
             });
-            let w = ui.available_width() - 40.0;
-            let frame = egui::Frame::new()
-                .fill(look::FIELD)
-                .stroke(Stroke::new(1.0, Color32::from_rgb(42, 51, 80)))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin { left: 12, right: 8, top: 8, bottom: 8 });
-            frame.show(ui, |ui| {
-                let te = egui::TextEdit::multiline(&mut self.chat.input)
-                    .id_salt("chat_input")
-                    .frame(egui::Frame::new())
-                    .font(FontId::proportional(14.0))
-                    .text_color(look::TEXT)
-                    .desired_rows(1)
-                    .desired_width(w - 22.0)
-                    .return_key(Some(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::Enter)))
-                    .hint_text(egui::RichText::new("Napisz do Wignera…").color(look::FAINT))
-                    .margin(Margin::ZERO);
-                let resp = ui.add(te);
-                if self.chat.want_focus {
-                    resp.request_focus();
-                    self.chat.want_focus = false;
-                }
-                if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
-                    self.chat_send();
-                }
+            edit_frame.show(ui, |ui| {
+                ui.allocate_ui_with_layout(vec2(edit_width, edit_height), Layout::top_down(Align::Min), |ui| {
+                    egui::ScrollArea::vertical().id_salt("chat_input_scroll")
+                        .auto_shrink([false, false]).min_scrolled_height(0.0).max_height(edit_height)
+                        .show(ui, |ui| {
+                            let te = egui::TextEdit::multiline(&mut self.chat.input)
+                                .id_salt("chat_input")
+                                .frame(egui::Frame::new())
+                                .font(font)
+                                .text_color(look::TEXT)
+                                .desired_rows(1)
+                                .desired_width(ui.available_width())
+                                .return_key(Some(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::Enter)))
+                                .hint_text(egui::RichText::new("Napisz do Wignera…").color(look::FAINT))
+                                .margin(Margin::ZERO);
+                            let resp = ui.add(te);
+                            if self.chat.want_focus {
+                                resp.request_focus();
+                                self.chat.want_focus = false;
+                            }
+                            if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
+                                self.chat_send();
+                            }
+                        });
+                });
             });
             let empty = self.chat.input.trim().is_empty();
             let (r, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
@@ -715,7 +741,7 @@ impl State {
                         }
                         job.append(&l.text, 0.0, f(look::FAINT));
                         job.wrap.max_width = ui.available_width();
-                        ui.label(job);
+                        copy_menu(&ui.add(egui::Label::new(job).selectable(true)), &l.text);
                     }
                 });
         }
@@ -736,6 +762,31 @@ fn short_name(who: &str) -> Option<String> {
 #[cfg(test)]
 mod chat_reply_tests {
     use super::*;
+
+    #[test]
+    fn double_click_copies_only_the_selected_word() {
+        let ctx = egui::Context::default();
+        let mut word = egui::Pos2::ZERO;
+        let mut frame = |time, events| {
+            let input = egui::RawInput { time: Some(time), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let response = bubble(ui, "jeden dwa trzy", None, WIG_BG, WIG_LINE, false, None, false);
+                let prefix = ui.painter().layout_no_wrap("jeden d".into(), FontId::proportional(14.0), look::TEXT);
+                word = pos2(response.rect.left() + 12.0 + prefix.size().x, response.rect.center().y);
+            });
+            out.textures_delta.clear();
+            (word, out.platform_output.commands)
+        };
+        let (pos, _) = frame(0.0, vec![]);
+        for (index, pressed) in [true, false, true, false].into_iter().enumerate() {
+            frame(0.05 * (index + 1) as f64, vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+            ]);
+        }
+        let (_, commands) = frame(0.25, vec![egui::Event::Copy]);
+        assert!(commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(t) if t == "dwa")));
+    }
 
     #[test]
     fn history_replaces_partial_speech_only_for_the_same_reply() {
