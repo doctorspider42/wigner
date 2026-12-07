@@ -380,14 +380,67 @@ fn bubble(ui: &mut egui::Ui, text: &str, label: Option<(&str, Color32)>, fill: C
     let background = ui.interact(rect, resp.id.with("message"), Sense::click());
     let selection = ui.place(text_rect, egui::Label::new(galley).selectable(true));
     let message = selection.union(background);
-    copy_menu(&message, text);
+    copy_menu(&message);
     message
 }
 
-fn copy_menu(response: &egui::Response, text: &str) {
+// A secondary press can move egui's label cursor. Keep the settled selection
+// for the popup before that press, including selections spanning several labels.
+#[derive(Default)]
+struct ChatSelection {
+    viewport: Option<ViewportId>,
+    selecting: bool,
+    selected: String,
+    menu_text: String,
+}
+
+impl egui::Plugin for ChatSelection {
+    fn debug_name(&self) -> &'static str { "ChatSelection" }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        if self.viewport != Some(ui.ctx().viewport_id()) { return; }
+        ui.input(|i| {
+            if i.pointer.secondary_pressed() {
+                self.menu_text.clone_from(&self.selected);
+                self.selecting = false;
+            }
+            if i.pointer.primary_pressed() || i.key_pressed(egui::Key::Escape) {
+                self.selected.clear();
+                self.selecting = false;
+            }
+            if i.pointer.is_decidedly_dragging() && i.pointer.primary_down()
+                || (i.pointer.primary_released() && !i.pointer.primary_clicked())
+                || i.pointer.button_double_clicked(egui::PointerButton::Primary)
+                || i.pointer.button_triple_clicked(egui::PointerButton::Primary)
+                || i.modifiers.shift
+            {
+                self.selecting = true;
+            }
+        });
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        if self.viewport != Some(ui.ctx().viewport_id()) { return; }
+        if !ui.ctx().plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection() {
+            self.selected.clear();
+        } else if self.selecting {
+            ui.ctx().output(|o| {
+                for cmd in &o.commands {
+                    if let egui::OutputCommand::TextSelectionSettled(text) = cmd {
+                        self.selected.clone_from(text);
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn copy_menu(response: &egui::Response) {
     response.context_menu(|ui| {
-        if ui.button("Kopiuj całą wiadomość").clicked() {
-            ui.ctx().copy_text(text.to_owned());
+        let selection = ui.ctx().plugin::<ChatSelection>();
+        let text = selection.lock().menu_text.clone();
+        if ui.add_enabled(!text.is_empty(), egui::Button::new("Kopiuj")).clicked() {
+            ui.ctx().copy_text(text);
             ui.close();
         }
     });
@@ -603,6 +656,7 @@ impl State {
 
     /// Wątek: bąbelki + zwinięta rozmowa w pokoju + na żywo „myśli” / „mówi”; u góry doczytywanie.
     fn chat_talk(&mut self, ui: &mut egui::Ui) {
+        ui.ctx().plugin_or_default::<ChatSelection>().lock().viewport = Some(ui.ctx().viewport_id());
         // pożyczamy linie na czas rysowania (bez klonowania całej historii co klatkę)
         let all_items = std::mem::take(&mut self.model.chat);
         // na żywo przychodzi wszystko — bez „pokaż wszystko” gadanie w pokoju nie wchodzi do wątku
@@ -741,7 +795,7 @@ impl State {
                         }
                         job.append(&l.text, 0.0, f(look::FAINT));
                         job.wrap.max_width = ui.available_width();
-                        copy_menu(&ui.add(egui::Label::new(job).selectable(true)), &l.text);
+                        copy_menu(&ui.add(egui::Label::new(job).selectable(true)));
                     }
                 });
         }
@@ -766,6 +820,7 @@ mod chat_reply_tests {
     #[test]
     fn double_click_copies_only_the_selected_word() {
         let ctx = egui::Context::default();
+        ctx.add_plugin(ChatSelection { viewport: Some(ctx.viewport_id()), ..Default::default() });
         let mut word = egui::Pos2::ZERO;
         let mut frame = |time, events| {
             let input = egui::RawInput { time: Some(time), events, ..Default::default() };
@@ -785,6 +840,17 @@ mod chat_reply_tests {
             ]);
         }
         let (_, commands) = frame(0.25, vec![egui::Event::Copy]);
+        assert!(commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(t) if t == "dwa")));
+        let mouse = |pos, button, pressed| vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE },
+        ];
+        frame(0.35, mouse(pos, egui::PointerButton::Secondary, true));
+        frame(0.40, mouse(pos, egui::PointerButton::Secondary, false));
+        frame(0.45, vec![]);
+        let item = pos + vec2(20.0, 12.0);
+        frame(0.50, mouse(item, egui::PointerButton::Primary, true));
+        let (_, commands) = frame(0.55, mouse(item, egui::PointerButton::Primary, false));
         assert!(commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(t) if t == "dwa")));
     }
 

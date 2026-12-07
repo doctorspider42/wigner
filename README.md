@@ -225,7 +225,7 @@ Czasem gadać się nie da (dziecko śpi, open space, call), a czasem chcesz zoba
 - **Pisanie:** `Enter` wysyła, `Shift+Enter` to nowa linia. Tekst idzie do mózgu **bez bramki**, jak „Wigner, …”, a mózg widzi go jako `CZŁOWIEK (napisał w czacie)`. Szybkie komendy („zgaś światło”) działają tak samo jak głosem.
 - **🔊 / 🔇** obok pola to ten sam przełącznik co „Odpowiadaj głosem” w trayu: wyłączony = odpowiedź tylko na ekranie.
 
-Zaznacz fragment wiadomości myszą albo kliknij słowo dwukrotnie i naciśnij **Ctrl+C**. Cały dymek skopiujesz przez **prawy przycisk → Kopiuj całą wiadomość**.
+Zaznacz fragment wiadomości myszą albo kliknij słowo dwukrotnie. Prawy klik → **Kopiuj** lub **Ctrl+C** skopiuje zaznaczony tekst.
 
 Pod spodem: komendy `chat_send` / `chat_history` i zdarzenia `chat_line`, `chat_mark`, `chat_history` na tej samej szynie co reszta ([protokół](#protokół-zdarzeń)). Projekt powstał najpierw na kanwie, jak preferencje. Zrzut bez otwierania okna na pulpicie: `WIGNER_CHAT=1 wigner-widget --screenshot plik.pam`.
 
