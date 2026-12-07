@@ -266,6 +266,7 @@ pub enum Command {
     Shutdown,
     /// Wiadomość wpisana w czacie (bez bramki, jak „Wigner, …”).
     ChatSend { text: String },
+    SetChatMic { armed: bool },
     /// Poproś o stronę historii z bufora: `limit` linii starszych niż `before` (brak = najnowsze).
     /// `all` = też rozmowa w pokoju (domyślnie tylko to, co do asystenta, i jego odpowiedzi).
     /// Odpowiedź: `chat_history`.
@@ -337,7 +338,7 @@ pub enum EventKind {
     },
     Burp { score: f32 },
     SoundDetected { label: String, score: f32, caption: Option<String>, #[serde(default)] inline: bool },
-    TtsStart { text: String },
+    TtsStart { text: String, chat_t: Option<f64> },
     /// Odpowiedź strumieniem: to, co asystent już powiedział (rośnie zdanie po zdaniu).
     TtsText { text: String },
     TtsEnd,
@@ -376,6 +377,7 @@ pub enum EventKind {
     OverlayConfig { enabled: bool },
     /// Czy Wigner odpowiada głosem (sticky).
     VoiceRepliesConfig { enabled: bool },
+    ChatMic { armed: bool },
     /// Uprawnienia mózgu (sticky).
     BrainPerms {
         web: bool,
@@ -399,10 +401,8 @@ pub enum EventKind {
         /// Napis reguły „zawsze” albo brak, gdy byłaby za szeroka.
         #[serde(default)]
         always: Option<String>,
-        #[serde(default)]
-        timeout_s: f32,
     },
-    /// Prośba rozstrzygnięta (klik, głos, reguła albo czas minął).
+    /// Prośba rozstrzygnięta (klik, głos, reguła albo anulowanie).
     PermDone {
         id: String,
         #[serde(default)]
@@ -536,6 +536,7 @@ impl EventKind {
             EventKind::Latency { .. } => "latency",
             EventKind::FastConfig { .. } => "fast_config",
             EventKind::OverlayConfig { .. } => "overlay_config",
+            EventKind::ChatMic { .. } => "chat_mic",
             EventKind::VoiceRepliesConfig { .. } => "voice_replies_config",
             EventKind::OperatorConfig { .. } => "operator_config",
             EventKind::BrainPerms { .. } => "brain_perms",

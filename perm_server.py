@@ -3,7 +3,7 @@
 Claude Code woła go przed każdym narzędziem spoza listy automatycznie dozwolonych (Bash, Write, Edit…).
 Pytamy człowieka przez asystenta: wysyłamy {"cmd": "perm_ask", …} na szynę zdarzeń (127.0.0.1:47800),
 asystent pokazuje okienko w widgecie i pyta głosem, a my czekamy na zdarzenie `perm_done` z naszym id.
-Brak odpowiedzi w PERM_TIMEOUT_S, brak asystenta albo błąd = odmowa. Nigdy nie zgadzamy się sami.
+Czekamy do decyzji lub anulowania. Utrata połączenia oznacza odmowę. Nigdy nie zgadzamy się sami.
 
 Odpowiedź dla Claude Code (tekst JSON): {"behavior": "allow", "updatedInput": …} albo {"behavior": "deny", "message": …}.
 """
@@ -13,11 +13,12 @@ import json
 import os
 import socket
 import sys
+import threading
 import time
 import uuid
 
 BUS = ("127.0.0.1", int(os.environ.get("WIGNER_BUS_PORT", "47800")))
-PERM_TIMEOUT_S = 75   # asystent sam zamyka prośbę po 60 s; tu tylko zapas na wypadek jego śmierci
+
 
 TOOL = {
     "name": "pytaj",
@@ -32,7 +33,7 @@ def deny(msg: str) -> dict:
     return {"behavior": "deny", "message": msg}
 
 
-def ask(tool: str, inp: dict) -> dict:
+def ask(tool: str, inp: dict, cancelled: threading.Event, progress) -> dict:
     rid = uuid.uuid4().hex[:12]
     try:
         s = socket.create_connection(BUS, timeout=3)
@@ -41,8 +42,12 @@ def ask(tool: str, inp: dict) -> dict:
     s.settimeout(1.0)
     try:
         s.sendall((json.dumps({"cmd": "perm_ask", "id": rid, "tool": tool, "input": inp}, ensure_ascii=False) + "\n").encode())
-        buf, end = b"", time.time() + PERM_TIMEOUT_S
-        while time.time() < end:
+        buf = b""
+        heartbeat = time.monotonic()
+        while not cancelled.is_set():
+            if time.monotonic() - heartbeat >= 10:
+                progress()
+                heartbeat = time.monotonic()
             try:
                 chunk = s.recv(65536)
             except socket.timeout:
@@ -62,7 +67,7 @@ def ask(tool: str, inp: dict) -> dict:
                     if ev.get("decision") in ("allow", "always"):
                         return {"behavior": "allow", "updatedInput": inp}
                     return deny(ev.get("message") or "Człowiek nie zgodził się na to. Nie próbuj obejść — zapytaj, co zrobić inaczej.")
-        return deny("Brak odpowiedzi człowieka — nie robię tego.")
+        return deny("Anulowano żądanie lub utracono połączenie z asystentem.")
     finally:
         s.close()
 
@@ -71,11 +76,39 @@ def serve():
     stdin = open(sys.stdin.fileno(), encoding="utf-8", closefd=False)
     out = open(sys.stdout.fileno(), "w", encoding="utf-8", closefd=False, buffering=1)
 
+    write_lock = threading.Lock()
+    pending = {}
+
+    def send(msg):
+        with write_lock:
+            out.write(json.dumps(msg, ensure_ascii=False) + "\n")
+            out.flush()
+
     def reply(mid, result=None, error=None):
         msg = {"jsonrpc": "2.0", "id": mid}
         msg.update({"error": error} if error else {"result": result})
-        out.write(json.dumps(msg, ensure_ascii=False) + "\n")
-        out.flush()
+        send(msg)
+
+    def wait_for_answer(mid, params, cancelled):
+        token = (params.get("_meta") or {}).get("progressToken")
+        count = 0
+
+        def progress():
+            nonlocal count
+            count += 1
+            if token is not None:
+                send({"jsonrpc": "2.0", "method": "notifications/progress",
+                      "params": {"progressToken": token, "progress": count, "message": "Czekam na decyzję"}})
+
+        try:
+            a = params.get("arguments") or {}
+            res = ask(str(a.get("tool_name") or "?"), a.get("input") or {}, cancelled, progress)
+        except Exception as e:
+            res = deny(f"błąd zgody: {e}")
+        finally:
+            pending.pop(mid, None)
+        if not cancelled.is_set():
+            reply(mid, {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}]})
 
     for line in stdin:
         try:
@@ -83,6 +116,10 @@ def serve():
         except ValueError:
             continue
         mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+        if method == "notifications/cancelled":
+            if event := pending.get(params.get("requestId")):
+                event.set()
+            continue
         if mid is None:
             continue
         try:
@@ -92,9 +129,8 @@ def serve():
             elif method == "tools/list":
                 reply(mid, {"tools": [TOOL]})
             elif method == "tools/call":
-                a = params.get("arguments") or {}
-                res = ask(str(a.get("tool_name") or "?"), a.get("input") or {})
-                reply(mid, {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}]})
+                cancelled = pending[mid] = threading.Event()
+                threading.Thread(target=wait_for_answer, args=(mid, params, cancelled), daemon=True).start()
             elif method == "ping":
                 reply(mid, {})
             else:

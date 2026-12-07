@@ -23,7 +23,7 @@ VERSION = "wigner-events/1"
 BACKLOG = 500
 NOISY = {"level", "voice"}  # nie trzymamy w powtórce — byłby to tylko szum
 SAMPLED = {"level": 1.0, "voice": 0.5}  # do pliku sesji: najwyżej raz na tyle sekund
-STICKY = {"watchers", "devices", "name", "brain_config", "voice_config", "reminders", "mcp", "fast_config", "overlay_config", "voice_replies_config", "operator_config", "brain_perms", "situation", "profile", "speakers"}  # ostatnia wersja zawsze leci nowemu klientowi, nawet jak wypadła z powtórki
+STICKY = {"watchers", "devices", "name", "brain_config", "voice_config", "reminders", "mcp", "fast_config", "overlay_config", "voice_replies_config", "chat_mic", "operator_config", "brain_perms", "situation", "profile", "speakers"}  # ostatnia wersja zawsze leci nowemu klientowi, nawet jak wypadła z powtórki
 
 
 class Bus:
@@ -39,6 +39,7 @@ class Bus:
         self.state = {"ready": False, "vad": False, "thinking": False, "speaking": False, "muted": False}
         self._clients: list[socket.socket] = []
         self._backlog: collections.deque[dict] = collections.deque(maxlen=BACKLOG)
+        self._pending_perms: dict[str, dict] = {}
         self._sticky: dict[str, dict] = {}
         self._lock = threading.Lock()
         # Kanał zwrotny: klient przysyła linię JSON z komendą, np. {"cmd": "set_device", "index": 4}.
@@ -69,6 +70,7 @@ class Bus:
                      "config": self.config, "state": dict(self.state)}
             with self._lock:
                 lines = [hello] + [dict(e, replay=True) for e in self._backlog] + list(self._sticky.values())
+                lines.extend(dict(e, replay=True) for e in self._pending_perms.values())
                 if self._send(c, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in lines)):
                     self._clients.append(c)
                     threading.Thread(target=self._reader, args=(c,), daemon=True, name="events-reader").start()
@@ -76,20 +78,28 @@ class Bus:
     def _reader(self, c: socket.socket):
         """Czyta komendy od klienta. Gniazdo ma timeout (dla sendall), więc timeouty tu ignorujemy."""
         buf = b""
-        while True:
-            try:
-                chunk = c.recv(4096)
-            except TimeoutError:
-                continue
-            except OSError:
-                return
-            if not chunk:
-                return
-            buf += chunk
-            while b"\n" in buf:
-                line, buf = buf.split(b"\n", 1)
-                if line.strip():
-                    self._command(line)
+        requests: set[str] = set()
+        try:
+            while True:
+                try:
+                    chunk = c.recv(4096)
+                except TimeoutError:
+                    continue
+                except OSError:
+                    return
+                if not chunk:
+                    return
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if line.strip():
+                        rid = self._command(line)
+                        if rid:
+                            requests.add(rid)
+        finally:
+            for rid in requests:
+                if self.on_command:
+                    self.on_command({"cmd": "perm_cancel", "id": rid})
 
     def _command(self, line: bytes):
         try:
@@ -97,13 +107,16 @@ class Bus:
         except ValueError as e:
             self.emit("error", msg=f"zła komenda z UI: {e}")
             return
-        if self.on_command is None:
-            self.emit("error", msg=f"asystent jeszcze nie przyjmuje komend ({cmd.get('cmd')})")
-            return
         try:
+            if self.on_command is None:
+                raise RuntimeError("asystent jeszcze nie przyjmuje komend")
             self.on_command(cmd)
+            if cmd.get("cmd") == "perm_ask":
+                return str(cmd["id"])
         except Exception as e:  # komenda z UI nie może położyć asystenta
             self.emit("error", msg=f"komenda {cmd.get('cmd')}: {e}")
+            if cmd.get("cmd") == "perm_ask":
+                self.emit("perm_done", id=cmd.get("id"), decision="deny", message=str(e))
 
     @staticmethod
     def _send(c: socket.socket, data: str) -> bool:
@@ -122,6 +135,10 @@ class Bus:
         self._track(ev)
         self._write_log(ev)
         with self._lock:
+            if type_ == "perm_request":
+                self._pending_perms[ev["id"]] = ev
+            elif type_ == "perm_done":
+                self._pending_perms.pop(ev["id"], None)
             if type_ in STICKY:
                 self._sticky[type_] = dict(ev, replay=True)
             if type_ not in NOISY:

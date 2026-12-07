@@ -186,7 +186,7 @@ PC_TOOLS_PROMPT = """
 Masz narzędzia do komputera użytkownika (Windows) — serwer „pc”: media (play/pauza/następny), volume, now_playing,
 open (program po nazwie / strona / plik), search_web, list_windows, window, close_app, open_folder, find_files,
 system_action (lock/sleep/shutdown/restart/logout/cancel), system_info, screenshot (zapis do pliku), clipboard,
-type_text, note (listy: zakupy, notatki, do zrobienia…), reminder (przypomnienia na godzinę/dzień, cykliczne;
+notify (natywne powiadomienie Windows z tytułem i treścią), type_text, note (listy: zakupy, notatki, do zrobienia…), reminder (przypomnienia na godzinę/dzień, cykliczne;
 przetrwają restart), office (Excel i Word w tle: czytanie i edycja .xlsx/.docx bez otwierania okna i bez
 łapania focusu — ZAWSZE zamiast open + mysz/klawiatura, gdy chodzi o treść arkusza albo dokumentu),
 look_at_screen (WIDZISZ ekran — gdy człowiek pyta o coś, co ma przed oczami: „co to za błąd”,
@@ -415,6 +415,7 @@ class Session:
         self.lock = threading.Lock()
         self.name = None
         self.model = MODEL
+        self.permission_activity = lambda: 0.0
         self.thinking = False   # wyłączone: MAX_THINKING_TOKENS=0 + --effort low — zwięźlej, bez rozważań
 
     # --- cykl życia procesu
@@ -535,6 +536,9 @@ class Session:
                     line = self.lines.get(timeout=max(0.1, deadline - time.monotonic()))
                     deadline = time.monotonic() + TURN_TIMEOUT_S
                 except queue.Empty:
+                    deadline = max(deadline, self.permission_activity() + TURN_TIMEOUT_S)
+                    if deadline > time.monotonic():
+                        continue
                     self.stop()
                     raise TimeoutError(f"Claude milczał {TURN_TIMEOUT_S} s")
                 if line is None:

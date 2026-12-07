@@ -6,7 +6,7 @@ use super::*;
 use wigner_proto::model::PermReq;
 
 const PERM_VIEWPORT: &str = "wigner-perm";
-const SIZE: [f32; 2] = [480.0, 244.0];
+const SIZE: [f32; 2] = [408.0, 214.0];
 
 impl WidgetApp {
     pub(super) fn perm_window(&self, ctx: &egui::Context) {
@@ -19,7 +19,8 @@ impl WidgetApp {
             .with_inner_size(SIZE)
             .with_position(pos)
             .with_decorations(false)
-            .with_transparent(true)
+            .with_transparent(false)
+            .with_has_shadow(false)
             .with_resizable(false)
             .with_taskbar(false)
             .with_active(false)
@@ -48,8 +49,6 @@ impl State {
                 detail: "du -sh ~/Downloads".into(),
                 note: "sprawdzić, ile zajmuje folder Pobrane".into(),
                 always: Some("polecenie „du …”".into()),
-                deadline: now_unix() + 60.0,
-                timeout_s: 60.0,
             });
         }
         self
@@ -57,90 +56,101 @@ impl State {
 
     /// Najstarsza żywa prośba (i ile jeszcze czeka).
     pub(super) fn perm_open(&self) -> Option<(PermReq, usize)> {
-        let now = now_unix();
-        let mut live: Vec<PermReq> = self.model.perm_requests.iter().filter(|r| r.deadline > now).cloned().collect();
-        if let Some(d) = &self.perm_demo {
-            live.push(PermReq { deadline: now + 42.0, ..d.clone() });   // tylko do zrzutów (WIGNER_PERM_DEMO)
-        }
-        let n = live.len();
-        live.into_iter().next().map(|r| (r, n))
+        let count = self.model.perm_requests.len() + usize::from(self.perm_demo.is_some());
+        self.model.perm_requests.first().or(self.perm_demo.as_ref()).cloned().map(|r| (r, count))
     }
 
     fn perm_ui(&mut self, ui: &mut egui::Ui) {
         let Some((r, n)) = self.perm_open() else { return };
-        let now = now_unix();
-        let rect = ui.max_rect().shrink(8.0);
-        {
-            let p = ui.painter();
-            for (k, a) in [(10.0, 30u8), (5.0, 50u8)] {
-                p.rect_filled(rect.expand(k * 0.4).translate(egui::vec2(0.0, k * 0.5)), 26, Color32::from_black_alpha(a));
-            }
-            p.rect_filled(rect, 22, Color32::from_rgb(10, 12, 20));
-            p.rect_stroke(rect, 22, egui::Stroke::new(1.0, look::VIOLET.gamma_multiply(0.38)), egui::StrokeKind::Inside);
-            // czas do odmowy: cienki pasek u dołu karty
-            let frac = ((r.deadline - now) / r.timeout_s.max(1.0) as f64).clamp(0.0, 1.0) as f32;
-            let y = rect.bottom() - 1.5;
-            let x0 = rect.left() + 22.0;
-            let x1 = x0 + (rect.width() - 44.0) * frac;
-            p.line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], egui::Stroke::new(2.0, look::VIOLET.gamma_multiply(0.7)));
+        let rect = ui.max_rect();
+        let plum = Color32::from_rgb(204, 177, 255);
+        let painter = ui.painter();
+        painter.rect_filled(rect, 0, Color32::from_rgb(17, 15, 23));
+        // Lekki gradient u góry zostaje w granicach nieprzezroczystego okna.
+        let mut mesh = egui::Mesh::default();
+        for (pt, color) in [
+            (rect.left_top(), Color32::from_rgb(31, 24, 42)),
+            (rect.right_top(), Color32::from_rgb(48, 32, 57)),
+            (rect.right_bottom(), Color32::from_rgb(18, 16, 23)),
+            (rect.left_bottom(), Color32::from_rgb(18, 16, 23)),
+        ] {
+            mesh.colored_vertex(pt, color);
         }
-        let mut answer: Option<&str> = None;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(22.0, 16.0))), |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(mesh);
+        let inner = rect.shrink2(egui::vec2(20.0, 14.0));
+        let mut footer = inner;
+        footer.min.y = footer.max.y - 34.0;
+        let mut body = inner;
+        body.max.y = footer.top() - 9.0;
+        let details_id = ui.make_persistent_id(("permission_details", &r.id));
+        let details = ui.data(|d| d.get_temp::<bool>(details_id).unwrap_or(false));
+        let mut answer = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
             ui.horizontal(|ui| {
-                let (d, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
-                let pulse = 0.5 + 0.5 * (now as f32 * 3.0).sin();
-                ui.painter().circle_filled(d.center(), 6.5, look::VIOLET.gamma_multiply(0.12 + 0.12 * pulse));
-                ui.painter().circle_filled(d.center(), 3.5, look::VIOLET);
-                ui.label(egui::RichText::new("WIGNER PROSI O ZGODĘ").font(egui::FontId::monospace(10.5)).color(Color32::from_rgb(185, 168, 255)).extra_letter_spacing(1.6));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(format!("{} s", (r.deadline - now).ceil().max(0.0) as u64)).font(egui::FontId::monospace(11.0)).color(look::FAINT));
-                    if n > 1 {
-                        ui.label(egui::RichText::new(format!("+{} w kolejce", n - 1)).size(11.0).color(look::FAINT));
-                    }
-                });
-            });
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(&r.title).font(look::light(21.0)).color(look::TEXT));
-            egui::Frame::new()
-                .fill(look::FIELD)
-                .stroke(egui::Stroke::new(1.0, Color32::from_rgb(30, 35, 51)))
-                .corner_radius(12)
-                .inner_margin(egui::Margin::symmetric(12, 9))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    egui::ScrollArea::vertical().max_height(58.0).show(ui, |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(&r.detail).font(egui::FontId::monospace(12.5)).color(Color32::from_rgb(207, 247, 255))).wrap());
+                let (mark, _) = ui.allocate_exact_size(egui::vec2(18.0, 24.0), egui::Sense::hover());
+                look::spark(ui.painter(), mark.center(), 8.5, plum);
+                ui.label(egui::RichText::new("Wigner").strong().color(look::TEXT));
+                if n > 1 {
+                    ui.label(egui::RichText::new(format!("{n} w kolejce")).size(11.0).color(look::DIM));
+                }
+                if !r.note.is_empty() || r.always.is_some() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if details { "Wróć" } else { "•••" };
+                        if ui.add(egui::Button::new(egui::RichText::new(label).color(plum))
+                            .frame(false).min_size(egui::vec2(36.0, 24.0))).on_hover_text("Więcej opcji").clicked() {
+                            ui.data_mut(|d| d.insert_temp(details_id, !details));
+                        }
                     });
-                });
-            if !r.note.is_empty() {
-                let note: String = r.note.chars().take(150).collect();
-                ui.add(egui::Label::new(egui::RichText::new(note).size(12.5).color(look::DIM)).wrap());
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if look::primary_sm(ui, "Pozwól", true).clicked() {
-                    answer = Some("allow");
                 }
-                if let Some(a) = &r.always {
-                    let short: String = a.chars().take(30).collect();
-                    let label = if a.chars().count() > 30 { format!("Zawsze: {short}…") } else { format!("Zawsze: {short}") };
-                    if look::ghost(ui, &label, look::ACCENT).on_hover_text(format!("zapamiętaj: {a} — bez pytania następnym razem")).clicked() {
-                        answer = Some("always");
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if look::ghost(ui, "Odmów", Color32::from_rgb(255, 138, 156)).clicked() {
-                        answer = Some("deny");
-                    }
-                });
             });
-            ui.label(egui::RichText::new("albo powiedz: tak · nie · zawsze").size(11.5).color(Color32::from_rgb(94, 102, 128)));
+            ui.add_space(7.0);
+            egui::ScrollArea::vertical().id_salt(("perm_body", &r.id, details))
+                .max_height(ui.available_height()).show(ui, |ui| {
+                if details {
+                    if !r.note.is_empty() {
+                        ui.add(egui::Label::new(egui::RichText::new(&r.note).color(look::TEXT2)).wrap());
+                    }
+                    if let Some(rule) = &r.always {
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new(format!("Stała zgoda · {rule}")).size(12.5).color(plum));
+                        if ui.button("Zawsze pozwalaj").clicked() {
+                            answer = Some("always");
+                        }
+                    }
+                } else {
+                    ui.add(egui::Label::new(egui::RichText::new(&r.title).font(look::light(26.0)).color(look::TEXT)).wrap());
+                    ui.add_space(5.0);
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            let top = ui.cursor().min;
+                            let response = ui.add(egui::Label::new(egui::RichText::new(&r.detail).monospace().color(look::TEXT2)).wrap());
+                            ui.painter().vline(top.x - 8.0, response.rect.y_range(), egui::Stroke::new(2.0, plum));
+                        });
+                }
+            });
         });
-        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            answer = Some("allow");
-        } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(footer).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            if decision_icon(ui, false, plum).clicked() {
+                answer = Some("deny");
+            }
+            if decision_icon(ui, true, plum).clicked() {
+                answer = Some("allow");
+            }
+            if !details && let Some(rule) = &r.always {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new(egui::RichText::new("Zawsze…").color(look::DIM))
+                        .frame(false)).on_hover_text(rule).clicked() {
+                        ui.data_mut(|d| d.insert_temp(details_id, true));
+                    }
+                });
+            }
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             answer = Some("deny");
+        } else if answer.is_none() && ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            answer = Some("allow");
         }
         if let Some(d) = answer {
             let what = match d {
@@ -149,8 +159,33 @@ impl State {
                 _ => "odmowa",
             };
             self.send(Command::PermAnswer { id: r.id.clone(), decision: d.into() }, what);
-            // od razu chowamy (asystent i tak zaraz przyśle perm_done)
-            self.model.perm_requests.retain(|x| x.id != r.id);
+            // Dopiero perm_done usuwa prośbę z kolejki.
         }
     }
+}
+
+/// Zwykły przycisk egui zachowuje obsługę klawiatury, a znak rysujemy niezależnie od czcionki.
+fn decision_icon(ui: &mut egui::Ui, allow: bool, accent: Color32) -> egui::Response {
+    let (label, tip, fill, ink) = if allow {
+        ("Pozwól raz", "Pozwól raz (Enter)", accent, Color32::from_rgb(44, 27, 61))
+    } else {
+        ("Odmów", "Odmów (Esc)", Color32::from_rgb(48, 41, 58), look::TEXT2)
+    };
+    let response = ui.add(egui::Button::new("").min_size(egui::vec2(36.0, 34.0))
+        .corner_radius(12).fill(fill).stroke(egui::Stroke::NONE));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let center = response.rect.center();
+    let stroke = egui::Stroke::new(2.0, ink);
+    let point = |x, y| center + egui::vec2(x, y);
+    let painter = ui.painter();
+    if allow {
+        painter.add(egui::Shape::line(vec![point(-7.0, 0.0), point(-2.0, 5.0), point(7.0, -5.0)], stroke));
+    } else {
+        painter.line_segment([point(-4.5, -4.5), point(4.5, 4.5)], stroke);
+        painter.line_segment([point(-4.5, 4.5), point(4.5, -4.5)], stroke);
+    }
+    if response.hovered() || response.has_focus() {
+        painter.rect_stroke(response.rect, 12, egui::Stroke::new(1.5, look::TEXT), egui::StrokeKind::Inside);
+    }
+    response.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }

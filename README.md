@@ -579,9 +579,9 @@ Domyślnie mózg ma tylko `Read` i `WebSearch` (snippety z wyszukiwarki) plus na
 
 <img src="docs/perm-zgoda.png" alt="Okienko „Wigner prosi o zgodę”: polecenie, opis, Pozwól / Zawsze / Odmów" width="480">
 
-- pokazuje **okienko w prawym dolnym rogu**, zawsze na wierzchu i **bez kradzieży fokusu**, żeby klawisze dalej szły tam, gdzie piszesz. Masz w nim polecenie, opis od Claude'a, **Pozwól** (Enter), **Zawsze: …** i **Odmów** (Esc) oraz pasek czasu,
+- pokazuje **okienko w prawym dolnym rogu**, zawsze na wierzchu i **bez kradzieży fokusu**, żeby klawisze dalej szły tam, gdzie piszesz. Masz w nim polecenie, opis od Claude'a, ptaszek **Pozwól raz** (Enter), krzyżyk **Odmów** (Esc) oraz **Zawsze…**, które pokazuje zakres reguły przed jej zapamiętaniem,
 - **pyta głosem** („Potrzebuję zgody: sprawdzić, ile zajmuje folder Pobrane.”) i łapie odpowiedź **tak / nie / zawsze**. Liczy się pierwsza: klik albo głos,
-- po 60 s bez odpowiedzi odmawia. Gdy asystent nie żyje, serwer zgód też odmawia, nigdy nie przepuszcza sam.
+- czeka na decyzję bez limitu czasu. Gdy asystent nie żyje, serwer zgód też odmawia, nigdy nie przepuszcza sam.
 
 **„Zawsze” jest wąskie:** konkretne polecenie (`git status`, `du`) albo folder dla zmian w plikach. Polecenia złożone (`;` `&&` `|` `>` `` ` `` `$(`) i niebezpieczne (`rm`, `del`, `format`, `powershell`, `curl`, `git push`…) nigdy nie dostają „zawsze”. Zapamiętane zgody widać w preferencjach, każdą można wywalić ✕. Polecenia tylko do odczytu (`ls`, `echo`, `pwd`…) Claude Code przepuszcza sam, bez pytania, tak jak w terminalu.
 
@@ -599,6 +599,7 @@ Mózg (Claude albo Codex) dostaje **własny serwer narzędzi** [pc_tools.py](pc_
 | `open`, `search_web` | program po nazwie (Menu Start + aplikacje ze sklepu, ~850 pozycji: „kalkulator”, „spotify”, „vs code”), strona, plik; wyszukiwanie w Google / YouTube / mapach / Wikipedii / Allegro |
 | `list_windows`, `window`, `close_app` | okna: pokaż, przełącz, zminimalizuj, zamknij; zamknięcie programu (grzecznie albo `force`) |
 | `system_action`, `system_info`, `screenshot` | zablokuj / uśpij / **wyłącz (`shutdown /s /hybrid /t 0`)** / restart / wyloguj; CPU, RAM, dysk, co zjada pamięć; zrzut ekranu do Obrazy/Wigner |
+| `notify` | natywne powiadomienie Windows od Wignera z tytułem i treścią |
 | `clipboard`, `type_text` | schowek (odczyt/wstaw), wpisanie tekstu w aktywne okno |
 | `note`, `open_folder`, `find_files` | listy w `data/notes/` (zakupy, notatki, do zrobienia…), foldery (pobrane, dokumenty…), szukanie plików po nazwie |
 | **`reminder`** | przypomnienia na godzinę / dzień, **cykliczne** (codziennie, w dni robocze, co tydzień), lista, usuwanie. Przeżywają restart |
@@ -823,7 +824,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `watch_hit` / `standing_order` | `name`, `file`, `rows` / `id`, `name`, `engine`, `prompt`, `reply`, `rows`, `secs` |
 | `situation` | `text` (puste = brak), `until`, `since`, `actions[{phrases,keys}]` — sytuacja od mózgu (sticky) |
 | `profile` | `name`, `about`, `style`, `tone`, `enthusiasm`, `length`, `address` — Personalizacja (sticky) |
-| `perm_request` → `perm_done` | `id`, `tool`, `title`, `detail`, `note`, `always`, `timeout_s` → `id`, `decision`, `via` |
+| `perm_request` → `perm_done` | `id`, `tool`, `title`, `detail`, `note`, `always` → `id`, `decision`, `via` |
 | `brain_perms` | `web`, `agent`, `dir`, `rules` — uprawnienia mózgu (sticky) |
 | `situation_asking` | `text` — mózg układa sytuację z „Co teraz robisz?” (puste = skończył) |
 | `operator_start` → `operator_end` | `task`, `brain`, `model` → `secs`, `interrupted` (czerwona kropka w trayu) |

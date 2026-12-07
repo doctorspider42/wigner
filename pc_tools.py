@@ -639,7 +639,35 @@ def press(keys: str):
         time.sleep(0.08)
 
 
-# ---------------------------------------------------------------- PowerShell — pełna władza
+# ---------------------------------------------------------------- powiadomienia Windows
+def notify(title: str, message: str) -> str:
+    """Wyślij systemowy toast z tożsamością Wignera."""
+    import winreg
+    from xml.etree import ElementTree as ET
+    from winrt.windows.data.xml.dom import XmlDocument
+    from winrt.windows.ui.notifications import NotificationSetting, ToastNotification, ToastNotificationManager
+
+    if not title.strip() or not message.strip():
+        raise ValueError("Powiadomienie wymaga tytułu i treści.")
+    app_id = "Wigner.Assistant"
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\AppUserModelId\{app_id}") as key:
+        winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "Wigner")
+        winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str((ROOT / "ui/assets/wigner.png").resolve()))
+    toast = ET.Element("toast")
+    binding = ET.SubElement(ET.SubElement(toast, "visual"), "binding", template="ToastGeneric")
+    for value in (title, message):
+        ET.SubElement(binding, "text").text = value
+    doc = XmlDocument()
+    doc.load_xml(ET.tostring(toast, encoding="unicode"))
+    notifier = ToastNotificationManager.create_toast_notifier(app_id)
+    notifier.show(ToastNotification(doc))
+    # Windows zakłada ustawienia nadawcy przy pierwszym show().
+    setting = notifier.setting
+    if setting != NotificationSetting.ENABLED:
+        raise RuntimeError(f"Windows blokuje powiadomienia Wignera ({setting.name}).")
+    return "Przekazano powiadomienie do Windows."
+
+
 def powershell(command: str, timeout_s: int = 30) -> str:
     r = ps(command, timeout=max(1, min(int(timeout_s), 300)))
     out = (r.stdout or "").strip()
@@ -654,6 +682,8 @@ def S(props: dict, required: list[str] | None = None) -> dict:
 
 
 TOOLS = {
+    "notify": (notify, "Wyświetl teraz natywne powiadomienie Windows od Wignera.",
+               S({"title": {"type": "string"}, "message": {"type": "string"}}, ["title", "message"])),
     "media": (media, "Sterowanie odtwarzaniem (cokolwiek gra: Spotify, YouTube, TIDAL…).",
               S({"action": {"type": "string", "enum": list(VK)}}, ["action"])),
     "volume": (volume, "Głośność systemu: ustaw (set 0-100), zmień o (change ±N), wycisz (mute). Bez argumentów — odczyt.",

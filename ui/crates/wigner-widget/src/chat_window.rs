@@ -216,6 +216,15 @@ fn day_label(t: f64) -> String {
     }
 }
 
+fn reply_in_history(items: &[ChatItem], chat_t: Option<f64>, spoken: &str) -> bool {
+    if let Some(t) = chat_t {
+        return items.binary_search_by(|l| l.t.total_cmp(&t)).is_ok();
+    }
+    // Starszy backend nie przekazuje klucza wpisu podczas odczytu.
+    let last = items.iter().rev().find(|l| l.kind == "assistant" || l.kind == "typed" || l.to_me);
+    last.is_some_and(|l| l.kind == "assistant" && l.t >= now_unix() - 60.0 && l.text.starts_with(spoken))
+}
+
 /// Linia rozmowy z Wignerem (bąbelek), a nie gadanie w pokoju.
 fn is_talk(l: &ChatItem) -> bool {
     l.to_me || l.kind == "typed" || l.kind == "assistant"
@@ -523,6 +532,13 @@ impl State {
                         if voice { "Odpowiada głosem — kliknij: tylko tekst" } else { "Odpowiada tylko tekstem — kliknij: głosem" }).clicked() {
                 self.send(Command::SetVoiceReplies { enabled: !voice }, if voice { "bez głosu" } else { "odpowiedzi głosem" });
             }
+            let armed = self.model.chat_mic_armed;
+            ui.add_enabled_ui(self.model.connected.is_some(), |ui| {
+                let tip = if armed { "Czekam na wypowiedź · kliknij, żeby anulować" } else { "Powiedz do Wignera bez wołania po imieniu" };
+                if icon_btn(ui, "mic", armed, tip).clicked() {
+                    self.send(Command::SetChatMic { armed: !armed }, if armed { "anulowano nasłuch" } else { "powiedz do Wignera" });
+                }
+            });
             let w = ui.available_width() - 40.0;
             let frame = egui::Frame::new()
                 .fill(look::FIELD)
@@ -572,9 +588,9 @@ impl State {
             &shown
         };
         let live = self.model.thinking || self.model.speaking;
-        let live_text = self.model.speaking_text.clone().filter(|t| {
-            live && !t.is_empty() && items.iter().rev().find(|l| l.kind == "assistant").is_none_or(|l| l.text != *t || l.t < now_unix() - 60.0)
-        });
+        let live_text = self.model.speaking_text.as_deref().filter(|text| {
+            self.model.speaking && !text.is_empty() && !reply_in_history(items, self.model.speaking_chat_t, text)
+        }).map(str::to_owned);
         let (loading, more) = (self.model.chat_loading, self.model.chat_more);
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true);
         if let Some(y) = self.chat.next_offset.take() {
@@ -716,3 +732,20 @@ fn short_name(who: &str) -> Option<String> {
     Some(w.split(" (").next().unwrap_or(w).to_owned())
 }
 
+
+#[cfg(test)]
+mod chat_reply_tests {
+    use super::*;
+
+    #[test]
+    fn history_replaces_partial_speech_only_for_the_same_reply() {
+        let reply = ChatItem {
+            t: 12.0, kind: "assistant".into(), text: "Tak. Druga część.".into(),
+            who: String::new(), to_me: false,
+        };
+        let items = [reply];
+        assert!(!reply_in_history(&[], Some(12.0), "Tak."));
+        assert!(reply_in_history(&items, Some(12.0), "Tak."));
+        assert!(!reply_in_history(&items, Some(25.0), "Tak."));
+    }
+}

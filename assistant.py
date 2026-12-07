@@ -46,7 +46,6 @@ MAX_SEGMENT_S = 25
 # Whisper bierze samą końcówkę (od poprzedniej pauzy) i sprawdza frazy. Bramka i mózg dalej dostają
 # całe wypowiedzi po zwykłej ciszy (--silence-ms), więc ich kontekst się nie zmienia.
 PEEK_SILENCE_MS = 280
-PERM_TIMEOUT_S = 60   # prośba o zgodę bez odpowiedzi = odmowa
 # Ile dźwięku SPRZED wykrycia mowy doklejamy do wypowiedzi. Silero łapie start dopiero po kilku ramkach mowy,
 # a ciche początki („no…”, „a ja…”) przy 0,32 s potrafiły się ucinać („aki”, „o i poprzedni”).
 PREROLL_CHUNKS = 16   # 16 × 32 ms ≈ 0,5 s
@@ -416,10 +415,13 @@ class Assistant:
         self.seg_no = 0          # numer bieżącego segmentu mowy (wczesny podgląd ↔ pełny segment)
         self.seg_closed = 0      # ostatni segment, który poszedł już do on_segment
         self.peek_fired = 0      # segment, w którym podgląd już wcisnął klawisz (bez dubla na końcu)
+        self.chat_mic_lock = threading.Lock()
+        self.chat_mic_since = None
         self.seg_start_t = 0.0   # kiedy zaczął się bieżący segment mowy
         self.last_press = (0.0, "", "")   # (kiedy, klawisze, „fast” | „brain”) — blokada dubla między ścieżkami
         self.perm_pending: dict[str, dict] = {}   # id → prośba o zgodę (tryb agenta)
         self.perm_lock = threading.Lock()
+        self.perm_resolved_at = 0.0
         self.situations = situation.Store(DATA / "situation.json")   # [SYTUACJA] od mózgu — kontekst bramki + szybkie akcje
         # przerywanie: w trakcie mówienia mikrofon zbiera ostatnie ~2,5 s do pierścienia
         self.stop_speaking = threading.Event()
@@ -485,6 +487,7 @@ class Assistant:
         threading.Thread(target=self.keep_warm, daemon=True, name="keep-warm").start()
         events.bus.emit("fast_config", enabled=self.fast_on)
         events.bus.emit("overlay_config", enabled=bool(load_settings().get("takeover_overlay", True)))
+        events.bus.emit("chat_mic", armed=False)
         events.bus.emit("voice_replies_config", enabled=self.voice_on)
         events.bus.emit("profile", **brain.load_profile())
         self.emit_brain_perms()
@@ -755,7 +758,9 @@ class Assistant:
         if dthread is not None:
             dthread.join(timeout=3.0)
         self.who_prefix = ""
-        decision = perms.voice_decision(text) if text and self.perm_pending else None
+        with self.perm_lock:
+            pending_id = next(iter(self.perm_pending), None)
+        decision = perms.voice_decision(text) if text and pending_id else None
         for _, item in sounds:
             self.record_sound(item.event, item.wall_start, inline=bool(marks) and not decision)
         if decision:
@@ -766,10 +771,15 @@ class Assistant:
             return
         self.trace = {"text": text, "heard": self.heard_at, "vad_s": self.args.silence_ms / 1000,
                       "asr_s": asr_ms / 1000, "gate_s": 0.0, "gate_at": time.time(), "route": "po imieniu"}
+        with self.chat_mic_lock:
+            direct = self.chat_mic_since is not None and self.seg_start_t >= self.chat_mic_since
+            if direct:
+                self.chat_mic_since = None
+                events.bus.emit("chat_mic", armed=False)
         history = self.store.since(gate.CONTEXT_SECONDS, speech_only=True)
         if decision:
             log("🎤", self.who_prefix + text)
-            self.perm_resolve(next(iter(self.perm_pending)), decision, via="głosem")
+            self.perm_resolve(pending_id, decision, via="głosem")
             return
         line = self.add_heard(text, diar.get("turns"), parts, marks)
         self.watch_heard(self.heard_lines)
@@ -790,15 +800,17 @@ class Assistant:
         # Tryb rozmowy: tuż po odpowiedzi asystenta zdanie bez imienia to najpewniej ciąg dalszy
         # („a teraz zapal”) — też bez bramki; mózg widzi kontekst i w razie czego powie [CISZA].
         named = addressed_by_name(text)
-        if named:
+        if named or direct:
+            reason = "mikrofon czatu" if direct else f"po imieniu („{named}”)"
             log("🎤", self.who_prefix + text)
-            log("  ", f"🟩 PO IMIENIU („{named}”) — bez bramki  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms]")
+            log("  ", f"🟩 {reason} — bez bramki  [audio {dur:.1f}s, whisper {asr_ms:.0f} ms]")
             events.bus.emit("gate", text=text, p=1.0, directed=True, threshold=gate.THRESHOLD,
-                            signals={"po_imieniu": 1.0}, ms=0.0)
-            self.route = f"po imieniu („{named}”) — na pewno do Ciebie"
+                            signals={"mikrofon_czatu" if direct else "po_imieniu": 1.0}, ms=0.0)
+            self.route = f"{reason} — na pewno do Ciebie"
+            self.trace["route"] = reason
             self.mark_heard()
             missed = [(line.t - t, txt) for t, txt in getattr(self, "missed", []) if line.t - t <= RECALL_S]
-            if name_only(text, named):
+            if named and name_only(text, named):
                 # „zgaś światło” → (bramka: nie do mnie) → „Wigner?” = to było do ciebie, zrób to
                 self.route = (f"samo wołanie po imieniu („{text}”) — człowiek woła Cię, bo pewnie przed chwilą "
                               "nie zareagowałeś na jego prośbę")
@@ -984,7 +996,8 @@ class Assistant:
         stream = brain.ReplyStream(on_sentence=sentences.put, on_tag=self.handle_tag)
         self.interrupted = None
         self.reply_sentences = stream.spoken   # cała odpowiedź (też niewypowiedziana) — do filtra echa
-        speaker = threading.Thread(target=self.say_stream, args=(queue_iter(sentences),), daemon=True, name="speaker")
+        reply_t = time.time()
+        speaker = threading.Thread(target=self.say_stream, args=(queue_iter(sentences),), kwargs={"chat_t": reply_t}, daemon=True, name="speaker")
         speaker.start()
         info: dict
         try:
@@ -1025,7 +1038,7 @@ class Assistant:
         if self.interrupted:
             # Claude ma wiedzieć, że go uciszono — inaczej przy następnym pytaniu dokończy wykład
             log("🤖", f"{spoken} [przerwane]   (Claude: pierwsze słowo {info.get('ttft_s')} s)")
-            self.store.add(f"{spoken} [przerwane przez człowieka]".strip(), who="asystent")
+            self.store.add(f"{spoken} [przerwane przez człowieka]".strip(), who="asystent", t=reply_t)
             self.mark_answered()
         elif stream.silent:
             self.to_mark = []
@@ -1039,7 +1052,7 @@ class Assistant:
             fresh, hit, made = u.get("input_tokens", 0), u.get("cache_read_input_tokens", 0), u.get("cache_creation_input_tokens", 0)
             cache = f", cache {hit / max(1, fresh + hit + made):.0%} z {fresh + hit + made} tok." if (fresh or hit or made) else ""
             log("🤖", f"{spoken}   (Claude: pierwsze słowo {info.get('ttft_s')} s, całość {secs} s, {info.get('mode')}{cache})")
-            self.store.add(spoken, who="asystent")
+            self.store.add(spoken, who="asystent", t=reply_t)
             self.mark_answered()
         speaker.join()
 
@@ -1190,15 +1203,16 @@ class Assistant:
         req = {"id": rid, "tool": tool, "input": inp, "rule": rule, "t": time.time(), **sm}
         with self.perm_lock:
             self.perm_pending[rid] = req
-        log("🔐", f"Prośba o zgodę: {sm['title']} {sm['detail'][:120]}")
-        events.bus.emit("perm_request", id=rid, tool=tool, title=sm["title"], detail=sm["detail"], note=sm["note"],
-                        always=perms.rule_label(rule) if rule else None, timeout_s=PERM_TIMEOUT_S)
+            log("🔐", f"Prośba o zgodę: {sm['title']} {sm['detail'][:120]}")
+            events.bus.emit("perm_request", id=rid, tool=tool, title=sm["title"], detail=sm["detail"], note=sm["note"],
+                            always=perms.rule_label(rule) if rule else None)
         threading.Thread(target=self.say, args=(f"Potrzebuję zgody: {sm['spoken']}.",), daemon=True, name="perm-say").start()
-        threading.Timer(PERM_TIMEOUT_S, lambda: self.perm_resolve(rid, "deny", via="czas minął")).start()
 
     def perm_resolve(self, rid: str, decision: str, via: str = "w okienku"):
         with self.perm_lock:
             req = self.perm_pending.pop(rid, None)
+            if req is not None:
+                self.perm_resolved_at = time.monotonic()
         if req is None:
             return   # już rozstrzygnięte (np. klik po odpowiedzi głosem)
         if decision == "always" and req.get("rule"):
@@ -1210,8 +1224,7 @@ class Assistant:
             decision = "allow"
         icon = "🔓" if decision in ("allow", "always") else "🔒"
         log(icon, f"Zgoda {via}: {decision} — {req['title']} {req['detail'][:80]}")
-        msg = "Człowiek nie odpowiedział na czas — nie robię tego." if via == "czas minął" else None
-        events.bus.emit("perm_done", id=rid, decision=decision, via=via, **({"message": msg} if msg else {}))
+        events.bus.emit("perm_done", id=rid, decision=decision, via=via)
 
     def emit_situation(self):
         events.bus.emit("situation", **self.situations.event())
@@ -1323,7 +1336,7 @@ class Assistant:
             events.bus.emit("warm", what="mózg", why=why)
             sess._refresh()
 
-    def say_stream(self, sentences, always: bool = False):
+    def say_stream(self, sentences, always: bool = False, chat_t: float | None = None):
         """Mówi zdania z iteratora (może się jeszcze zapełniać). Nic nie robi, jeśli nic nie przyjdzie.
         Głos wyłączony (tray / preferencje): te same zdania lecą tylko jako napisy pod chmurą.
         `always` = mów mimo to (dzwonek przypomnienia nie może być cichy)."""
@@ -1331,13 +1344,15 @@ class Assistant:
         first = next(it, None)
         if first is None:
             return
+        if chat_t is None:
+            chat_t = time.time()
         if self.args.no_tts:
             for _ in it:
                 pass
             return
         if not self.voice_on and not always:
             spoken = [first]
-            events.bus.emit("tts_start", text=first, silent=True)
+            events.bus.emit("tts_start", text=first, silent=True, chat_t=chat_t)
             events.bus.emit("tts_text", text=first)
             for s in it:
                 spoken.append(s)
@@ -1362,7 +1377,7 @@ class Assistant:
                 self.start_barge()   # mikrofon dalej słucha — „dobra, dość” przerywa
             else:
                 self.mute_until = time.time() + 600   # stary tryb: głuchy na czas mówienia
-            events.bus.emit("tts_start", text=first)
+            events.bus.emit("tts_start", text=first, chat_t=chat_t)
 
             def on_play(s: str):
                 spoken.append(s)
@@ -1502,9 +1517,9 @@ class Assistant:
         log("✋", f"Przerwane: {why}")
         events.bus.emit("interrupted", why=why, played=" ".join(self.played))
 
-    def say(self, text: str, always: bool = False):
+    def say(self, text: str, always: bool = False, chat_t: float | None = None):
         """Cały tekst naraz (np. dzwonek minutnika) — tnie na zdania i mówi jak strumień."""
-        self.say_stream(split_sentences(text), always)
+        self.say_stream(split_sentences(text), always, chat_t)
 
     def speak(self, sentences, on_play=lambda s: None):
         """Serwer TTS (Supertonic/Chatterbox), jeśli stoi (i nie wybrano --tts sapi); inaczej Paulina z SAPI.
@@ -1757,7 +1772,7 @@ class Assistant:
         events.bus.emit("operator_start", task=task, brain=kind, model=model)
         for f in ("takeover_stop", "takeover.json"):
             (DATA / f).unlink(missing_ok=True)
-        sess = brain.make_session(kind, DATA, self.on_brain_event, model, "medium", False)
+        sess = self._new_session(kind, model, "medium", False)
         sess.extra_system = brain.OPERATOR_PROMPT
         recent = Transcript.fmt(self.store.since(brain.RECENT_SECONDS))
         prompt = (f"Teraz jest {datetime.now():%A %d.%m.%Y %H:%M}.\n\nOstatnia minuta rozmowy:\n{recent}\n\n"
@@ -1934,8 +1949,8 @@ class Assistant:
             msg = f"Przypomnienie: {what}."
         log("⏰", msg)
         events.bus.emit("timer_ring", what=what, id=r["id"], kind=r.get("kind"), late_s=round(late_s))
-        self.store.add(msg, who="asystent")
-        self.say(msg, always=True)   # przypomnienie mówi zawsze, też przy wyłączonym głosie
+        line = self.store.add(msg, who="asystent")
+        self.say(msg, always=True, chat_t=line.t)   # przypomnienie mówi zawsze, też przy wyłączonym głosie
 
     def _reminder_loop(self):
         """Co sekundę: co już wybiło — powiedz i usuń (albo przesuń powtarzane). Zmiany pliku → UI."""
@@ -2095,7 +2110,10 @@ class Assistant:
 
     # --- mózg: Claude albo Codex, przełączany w locie
     def _new_session(self, kind: str, model: str | None, effort: str | None, thinking: bool = False):
-        return brain.make_session(kind, DATA, self.on_brain_event, model, effort, thinking)
+        session = brain.make_session(kind, DATA, self.on_brain_event, model, effort, thinking)
+        if isinstance(session, brain.Session):
+            session.permission_activity = lambda: time.monotonic() if self.perm_pending else self.perm_resolved_at
+        return session
 
     def brain_label(self) -> str:
         s = self.session
@@ -2299,6 +2317,8 @@ class Assistant:
             self.emit_operator()
         elif c == "perm_ask":
             self.perm_ask(str(cmd.get("id")), str(cmd.get("tool") or "?"), cmd.get("input") or {})
+        elif c == "perm_cancel":
+            self.perm_resolve(str(cmd.get("id")), "deny", via="anulowano żądanie")
         elif c == "perm_answer":
             d = str(cmd.get("decision"))
             if d not in ("allow", "always", "deny"):
@@ -2329,6 +2349,11 @@ class Assistant:
                 save_settings(perm_rules=rules)
                 log("🗑️", f"Usunięta reguła zgody: {perms.rule_label(gone)}")
             self.emit_brain_perms()
+        elif c == "set_chat_mic":
+            armed = bool(cmd.get("armed"))
+            with self.chat_mic_lock:
+                self.chat_mic_since = time.time() if armed else None
+                events.bus.emit("chat_mic", armed=armed)
         elif c == "chat_send":
             self.chat_text(str(cmd.get("text", "")))
         elif c == "chat_history":

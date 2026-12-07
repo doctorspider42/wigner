@@ -105,9 +105,6 @@ pub struct PermReq {
     pub detail: String,
     pub note: String,
     pub always: Option<String>,
-    /// unix s — po tym czasie asystent sam odmawia
-    pub deadline: f64,
-    pub timeout_s: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -174,6 +171,7 @@ pub struct AssistantModel {
     pub voice_at: Option<f64>,
     /// Co asystent właśnie mówi (do napisów).
     pub speaking_text: Option<String>,
+    pub speaking_chat_t: Option<f64>,
     subtitle_ended: Option<f64>,
 
     pub level_rms: f32,
@@ -206,6 +204,7 @@ pub struct AssistantModel {
     pub overlay_on: Option<bool>,
     /// Odpowiedzi głosem (None = asystent jeszcze nie powiedział).
     pub voice_replies: Option<bool>,
+    pub chat_mic_armed: bool,
     /// Operator pulpitu: (osobny model?, model) dla bieżącego mózgu.
     pub operator: Option<(bool, String)>,
     /// Uprawnienia mózgu: (internet, agent, folder, reguły „zawsze”).
@@ -471,7 +470,8 @@ impl AssistantModel {
                 };
                 self.transcript.push(Line { t, who: Who::System, text: format!("[{label}]"), caption: None, gate: None, asr_ms: None, audio_s: None, wav: None, speaker_parts: Vec::new() });
             }
-            EventKind::TtsStart { text } => {
+            EventKind::TtsStart { text, chat_t } => {
+                self.speaking_chat_t = *chat_t;
                 self.subtitle_ended = None;
                 self.speaking = true;
                 self.speaking_text = Some(text.clone());
@@ -521,14 +521,14 @@ impl AssistantModel {
             ),
             EventKind::FastConfig { enabled } => self.fast_on = Some(*enabled),
             EventKind::OverlayConfig { enabled } => self.overlay_on = Some(*enabled),
+            EventKind::ChatMic { armed } => self.chat_mic_armed = *armed,
             EventKind::VoiceRepliesConfig { enabled } => self.voice_replies = Some(*enabled),
             EventKind::OperatorConfig { separate, model, .. } => self.operator = Some((*separate, model.clone())),
             EventKind::BrainPerms { web, agent, dir, rules } => self.brain_perms = Some((*web, *agent, dir.clone(), rules.clone())),
-            EventKind::PermRequest { id, tool, title, detail, note, always, timeout_s } => {
-                let deadline = t + (*timeout_s).max(1.0) as f64;
-                if deadline > now_unix() && !self.perm_requests.iter().any(|r| r.id == *id) {
+            EventKind::PermRequest { id, tool, title, detail, note, always } => {
+                if !self.perm_requests.iter().any(|r| r.id == *id) {
                     self.perm_requests.push(PermReq { id: id.clone(), tool: tool.clone(), title: title.clone(), detail: detail.clone(),
-                        note: note.clone(), always: always.clone(), deadline, timeout_s: *timeout_s });
+                        note: note.clone(), always: always.clone() });
                 }
             }
             EventKind::PermDone { id, .. } => self.perm_requests.retain(|r| r.id != *id),
