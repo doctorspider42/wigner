@@ -688,6 +688,10 @@ Test bez asystenta: `python tools/test_standing.py` (zdania-pułapki + prawdziwe
 .venv\Scripts\python pc_tools.py call office '{"app": "excel", "action": "read", "file": "budzet.xlsx"}'
 ```
 
+### Lokalne skille Wignera
+
+Gdy mózgiem jest Claude, Wigner ładuje własne skille z `data/.claude/skills/<nazwa>/SKILL.md`. Możesz poprosić go o utworzenie lub poprawienie skilla. Zapis wykonuje narzędzie `save_skill` i ogranicza się do plików `SKILL.md` w tym katalogu. Claude wykrywa nowe pliki i poprawki podczas tej samej sesji.
+
 ### 🧩 Integracje z palca (bez grzebania w JSON-ie)
 
 ![integracje](docs/integrations.png)

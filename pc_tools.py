@@ -16,11 +16,12 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import unicodedata
 from ctypes import wintypes
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import office
 
@@ -353,7 +354,33 @@ def type_text(text: str) -> str:
     return f"wpisano {len(text)} znaków"
 
 
-# ---------------------------------------------------------------- notatki
+# ---------------------------------------------------------------- skille i notatki
+def save_skill(name: str, description: str, instructions: str) -> str:
+    """Zapisz instrukcję Wignera jako <nazwa>/SKILL.md."""
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?", name) or PureWindowsPath(name).is_reserved():
+        raise ValueError("Nazwa skilla: małe litery ASCII, cyfry i myślniki, do 64 znaków")
+    description, instructions = description.strip(), instructions.strip()
+    if not description or not instructions:
+        raise ValueError("Podaj opis i instrukcje skilla")
+
+    root = ROOT.resolve() / "data" / ".claude" / "skills"
+    target = root / name / "SKILL.md"
+    if target.resolve() != target:
+        raise ValueError("Skill musi być w data/.claude/skills, bez przekierowań")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    content = f"---\nname: {name}\ndescription: {json.dumps(description, ensure_ascii=False)}\n---\n\n{instructions}\n"
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete=False) as pending:
+            temp = Path(pending.name)
+            pending.write(content)
+        temp.replace(target)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+    return f"Zapisano skill {name} w {target}"
+
+
 def note(action: str, list: str = "notatki", text: str | None = None) -> str:
     """Listy w data/notes/<lista>.md: add / read / remove (fragment tekstu) / clear."""
     NOTES.mkdir(parents=True, exist_ok=True)
@@ -682,6 +709,10 @@ def S(props: dict, required: list[str] | None = None) -> dict:
 
 
 TOOLS = {
+    "save_skill": (save_skill, "Tworzy lub zastępuje instrukcję SKILL.md tylko w data/.claude/skills/<name>. "
+                   "Przy poprawce przeczytaj obecny skill i przekaż jego pełną zaktualizowaną instrukcję.",
+                   S({"name": {"type": "string"}, "description": {"type": "string"},
+                      "instructions": {"type": "string"}}, ["name", "description", "instructions"])),
     "notify": (notify, "Wyświetl teraz natywne powiadomienie Windows od Wignera.",
                S({"title": {"type": "string"}, "message": {"type": "string"}}, ["title", "message"])),
     "media": (media, "Sterowanie odtwarzaniem (cokolwiek gra: Spotify, YouTube, TIDAL…).",

@@ -125,11 +125,6 @@ Bełkot bez imienia i bez sensownego odczytania to {SILENT}.
 Pełna transkrypcja z ostatnich 24 godzin jest w pliku {{full}} — przeczytaj go narzędziem Read
 TYLKO jeśli ostatnia minuta nie wystarcza, żeby zrozumieć, o co chodzi (np. "to, o czym mówiliśmy")."""
 
-# Wspólne flagi. --setting-sources project: bez globalnych ustawień i CLAUDE.md użytkownika
-# (tam siedzi persona asystenta do kodowania — przeciekała do głosowego, z przekleństwami włącznie).
-# Tylko Read + WebSearch — inaczej na "ustaw minutnik" Claude Code odpala sleep w tle i czeka.
-COMMON_FLAGS = ["--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "project"]
-
 # Uprawnienia mózgu (preferencje → Asystent → Uprawnienia mózgu), w data/settings.json:
 #   brain_web   — WebFetch: czytanie stron i API (tylko czytanie, bez pytania),
 #   brain_agent — Bash, Write, Edit, Glob, Grep w folderze agent_dir; wszystko, co zmienia świat, idzie przez
@@ -148,10 +143,22 @@ def brain_perms() -> dict:
             "dir": d, "rules": list(st.get("perm_rules") or [])}
 
 
-def tool_flags() -> list[str]:
-    """--tools / --allowedTools / zgody według ustawień. Domyślnie jak zawsze: Read + WebSearch."""
+def claude_flags(data_dir: Path) -> list[str]:
+    """Wczytaj tylko skille Wignera i zastosuj jego uprawnienia do pozostałych narzędzi."""
+    project = data_dir / ".claude"
+    (project / "skills").mkdir(parents=True, exist_ok=True)
+    manifest = project / ".claude-plugin" / "plugin.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with manifest.open("x", encoding="utf-8") as file:
+            json.dump({"name": "wigner"}, file)
+    except FileExistsError:
+        pass
+
     p = brain_perms()
-    tools, auto = ["Read", "WebSearch"], ["Read", "WebSearch"]
+    tools = ["Read", "WebSearch", "Skill"]
+    auto = tools.copy()
+    settings = {"disableBundledSkills": True, "disableSkillShellExecution": True}
     extra: list[str] = []
     if p["web"] or p["agent"]:
         tools.append("WebFetch")
@@ -159,8 +166,11 @@ def tool_flags() -> list[str]:
     if p["agent"]:
         tools += ["Bash", "Write", "Edit", "Glob", "Grep"]
         auto += ["Glob", "Grep"]                       # szukanie po dysku: tylko czytanie
-        extra = ["--add-dir", p["dir"], "--permission-prompt-tool", PERM_TOOL]
-    return ["--tools", ",".join(tools), "--allowedTools", ",".join(auto), *extra]
+        # Dostęp do plików w tym katalogu bez ładowania jego skilli.
+        settings["permissions"] = {"additionalDirectories": [p["dir"]]}
+        extra = ["--permission-prompt-tool", PERM_TOOL]
+    return ["--strict-mcp-config", "--setting-sources", "", "--plugin-dir", str(project),
+            "--settings", json.dumps(settings), "--tools", ",".join(tools), "--allowedTools", ",".join(auto), *extra]
 
 
 def perms_prompt() -> str:
@@ -187,7 +197,8 @@ Masz narzędzia do komputera użytkownika (Windows) — serwer „pc”: media (
 open (program po nazwie / strona / plik), search_web, list_windows, window, close_app, open_folder, find_files,
 system_action (lock/sleep/shutdown/restart/logout/cancel), system_info, screenshot (zapis do pliku), clipboard,
 notify (natywne powiadomienie Windows z tytułem i treścią), type_text, note (listy: zakupy, notatki, do zrobienia…), reminder (przypomnienia na godzinę/dzień, cykliczne;
-przetrwają restart), office (Excel i Word w tle: czytanie i edycja .xlsx/.docx bez otwierania okna i bez
+przetrwają restart), save_skill (zapis instrukcji skilla Wignera w data/.claude/skills na prośbę użytkownika),
+office (Excel i Word w tle: czytanie i edycja .xlsx/.docx bez otwierania okna i bez
 łapania focusu — ZAWSZE zamiast open + mysz/klawiatura, gdy chodzi o treść arkusza albo dokumentu),
 look_at_screen (WIDZISZ ekran — gdy człowiek pyta o coś, co ma przed oczami: „co to za błąd”,
 „przeczytaj to”, „co tu jest”; opisz krótko, na głos, bez czytania wszystkiego) i powershell (dowolne polecenie —
@@ -283,6 +294,12 @@ def _clean_env() -> dict:
     env = dict(os.environ)
     env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep)
                                   if "site-packages\\nvidia" not in p and "site-packages/nvidia" not in p)
+    return env
+
+
+def _claude_env() -> dict:
+    env = _clean_env()
+    env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
     return env
 
 
@@ -429,8 +446,8 @@ class Session:
         exe = shutil.which("claude") or "claude"
         return [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--include-partial-messages", "--verbose", "--no-session-persistence",
-                "--model", self.model, "--append-system-prompt", _system(self.data_dir) + getattr(self, "extra_system", ""), *COMMON_FLAGS,
-                *tool_flags(),
+                "--model", self.model, "--append-system-prompt", _system(self.data_dir) + getattr(self, "extra_system", ""),
+                *claude_flags(self.data_dir),
                 *(["--mcp-config", str(mcp_config_path(self.data_dir)),
                    "--allowedTools", ",".join(f"mcp__{n}" for n in allowed_mcp())] if mcp_servers() else []),
                 *([] if self.thinking else ["--effort", "low"])]
@@ -438,7 +455,7 @@ class Session:
     def start(self, why: str = "start"):
         self.stop()
         t0 = time.perf_counter()
-        env = _clean_env()
+        env = _claude_env()
         if not self.thinking:
             env["MAX_THINKING_TOKENS"] = "0"
         self.proc = subprocess.Popen(
@@ -590,7 +607,8 @@ class Session:
                 elif kind == "system" and e.get("subtype") == "init":
                     self.on_event("mcp_status", {"brain": "claude", "servers": [
                         {"name": m.get("name"), "status": m.get("status")} for m in e.get("mcp_servers") or []],
-                        "tools": [t for t in e.get("tools") or [] if str(t).startswith("mcp__")]})
+                        "tools": [t for t in e.get("tools") or [] if str(t).startswith("mcp__")],
+                        "skills": e.get("skills") or []})
                 elif kind == "result":
                     result = e
                     break
@@ -985,10 +1003,10 @@ def ask(store: Transcript, data_dir: Path, debug: dict | None = None) -> tuple[s
     exe = shutil.which("claude") or "claude"
     t0 = time.perf_counter()
     r = subprocess.run(
-        [exe, "-p", prompt, "--model", MODEL, "--append-system-prompt", _system(data_dir), *COMMON_FLAGS, *tool_flags(),
+        [exe, "-p", prompt, "--model", MODEL, "--append-system-prompt", _system(data_dir), *claude_flags(data_dir),
          "--output-format", "text"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=90,
-        cwd=str(data_dir), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=_clean_env(),
+        cwd=str(data_dir), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=_claude_env(),
     )
     dt = time.perf_counter() - t0
     out = (r.stdout or "").strip()
