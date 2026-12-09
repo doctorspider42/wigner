@@ -255,11 +255,21 @@ def addressed_by_name(text: str, threshold: float = 0.66) -> str | None:
     return None
 
 
-# słowa, które zawsze przerywają (po normalizacji)
-STOP_WORDS = {"dosc", "stop", "stopp", "przestan", "wystarczy", "starczy", "cisza", "zamknij", "zatkaj",
-              "basta", "niewazne", "spokoj", "koniec", "halt"}
-# przerywają tylko, gdy to krótka wypowiedź (≤3 słowa własne): „dobra”, „okej dzięki”
-SOFT_STOP_WORDS = {"dobra", "dobrze", "okej", "ok", "jasne", "rozumiem"}
+# Sprawdzamy całą komendę: „zamknij okno” i „nie przestawaj” nie uciszają głosu.
+STOP_COMMAND = re.compile(
+    r"(?:(?:prosze|juz|no|dobra|ej|hej) )*"
+    r"(?:stop+|dosc|przestan(?: (?:mowic|gadac))?|wystarczy|starczy|cisza|cicho|"
+    r"(?:zamknij|zatkaj) (?:sie|gebe|morde)|utkaj(?: sie)?|zamilcz|nie (?:mow|gadaj)|"
+    r"basta|niewazne|spokoj|koniec|halt)(?: (?:juz|prosze))*"
+)
+
+
+def stop_command(text: str) -> bool:
+    words = norm_words(text)
+    name = norm_words(gate.ASSISTANT_NAME)
+    return bool(STOP_COMMAND.fullmatch(" ".join(w for w in words if w not in name)))
+
+
 BARGE_MIN_RMS = 0.006
 BARGE_THRESHOLD = 0.8
 FOLLOWUP_S = gate.FOLLOWUP_S   # okno rozmowy po odpowiedzi asystenta: bramka z niższym progiem   # poniżej — cisza w pokoju, nie ma czego słuchać
@@ -296,7 +306,7 @@ def queue_iter(q: queue.Queue):
 
 
 def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop: threading.Event | None = None,
-                     first_steps: int = 5):
+                     first_steps: int = 5, wait_for_voice=lambda: None, on_finished=lambda: None):
     """Synteza zdanie po zdaniu w tle + odtwarzanie z amplitudą dla chmury (zdarzenia `voice`).
     `sentences` może być generatorem, który dopiero się zapełnia (strumień od Claude'a)."""
     import sounddevice as sd
@@ -351,12 +361,15 @@ def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop
                 stream.start()
             block = max(1, sr // 30)  # ~30 Hz dla chmury; też tak często sprawdzamy „przerwij”
             for i in range(0, len(pcm), block):
+                wait_for_voice()
                 if stop is not None and stop.is_set():
                     cut = True
                     break
                 b = pcm[i:i + block]
                 events.bus.emit("voice", rms=round(float(np.sqrt(np.mean(b * b))), 5))
                 stream.write(b.reshape(-1, 1))   # blokuje w tempie odtwarzania
+            else:
+                on_finished()
     finally:
         if stream is not None:
             if stop is not None and stop.is_set():
@@ -411,6 +424,22 @@ class ReplyAudio:
     stopped: threading.Event = dataclasses.field(default_factory=threading.Event)
     done: threading.Event = dataclasses.field(default_factory=threading.Event)
     played: list[str] = dataclasses.field(default_factory=list)
+    script: list[str] = dataclasses.field(default_factory=list)
+    finished_sentences: int = 0
+    resume_after: ReplyAudio | None = None
+
+    def continuation(self):
+        old = self.resume_after
+        while old is not None:
+            remaining = old.script[old.finished_sentences:]
+            if remaining:
+                resumed = ReplyAudio(chat_t=old.chat_t, script=remaining, resume_after=old.resume_after)
+                for sentence in remaining:
+                    resumed.sentences.put(sentence)
+                resumed.sentences.put(None)
+                return resumed
+            old = old.resume_after
+        return None
 
 
 @dataclasses.dataclass
@@ -420,6 +449,7 @@ class UserTurn:
     trace: dict | None
     marks: list
     timestamp: float
+    overlapped_playback: list[str] | None = None
 
 
 def playback_echo(text, spoken):
@@ -480,6 +510,7 @@ class Assistant:
         self.played: list[str] = []
         self.barge_reviews = queue.Queue(maxsize=8)
         threading.Thread(target=self.review_barge_loop, daemon=True, name="barge-review").start()
+        self.barge_pause_until = 0.0
         self.barge_active = False
         self.barge_ring: collections.deque = collections.deque(maxlen=int(2.5 * SR / CHUNK))
         self.asr_lock = threading.Lock()   # Whisper: segmenter i nasłuch przerwań nie naraz
@@ -808,7 +839,8 @@ class Assistant:
         if playback and playback_echo(text, reference):
             events.bus.emit("asr", text="", dur_s=round(dur, 2), ms=round(asr_ms, 1))
             return
-        if playback and not self.perm_pending and norm_words(text) and all(w in STOP_WORDS | SOFT_STOP_WORDS for w in norm_words(text)):
+        overlap = playback[-1][0] if playback else None
+        if overlap is not None and not self.perm_pending and stop_command(text):
             events.bus.emit("asr", text=text, dur_s=round(dur, 2), ms=round(asr_ms, 1))
             self.interrupt(f"usłyszałem „{text}”", expected_played=playback[-1][0])
             return
@@ -875,7 +907,7 @@ class Assistant:
             self.missed = []
             if self.try_fast(text, self.trace):
                 return
-            self.enqueue_turn(UserTurn(text, self.route, self.trace, [], line.t))
+            self.enqueue_turn(UserTurn(text, self.route, self.trace, [], line.t, overlapped_playback=overlap))
             return
         # „Dziękuję.”, „Dzień dobry.”, „test, test” — nic do zrobienia (i ulubione halucynacje Whispera)
         if gate.courtesy_only(text):
@@ -904,7 +936,7 @@ class Assistant:
             events.bus.emit("error", msg=f"bramka (basal): {type(e).__name__}")
             if named:
                 self.route = "bramka nie działała, a to okno rozmowy albo padło imię — oceń sam"
-                self.enqueue_turn(UserTurn(text, self.route, self.trace, [], line.t))
+                self.enqueue_turn(UserTurn(text, self.route, self.trace, [], line.t, overlapped_playback=overlap))
             return
         s = v.signals
         events.bus.emit("gate", text=text, p=round(v.p, 4), directed=v.directed, threshold=thr,
@@ -938,7 +970,7 @@ class Assistant:
                           "cofnięcie albo poprawka („jednak zapal”, „z powrotem”, „nie, w salonie”) — szukaj w nim brzmienia "
                           "takich słów. Jeśli coś takiego słychać, zrób to; jeśli to zwykły szum albo coś bez związku — "
                           f"{brain.SILENT}")
-            self.enqueue_turn(UserTurn(text, self.route, self.trace, list(self.heard_lines), line.t))
+            self.enqueue_turn(UserTurn(text, self.route, self.trace, list(self.heard_lines), line.t, overlapped_playback=overlap))
             return
         if not v.directed:
             self.missed = [m for m in getattr(self, "missed", []) if line.t - m[0] <= RECALL_S] + [(line.t, text)]
@@ -950,7 +982,7 @@ class Assistant:
             if self.try_fast(text, self.trace):
                 self.mark_heard()
                 return
-            self.enqueue_turn(UserTurn(text, self.route, self.trace, list(self.heard_lines), line.t))
+            self.enqueue_turn(UserTurn(text, self.route, self.trace, list(self.heard_lines), line.t, overlapped_playback=overlap))
 
     # ------------------------------------------------------------------ czat w widgecie
 
@@ -989,7 +1021,11 @@ class Assistant:
         route = "napisane na klawiaturze w czacie widgetu — na pewno do Ciebie"
         if self.try_fast(text):
             return
-        self.enqueue_turn(UserTurn(text, route, None, [], line.t))
+        with self.generation_lock:
+            overlap = self.played if self.playing_audio is not None else None
+        if overlap is not None and stop_command(text) and self.interrupt(text, expected_played=overlap, typed=True):
+            return
+        self.enqueue_turn(UserTurn(text, route, None, [], line.t, overlapped_playback=overlap))
 
     def enqueue_turn(self, turn):
         self.turns.put((0, next(self.turn_sequence), turn))
@@ -1025,11 +1061,17 @@ class Assistant:
         while True:
             audio = self.audio_replies.get()
             try:
-                self.say_stream(queue_iter(audio.sentences), chat_t=audio.chat_t, audio=audio)
+                while audio is not None:
+                    try:
+                        self.say_stream(queue_iter(audio.sentences), chat_t=audio.chat_t, audio=audio)
+                    finally:
+                        audio.done.set()
+                    if audio.stopped.is_set():
+                        break
+                    audio = audio.continuation()
             except Exception as exc:
                 events.bus.emit("error", msg=f"odczyt odpowiedzi: {exc}")
             finally:
-                audio.done.set()
                 self.audio_replies.task_done()
 
     def answer_streaming(self, rounds: int, session=None, prompt: str | None = None, turn=None):
@@ -1053,7 +1095,19 @@ class Assistant:
         if turn:
             prompt += f"\nBieżąca wypowiedź z kolejki, na którą teraz odpowiadasz: {turn.text}"
         audio = ReplyAudio(trace=tr, brain_start=self.t_brain)
-        stream = brain.ReplyStream(on_sentence=audio.sentences.put, on_tag=self.handle_tag)
+        def on_sentence(sentence):
+            if turn and turn.overlapped_playback is not None:
+                # Generowanie tur jest szeregowe: tekst poprzedniej odpowiedzi jest już kompletny.
+                with self.generation_lock:
+                    old = self.playing_audio
+                    if old is not None and self.played is turn.overlapped_playback and not old.stopped.is_set():
+                        audio.resume_after = old
+                        old.stopped.set()
+                turn.overlapped_playback = None
+            audio.script.append(sentence)
+            audio.sentences.put(sentence)
+
+        stream = brain.ReplyStream(on_sentence=on_sentence, on_tag=self.handle_tag)
         reply_t = audio.chat_t
         with self.generation_lock:
             self.generating_audio = audio
@@ -1459,7 +1513,11 @@ class Assistant:
                                     since_brain_start_s=round(now - (audio.brain_start if audio else getattr(self, "t_brain", now)), 2),
                                     since_speech_end_s=round(time.time() - (ct["heard"] if ct else getattr(self, "heard_at", time.time())), 2))
             try:
-                self.speak(chain(), on_play)
+                def on_finished():
+                    if audio is not None:
+                        audio.finished_sentences += 1
+
+                self.speak(chain(), on_play, on_finished)
             finally:
                 with self.generation_lock:
                     if barge:
@@ -1474,6 +1532,7 @@ class Assistant:
 
     # --- przerywanie w trakcie mówienia (barge-in)
     def start_barge(self):
+        self.barge_pause_until = 0.0
         self.barge_ring.clear()
         self.barge_active = True
         threading.Thread(target=self.barge_loop, args=(self.played,), daemon=True, name="barge-in").start()
@@ -1529,9 +1588,11 @@ class Assistant:
                         directed = score >= BARGE_THRESHOLD
                         result.update(score=score, would_interrupt=directed)
                         if directed:
-                            result["interrupted"] = self.interrupt(
-                                f"Basal rozpoznał wypowiedź do mnie (p={score:.2f}): „{heard}”",
-                                expected_played=played)
+                            # Ustępujemy na chwilę. Kolejka audio i bieżące zadanie żyją dalej.
+                            with self.generation_lock:
+                                if (self.barge_active and self.played is played
+                                        and sampled > self.barge_pause_until + 2.5):
+                                    self.barge_pause_until = sampled + 2.5
                 except (httpx.HTTPError, KeyError, TypeError, ValueError, RuntimeError) as exc:
                     result["error"] = str(exc)
                 try:
@@ -1576,13 +1637,7 @@ class Assistant:
                 continue
             echo = set(norm_words(" ".join(played)))
             own = [w for w in norm_words(heard) if w not in echo]
-            name = norm_words(gate.ASSISTANT_NAME)
-            hit = next((w for w in own if w in STOP_WORDS), None)
-            if hit is None and name and own == name:
-                hit = name[0]
-            if (hit is None and 0 < len(own) <= 3 and own[0] in SOFT_STOP_WORDS
-                    and all(w in SOFT_STOP_WORDS or w in {"dzieki", "dziekuje"} for w in own[1:])):
-                hit = own[0]   # krótkie „dobra”, „okej” — samo, bez dalszego ciągu
+            hit = heard if stop_command(heard) and own and not playback_echo(heard, spoken) else None
             events.bus.emit("barge_check", heard=heard, own=own, hit=hit, rms=round(rms, 4),
                             ms=round((time.perf_counter() - t0) * 1000))
             if hit:
@@ -1595,12 +1650,16 @@ class Assistant:
             self.queue_barge_review(sampled, audio, heard, spoken, False, played, previous)
             previous = heard
 
-    def interrupt(self, why: str, *, expected_played=None) -> bool:
+    def interrupt(self, why: str, *, expected_played=None, typed=False) -> bool:
         """Natychmiast: cisza w głośniku, porzucamy resztę zdań, przerywamy Claude'a."""
         with self.generation_lock:
-            if expected_played is not None and (
-                    not self.barge_active or self.played is not expected_played):
-                return False
+            if expected_played is not None:
+                if self.played is not expected_played:
+                    return False
+                if typed and self.playing_audio is None:
+                    return False
+                if not typed and not self.barge_active:
+                    return False
             if self.stop_speaking.is_set():
                 return False
             self.stop_speaking.set()
@@ -1616,7 +1675,12 @@ class Assistant:
         """Cały tekst naraz (np. dzwonek minutnika) — tnie na zdania i mówi jak strumień."""
         self.say_stream(split_sentences(text), always, chat_t)
 
-    def speak(self, sentences, on_play=lambda s: None):
+    def wait_for_voice(self):
+        while self.barge_active and (remaining := self.barge_pause_until - time.time()) > 0:
+            if self.stop_speaking.wait(remaining):
+                break
+
+    def speak(self, sentences, on_play=lambda s: None, on_finished=lambda: None):
         """Serwer TTS (Supertonic/Chatterbox), jeśli stoi (i nie wybrano --tts sapi); inaczej Paulina z SAPI.
         Jak serwer padnie w trakcie, resztę zdań mówi SAPI."""
         it = iter(sentences)
@@ -1626,7 +1690,8 @@ class Assistant:
             try:
                 health = self.sync_voice(health)
                 steps = int(self.voice_pref.get("steps") or health.get("steps") or 8)
-                speak_chatterbox(it, self.http, on_play, self.stop_speaking, first_steps=min(5, steps))
+                speak_chatterbox(it, self.http, on_play, self.stop_speaking, first_steps=min(5, steps),
+                                 wait_for_voice=self.wait_for_voice, on_finished=on_finished)
                 return
             except Exception as e:
                 log("⚠️", f"Serwer TTS padł ({e}) — resztę mówię SAPI")
@@ -1635,10 +1700,13 @@ class Assistant:
             log("⚠️", "Serwer TTS nie odpowiada (tts_server.py) — mówię SAPI")
         events.bus.emit("tts_engine", engine="sapi", why="wybrane --tts sapi" if self.args.tts == "sapi" else "serwer TTS nie odpowiada / padł")
         for s in it:
+            self.wait_for_voice()
             if self.stop_speaking.is_set():
                 break
             on_play(s)
             speak_sapi(s, self.stop_speaking)
+            if not self.stop_speaking.is_set():
+                on_finished()
 
     # --- lokalne narzędzia, które Claude woła tagami w odpowiedzi
     def light(self, target: str, command: str):

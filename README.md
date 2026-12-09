@@ -563,9 +563,9 @@ Mózg to **jeden proces, który chodzi cały czas**, a nie nowy `claude -p` przy
 
 Kiedy asystent mówi, mikrofon **dalej słucha**. Segmenter czeka na pauzę w mowie, także po 25 sekundach. Whisper sprawdza bieżący fragment z ostatnich ~2,5 s, a po pauzie rozpoznaje całą wypowiedź:
 - słowa, które asystent właśnie mówi, to **echo z głośników** i są odrzucane;
-- **słowo-stop** („dość”, „stop”, „przestań”, „wystarczy”, „starczy”, „cisza”, „zamknij się”, „nieważne”…), **samo imię** albo krótkie „dobra” / „okej, dzięki” → cisza w głośniku w ~10 ms, reszta zdań przepada, a model dostaje `interrupt` (Claude kończy turę w 0,05 s, Codex natychmiast);
-- **dalszy ciąg pytania, poprawka albo nowe pytanie** → Basal sprawdza fragment z kontekstem rozmowy. Jeśli rozpozna wypowiedź do Wignera, ucisza bieżącą odpowiedź, a mikrofon dalej zbiera całe zdanie;
-- do transkrypcji trafia to, co zdążył powiedzieć, plus „[przerwane przez człowieka]”, żeby przy następnym pytaniu nie wracał do wykładu.
+- wyraźne „stop”, „dość”, „zamknij się” albo „Wigner, utkaj” zatrzymuje głos i przerywa generowanie bieżącej odpowiedzi;
+- gdy Basal uzna fragment za wypowiedź do Wignera, głos może zrobić krótką pauzę. Wigner zachowuje zadanie i dalszy ciąg nagrania. Po samej wcince lub decyzji modelu `[CISZA]` wraca do mówienia;
+- po odpowiedzi na pytanie wtrącone głosem lub na czacie Wigner sam wraca do pierwszego niedokończonego zdania. Przy kilku zmianach tematu domyka najpierw najnowszy wątek. Wyraźne „stop” podczas odpowiedzi kasuje również oczekujący powrót.
 
 `--no-barge-in` wraca do starego trybu (mikrofon wyciszony na czas mówienia).
 
