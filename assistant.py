@@ -10,6 +10,7 @@ import argparse
 import collections
 import dataclasses
 import difflib
+import itertools
 import json
 import os
 import queue
@@ -446,7 +447,9 @@ class Assistant:
         self.mic_pipeline = None
         self.mute_until = 0.0           # nie słuchamy, gdy asystent mówi (inaczej gada sam ze sobą)
         self.busy = threading.Lock()    # jedna odpowiedź Claude'a naraz
-        self.turns = queue.Queue()
+        self.turns = queue.PriorityQueue()
+        self.turn_sequence = itertools.count()
+        self.order_pending = threading.Event()
         self.audio_replies = queue.Queue()
         self.generation_lock = threading.Lock()
         self.generating_audio = None
@@ -989,15 +992,26 @@ class Assistant:
         self.enqueue_turn(UserTurn(text, route, None, [], line.t))
 
     def enqueue_turn(self, turn):
-        self.turns.put(turn)
+        self.turns.put((0, next(self.turn_sequence), turn))
         if self.busy.locked() or self.barge_active:
             events.bus.emit("respond_queued", why="wypowiedź w kolejce")
 
     def response_loop(self):
         while True:
-            turn = self.turns.get()
+            entry = self.turns.get()
+            _, _, turn = entry
             try:
                 with self.busy:
+                    if not isinstance(turn, UserTurn):
+                        if not self.turns.empty():
+                            # Podczas czekania na blokadę mogła nadejść wypowiedź człowieka.
+                            self.turns.put(entry)
+                            continue
+                        try:
+                            self.run_order(turn)
+                        finally:
+                            self.order_pending.clear()
+                        continue
                     self.answer_streaming(1, turn=turn)
                     while self.operator_task and not self.interrupted:
                         task, self.operator_task = self.operator_task, None
@@ -1969,47 +1983,52 @@ class Assistant:
             log("💥", f"Strażnicy: {type(e).__name__}: {e}")
 
     def _orders_loop(self):
-        """Co 15 s: które stałe zlecenie wybiło. Jedno naraz, każde w swoim wątku (nie blokuje przypomnień)."""
-        running: set[str] = set()
-
-        def run(o: dict):
-            try:
-                self.run_order(o)
-            finally:
-                running.discard(o["id"])
-
+        """Co 15 s dodaj najwyżej jedno zaległe zlecenie do kolejki wspólnej sesji."""
         while True:
             time.sleep(15)
+            if self.order_pending.is_set():
+                continue
             try:
                 now = time.time()
                 for o in standing.load_orders():
-                    if o["next_t"] <= now and o["id"] not in running and not running:
-                        running.add(o["id"])
-                        threading.Thread(target=run, args=(o,), daemon=True, name="standing-order").start()
+                    if o.get("enabled", True) and o["next_t"] <= now:
+                        self.order_pending.set()
+                        self.turns.put((1, next(self.turn_sequence), o))
+                        break
             except Exception as e:  # noqa: BLE001
                 log("💥", f"Stałe zlecenia: {e}")
 
     def run_order(self, o: dict):
+        if o not in standing.load_orders():
+            return  # w kolejce zlecenie mogło zostać zmienione, wyłączone lub usunięte
         now = time.time()
         lines = [l for l in self.store.since(self.store.retention, speech_only=True) if l.t > o["last_t"]]
         if not any(l.who != "asystent" for l in lines):
-            standing.update_order(o["id"], next_t=now + o["every_min"] * 60)
+            standing.finish_order(o, next_t=now + o["every_min"] * 60)
             return
         upto = lines[-1].t
         try:
             t0 = time.perf_counter()
-            prompt = standing.order_prompt(o, Transcript.fmt(lines))
-            raw, engine, model = self.ask_background(prompt, standing.ORDER_SYSTEM)
-            rows = standing.parse_rows(raw, len(o["columns"]))
-            events.bus.emit("standing_order", id=o["id"], name=o["name"], engine=engine, prompt=prompt, reply=raw,
+            session = self.session
+            engine, model = session.kind, session.model
+            sit = self.situations.get()
+            columns = o["columns"]
+            prompt = standing.order_prompt(o, Transcript.fmt(lines), sit.describe() if sit else None)
+            result = session.ask_stream(prompt, lambda _: None)
+            if result["is_error"]:
+                raise RuntimeError(f"Tura zlecenia: {result['subtype']}")
+            raw = result["text"]
+            rows = standing.parse_rows(raw, len(columns))
+            if not standing.finish_order(o, last_t=upto, next_t=now + o["every_min"] * 60,
+                                         runs=o.get("runs", 0) + 1, rows=o.get("rows", 0) + len(rows)):
+                return
+            events.bus.emit("standing_order", id=o["id"], name=o["name"], engine=engine, model=model, prompt=prompt, reply=raw,
                             rows=len(rows), secs=round(time.perf_counter() - t0, 2))
-            log("📋", f"Zlecenie „{o['name']}”: {len(lines)} linii → {len(rows)} wierszy [{model}, {time.perf_counter() - t0:.1f} s]")
-            self.writer.put(o["file"], o["columns"], rows)
-            standing.update_order(o["id"], last_t=upto, next_t=now + o["every_min"] * 60,
-                                  runs=o.get("runs", 0) + 1, rows=o.get("rows", 0) + len(rows))
+            log("📋", f"Zlecenie „{o['name']}”: {len(lines)} linii → {len(rows)} wpisów [{model}, {time.perf_counter() - t0:.1f} s]")
+            self.writer.put(o["file"], columns, rows)
         except Exception as e:  # noqa: BLE001 — znacznik zostaje, ten sam kawałek pójdzie za minutę
             log("💥", f"Zlecenie „{o['name']}”: {type(e).__name__}: {str(e)[:200]}")
-            standing.update_order(o["id"], next_t=now + 60)
+            standing.finish_order(o, next_t=now + 60)
 
     # --- przypomnienia (data/reminders.json — piszą też narzędzia mózgu)
     MISSED_S = 120   # spóźnione bardziej niż o tyle = „przegapione” (asystent był wyłączony)

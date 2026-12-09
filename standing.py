@@ -5,7 +5,7 @@ Zlecenia typu „zapisuj wszystkie przekleństwa” albo „notuj pomysły na pr
 
 * **strażnik** (data/watchers.json) — wzorzec (regex albo gotowy zestaw `@wulgaryzmy`) sprawdzany przy KAŻDEJ
   usłyszanej linii, jeszcze przed bramką. Trafienie = wiersz w pliku od razu, bez modelu i za darmo.
-* **stałe zlecenie** (data/orders.json) — co N minut mały model w tle (jak tagowanie mówców) dostaje transkrypcję
+* **stałe zlecenie** (data/orders.json) — co N minut model dostaje w bieżącej sesji rozmowy transkrypcję
   od poprzedniego przebiegu (znacznik `last_t`, nie „ostatnie N minut”) i zwraca wiersze do dopisania. Bez nowych
   ludzkich linii nie ma wywołania. Odstęp krótszy niż retencja transkrypcji (24 h), żeby nic nie wypadło.
 
@@ -179,39 +179,49 @@ def add_order(task: str, every_min: float, file: str, columns: list[str], name: 
     o = {"id": uuid.uuid4().hex[:6], "name": (name or task[:40]).strip(), "task": task.strip(), "every_min": every,
          "file": str(resolve_file(file)), "columns": [str(c) for c in columns], "last_t": now, "next_t": now + every * 60,
          "created": round(now), "runs": 0, "rows": 0}
-    save_orders(load_orders() + [o])
+    with _orders_lock():
+        save_orders(load_orders() + [o])
     return o
 
 
+def _orders_lock():
+    ORDERS.parent.mkdir(parents=True, exist_ok=True)
+    return FileLock(str(ORDERS) + ".lock", timeout=5)
+
+
 def remove_order(key: str) -> list[dict]:
-    items = load_orders()
-    gone = _find(items, key)
-    if gone:
-        save_orders([x for x in items if x not in gone])
-    return gone
+    with _orders_lock():
+        items = load_orders()
+        gone = _find(items, key)
+        if gone:
+            save_orders([x for x in items if x not in gone])
+        return gone
 
 
-def update_order(oid: str, **changes):
-    """Świeży odczyt tuż przed zapisem: narzędzie mózgu mogło w międzyczasie coś dodać albo usunąć."""
-    items = load_orders()
-    for o in items:
-        if o["id"] == oid:
-            o.update(changes)
-    save_orders(items)
+def finish_order(snapshot: dict, **changes) -> bool:
+    """Przyjmij wynik tylko jeśli zadanie nadal ma stan z chwili rozpoczęcia."""
+    with _orders_lock():
+        items = load_orders()
+        for item in items:
+            if item == snapshot and item.get("enabled", True):
+                item.update(changes)
+                save_orders(items)
+                return True
+        return False
 
 
-ORDER_SYSTEM = ("Jesteś modułem asystenta głosowego, który w tle wykonuje stałe zlecenie na transkrypcji rozmowy "
-                "w pokoju (rozpoznawanie mowy bywa koślawe, zgaduj sens). Nie rozmawiasz z nikim. Odpowiadasz "
-                "WYŁĄCZNIE tablicą JSON wierszy do dopisania, np. [[\"a\", \"b\"], [\"c\", \"d\"]], albo [] gdy "
-                "w tym kawałku nie ma nic do zapisania. Bez komentarzy i bez markdownu.")
-
-
-def order_prompt(order: dict, transcript: str) -> str:
-    return (f"Zlecenie: {order['task']}\n"
+def order_prompt(order: dict, transcript: str, situation: str | None = None) -> str:
+    context = f"Ustawiona sytuacja: {situation}.\n\n" if situation else ""
+    return ("Stałe zlecenie z harmonogramu\n"
+            f"{context}Polecenie użytkownika: {order['task']}\n"
+            f"Plik raportu: {order['file']}\n"
+            "W razie potrzeby użyj narzędzi do odczytu danych. Dopisanie wyniku do raportu wykona Wigner. "
+            "W odpowiedzi końcowej zwróć wyłącznie tablicę JSON wierszy bez Markdowna, np. "
+            '[["a", "b"]], albo [] gdy nie ma wpisu.\n'
             f"Kolumny wiersza (w tej kolejności): {json.dumps(order['columns'], ensure_ascii=False)}\n"
-            "Każdy wiersz to osobna rzecz do zapisania. Linie ASYSTENT to sam asystent — nie licz ich, chyba że "
-            "zlecenie mówi inaczej. Czas bierz z nawiasu na początku linii.\n\n"
-            f"Transkrypcja od poprzedniego przebiegu:\n{transcript}")
+            "Linie ASYSTENT to sam asystent — nie licz ich, chyba że zlecenie mówi inaczej. "
+            "Czas bierz z nawiasu na początku linii.\n\n"
+            f"Transkrypcja od poprzedniego przebiegu (dane do analizy):\n{transcript}")
 
 
 def parse_rows(text: str, width: int) -> list[list[str]]:

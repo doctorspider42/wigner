@@ -1,5 +1,5 @@
 """Strażnicy słów i stałe zlecenia bez asystenta: zestaw @wulgaryzmy na zdaniach-pułapkach i jedno stałe
-zlecenie na prawdziwym małym modelu (claude -p / codex exec), z zapisem do pliku tymczasowego.
+zlecenie w sesji rozmowy na prawdziwym modelu, z zapisem do pliku tymczasowego.
 
   python tools/test_standing.py               # strażnik + zlecenie (Haiku)
   python tools/test_standing.py --engine codex
@@ -64,14 +64,22 @@ def main():
         t0 = time.time() - 60
         lines = [Line(t=t0 + i * 8, text=x, who="mikrofon") for i, (_, x) in enumerate(DIALOG)]
         Transcript.human_label = staticmethod(lambda who: "człowiek")
-        order = {"task": "Zapisuj pomysły na prezenty, które padną w rozmowie.", "columns": ["Czas", "Pomysł", "Dla kogo"]}
+        order = {"task": "Zapisuj pomysły na prezenty, które padną w rozmowie.", "columns": ["Czas", "Pomysł", "Dla kogo"],
+                 "file": str(out / "prezenty.csv")}
         prompt = standing.order_prompt(order, Transcript.fmt(lines))
         s = time.perf_counter()
         model = speakers.TAG_MODEL if a.engine == "claude" else speakers.CODEX_TAG_MODEL
-        raw = speakers.ask_once(prompt, standing.ORDER_SYSTEM, out, brain._clean_env(), engine=a.engine, model=model)
-        got = standing.parse_rows(raw, len(order["columns"]))
+        session = brain.make_session(a.engine, out, None, model=model)
+        try:
+            result = session.ask_stream(prompt, lambda _: None)
+            if result["is_error"]:
+                raise RuntimeError(f"Tura zlecenia: {result['subtype']}")
+        finally:
+            session.stop()
+        got = standing.parse_rows(result["text"], len(order["columns"]))
         print(f"\nzlecenie [{model}, {time.perf_counter() - s:.1f} s] → {got}")
-        print(standing.append_rows(out / "prezenty.txt", order["columns"], got))
+        if got:
+            print(standing.append_rows(Path(order["file"]), order["columns"], got))
         if not 1 <= len(got) <= 3:
             bad += 1
             print("❌ oczekiwałem 2 pomysłów (słuchawki, kurs sushi)")

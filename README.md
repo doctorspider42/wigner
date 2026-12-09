@@ -606,7 +606,7 @@ Mózg (Claude albo Codex) dostaje **własny serwer narzędzi** [pc_tools.py](pc_
 | `clipboard`, `type_text` | schowek (odczyt/wstaw), wpisanie tekstu w aktywne okno |
 | `note`, `open_folder`, `find_files` | listy w `data/notes/` (zakupy, notatki, do zrobienia…), foldery (pobrane, dokumenty…), szukanie plików po nazwie |
 | **`reminder`** | przypomnienia na godzinę / dzień, **cykliczne** (codziennie, w dni robocze, co tydzień), lista, usuwanie. Przeżywają restart |
-| **`watch_words`**, **`standing_order`** | **zlecenia na rozmowie nie do Wignera**: strażnik słów (regex albo `@wulgaryzmy`) i cykliczne zlecenie dla małego modelu w tle, wiersze do .xlsx / .csv / .txt. Szczegóły niżej ⬇️ |
+| **`watch_words`**, **`standing_order`** | **zlecenia na rozmowie nie do Wignera**: strażnik słów (regex albo `@wulgaryzmy`) i cykliczne zlecenie w bieżącej sesji rozmowy, wiersze do .xlsx / .csv / .txt. Szczegóły niżej ⬇️ |
 | **`look_at_screen`** | **widzi ekran**: zrzut aktywnego okna / monitora / wszystkich monitorów, pomniejszony do 1568 px, JPEG, wraca do mózgu jako obraz MCP |
 | **`office`** | **Excel i Word bez okna i bez focusu**: czytanie, wpisywanie (z formułami), czyszczenie, nowe arkusze i pliki, zamiana tekstu w Wordzie. Szczegóły niżej ⬇️ |
 | **`powershell`** | **dowolne polecenie**, gdy nie ma gotowego narzędzia |
@@ -662,8 +662,8 @@ Bramka basala słusznie uznaje „kurwa mać” za zdanie nie do asystenta, wię
 | | 👂 strażnik słów (`watch_words`) | 📋 stałe zlecenie (`standing_order`) |
 |---|---|---|
 | kiedy | przy **każdej** usłyszanej linii, jeszcze przed bramką | od 2 minut do 24 godzin, tylko gdy padło coś nowego |
-| czym | wzorzec: regex albo gotowy zestaw `@wulgaryzmy` | mały model w tle (Haiku przez `claude -p` albo gpt-6-sol przez `codex exec`), jak tagowanie mówców |
-| co widzi | jedną linię | transkrypcję **od poprzedniego przebiegu** (znacznik `last_t`, więc nic nie wypada i nic się nie dubluje) |
+| czym | wzorzec: regex albo gotowy zestaw `@wulgaryzmy` | kolejna tura w bieżącej sesji rozmowy z jej narzędziami, po oczekujących wiadomościach użytkownika |
+| co widzi | jedną linię | profil użytkownika, bieżącą sytuację i transkrypcję **od poprzedniego przebiegu** (według `last_t`, w granicach bufora transkrypcji) |
 | koszt | zero, wiersz w pliku po ~1 s | jedno wywołanie na przebieg, nic w ciszy |
 | do czego | „zapisuj przekleństwa”, „licz, ile razy pada «w sumie»” | „notuj pomysły na prezenty”, „wypisuj zadania z narady” |
 
