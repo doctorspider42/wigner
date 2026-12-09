@@ -42,7 +42,6 @@ from transcript import Transcript
 
 SR = 16000
 CHUNK = 512                     # 32 ms — rozmiar ramki Silero VAD przy 16 kHz
-MAX_SEGMENT_S = 25
 # Wczesny podgląd szybkich akcji (tylko w trakcie sytuacji): przy krótkiej pauzie w środku wypowiedzi
 # Whisper bierze samą końcówkę (od poprzedniej pauzy) i sprawdza frazy. Bramka i mózg dalej dostają
 # całe wypowiedzi po zwykłej ciszy (--silence-ms), więc ich kontekst się nie zmienia.
@@ -261,6 +260,7 @@ STOP_WORDS = {"dosc", "stop", "stopp", "przestan", "wystarczy", "starczy", "cisz
 # przerywają tylko, gdy to krótka wypowiedź (≤3 słowa własne): „dobra”, „okej dzięki”
 SOFT_STOP_WORDS = {"dobra", "dobrze", "okej", "ok", "jasne", "rozumiem"}
 BARGE_MIN_RMS = 0.006
+BARGE_THRESHOLD = 0.8
 FOLLOWUP_S = gate.FOLLOWUP_S   # okno rozmowy po odpowiedzi asystenta: bramka z niższym progiem   # poniżej — cisza w pokoju, nie ma czego słuchać
 
 
@@ -301,6 +301,14 @@ def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop
     import sounddevice as sd
     q: queue.Queue = queue.Queue(maxsize=2)
 
+    def enqueue(item):
+        while stop is None or not stop.is_set():
+            try:
+                q.put(item, timeout=0.05)
+                return
+            except queue.Full:
+                continue
+
     def producer():
         try:
             for i, s in enumerate(sentences):
@@ -313,16 +321,22 @@ def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop
                 r.raise_for_status()
                 events.bus.emit("tts_chunk", i=i, text=s, engine="serwer", synth_s=round(time.perf_counter() - t0, 2),
                                 audio_s=round(len(r.content) / 4 / int(r.headers["X-Sample-Rate"]), 2))
-                q.put((int(r.headers["X-Sample-Rate"]), np.frombuffer(r.content, dtype=np.float32), s))
+                enqueue((int(r.headers["X-Sample-Rate"]), np.frombuffer(r.content, dtype=np.float32), s))
         except Exception as e:
-            q.put(e)
-        q.put(None)
+            enqueue(e)
+        enqueue(None)
 
     threading.Thread(target=producer, daemon=True).start()
     stream = None
     try:
         cut = False
-        while not cut and (item := q.get()) is not None:
+        while not cut and (stop is None or not stop.is_set()):
+            try:
+                item = q.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if item is None:
+                break
             if isinstance(item, Exception):
                 raise item
             if stop is not None and stop.is_set():
@@ -628,7 +642,9 @@ class Assistant:
                         peek_from = len(cur)
                 else:
                     peeked = False
-                if (ev and "end" in ev) or len(cur) * CHUNK / SR > MAX_SEGMENT_S:
+                # Whisper obsługuje długie wejście w oknach. Granica okna ASR
+                # nie kończy tury człowieka.
+                if ev and "end" in ev:
                     events.bus.emit("vad", active=False)
                     self.seg_closed = self.seg_no
                     speech = np.concatenate(cur)
@@ -791,8 +807,7 @@ class Assistant:
             return
         if playback and not self.perm_pending and norm_words(text) and all(w in STOP_WORDS | SOFT_STOP_WORDS for w in norm_words(text)):
             events.bus.emit("asr", text=text, dur_s=round(dur, 2), ms=round(asr_ms, 1))
-            if self.barge_active and self.played is playback[-1][0]:
-                self.interrupt(f"usłyszałem „{text}”")
+            self.interrupt(f"usłyszałem „{text}”", expected_played=playback[-1][0])
             return
         with self.perm_lock:
             pending_id = next(iter(self.perm_pending), None)
@@ -1026,11 +1041,11 @@ class Assistant:
         audio = ReplyAudio(trace=tr, brain_start=self.t_brain)
         stream = brain.ReplyStream(on_sentence=audio.sentences.put, on_tag=self.handle_tag)
         reply_t = audio.chat_t
-        self.audio_replies.put(audio)
         with self.generation_lock:
             self.generating_audio = audio
             self.active_session = session or self.session
-        self.interrupted = None
+            self.interrupted = None
+        self.audio_replies.put(audio)
         try:
             info: dict
             try:
@@ -1407,14 +1422,15 @@ class Assistant:
 
         barge = not self.args.no_barge_in
         with self.tts_lock:
-            self.stop_speaking = audio.stopped if audio else threading.Event()
-            self.playing_audio = audio
-            self.played = audio.played if audio else []
-            spoken = self.played
-            if barge:
-                self.start_barge()   # mikrofon dalej słucha — „dobra, dość” przerywa
-            else:
-                self.mute_until = time.time() + 600   # stary tryb: głuchy na czas mówienia
+            with self.generation_lock:
+                self.stop_speaking = audio.stopped if audio else threading.Event()
+                self.playing_audio = audio
+                self.played = audio.played if audio else []
+                spoken = self.played
+                if barge:
+                    self.start_barge()
+                else:
+                    self.mute_until = time.time() + 600   # stary tryb: głuchy na czas mówienia
             events.bus.emit("tts_start", text=first, chat_t=chat_t)
 
             def on_play(s: str):
@@ -1431,13 +1447,14 @@ class Assistant:
             try:
                 self.speak(chain(), on_play)
             finally:
-                if barge:
-                    self.stop_barge()
+                with self.generation_lock:
+                    if barge:
+                        self.stop_barge()
+                    self.playing_audio = None
                 events.bus.emit("tts_end")
                 self.last_spoke_end = time.time()   # od teraz okno rozmowy (FOLLOWUP_S)
                 self.last_reply = " ".join(spoken)[-200:]
                 # krótki „ogon”: pogłos ostatniego słowa nie może odpalić nowej wypowiedzi
-                self.playing_audio = None
                 self.echo_until = time.time() + 0.4
                 self.mute_until = 0.0 if barge else time.time() + 0.4
 
@@ -1451,20 +1468,58 @@ class Assistant:
         self.barge_active = False
         self.barge_ring.clear()
 
-    def queue_barge_review(self, sampled, audio, heard, spoken, interrupted):
+    def queue_barge_review(self, sampled, audio, heard, spoken, interrupted, played=None, previous=""):
         try:
-            self.barge_reviews.put_nowait((sampled, audio, heard, spoken, interrupted))
+            self.barge_reviews.put_nowait((sampled, audio, heard, spoken, interrupted, played, previous))
         except queue.Full:
             events.bus.emit("barge_review", sampled=sampled, heard=heard, spoken=spoken,
                             interrupted=interrupted, error="Kolejka prób pełna")
 
+    def barge_score(self, client, sampled, heard, spoken, previous):
+        history = [line for line in self.store.since(gate.CONTEXT_SECONDS, speech_only=True) if line.t < sampled][-6:]
+        last = gate.Line(t=sampled, text=heard)
+        context = ("Wigner zaczął odpowiadać na wcześniejszą wypowiedź człowieka. "
+                   "Człowiek może nadal mówić do Wignera i kończyć tę samą myśl. "
+                   "Mikrofon może łapać echo głośnika. "
+                   f"Ostatnie zdania Wignera: {spoken or '(synteza jeszcze trwa)'}.")
+        if previous:
+            context += f" Poprzedni fragment z mikrofonu (może nakładać się na ostatni): {previous}"
+        state = gate.build_state(history, last, now=sampled, situation=context)
+        response = client.post(gate.BASAL_URL, json={"state": state, "lang": "pl",
+            "questions": {"interrupt": {"type": "noul",
+                "instructions": "Czy słyszany człowiek mówi teraz do Wignera i Wigner powinien oddać mu głos?",
+                "criteria": {"true": "Dalszy ciąg pytania, prośby lub wyjaśnienia do Wignera, także urwany "
+                                     "fragment rozpoczętej wcześniej myśli bez imienia. Także poprawka, "
+                                     "nowe pytanie do Wignera lub prośba o zatrzymanie.",
+                             "false": "Potakiwanie, podziękowanie, echo, szum lub rozmowa z kimś innym. "
+                                      "Jeśli człowiek zwraca się do innej osoby, także gdy prosi ją o coś, "
+                                      "Wigner mówi dalej."}}}})
+        response.raise_for_status()
+        score = float(response.json()["answers"]["interrupt"]["noul"])
+        if not 0 <= score <= 1:
+            raise ValueError("Niepoprawny wynik basala")
+        return score
+
     def review_barge_loop(self):
-        # Independent from TTS and the real stop decision, including network and disk I/O.
+        # Klasyfikacja i zapis próbki poza wątkami Whispera i odtwarzania.
         folder = DATA / "segments" / "wtracenia"
         with httpx.Client(timeout=5) as client:
             while True:
-                sampled, audio, heard, spoken, interrupted = self.barge_reviews.get()
+                sampled, audio, heard, spoken, interrupted, played, previous = self.barge_reviews.get()
                 result = dict(sampled=sampled, heard=heard, spoken=spoken, interrupted=interrupted)
+                try:
+                    eligible = (played is not None and self.barge_active and self.played is played
+                                and not self.stop_speaking.is_set())
+                    score = self.barge_score(client, sampled, heard, spoken, previous) if eligible else None
+                    if score is not None:
+                        directed = score >= BARGE_THRESHOLD
+                        result.update(score=score, would_interrupt=directed)
+                        if directed:
+                            result["interrupted"] = self.interrupt(
+                                f"Basal rozpoznał wypowiedź do mnie (p={score:.2f}): „{heard}”",
+                                expected_played=played)
+                except (httpx.HTTPError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+                    result["error"] = str(exc)
                 try:
                     folder.mkdir(parents=True, exist_ok=True)
                     path = folder / f"barge-{time.time_ns()}.wav"
@@ -1476,45 +1531,30 @@ class Assistant:
                         old.unlink(missing_ok=True)
                 except OSError as exc:
                     result["audio_error"] = str(exc)
-                try:
-                    history = [line for line in self.store.since(gate.CONTEXT_SECONDS, speech_only=True) if line.t < sampled][-6:]
-                    last = gate.Line(t=sampled, text=heard)
-                    state = gate.build_state(history, last, situation=(
-                        "Trwa odpowiedź głosowa. Ostatnie zdanie przekazane do odtwarzania: "
-                        + (spoken or "(synteza jeszcze trwa)") + ". Mikrofon może łapać echo głośnika."))
-                    response = client.post(gate.BASAL_URL, json={"state": state, "lang": "pl",
-                        "questions": {"interrupt": {"type": "noul",
-                            "instructions": "Czy człowiek chce teraz zatrzymać Wignera, poprawić go lub przejąć głos?",
-                            "criteria": {"true": "Wyraźna prośba o zatrzymanie, korekta albo pytanie do mówiącego asystenta.",
-                                         "false": "Potakiwanie, podziękowanie, rozmowa z kimś innym, echo, szum lub brak jasnej intencji."}}}})
-                    response.raise_for_status()
-                    score = float(response.json()["answers"]["interrupt"]["noul"])
-                    if not 0 <= score <= 1:
-                        raise ValueError("Niepoprawny wynik basala")
-                    result.update(score=score, would_interrupt=score >= 0.7)
-                except (httpx.HTTPError, KeyError, TypeError, ValueError, RuntimeError) as exc:
-                    result["error"] = str(exc)
                 events.bus.emit("barge_review", **result)
 
     def barge_loop(self, played):
-        """Co ~0,7 s Whisper słucha ostatnich ~2,5 s. Słowa, które asystent właśnie mówi, to echo
-        z głośników — odrzucamy. Jeśli w reszcie jest słowo-stop albo imię asystenta: przerywamy."""
-        while self.barge_active and self.played is played and not self.stop_speaking.is_set():
-            time.sleep(0.7)
-            chunks = list(self.barge_ring)
-            if len(chunks) < 25 or not self.barge_active:
+        """Sprawdza słowa-stop lokalnie, a resztę mowy przekazuje do Basala."""
+        previous = ""
+        stop = self.stop_speaking
+        while not stop.wait(0.7) and self.barge_active and self.played is played:
+            chunks = self.barge_ring.copy()
+            if len(chunks) < 25:
                 continue
             audio = np.concatenate([speech for speech, _ in chunks])
             rms = float(np.sqrt(np.mean(audio[-SR:] ** 2)))
             if rms < BARGE_MIN_RMS:
+                previous = ""
                 continue   # cisza — szkoda GPU
             sampled = time.time()
-            spoken = self.played[-1] if self.played else ""
+            spoken = " ".join(played[-2:])
             t0 = time.perf_counter()
             with self.asr_lock:
+                if not self.barge_active or self.played is not played or stop.is_set():
+                    continue
                 segs, _ = self.whisper.transcribe(audio, language="pl", beam_size=1, condition_on_previous_text=False)
                 heard = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.7).strip()
-            if not heard or not self.barge_active or self.played is not played:
+            if not heard or not self.barge_active or self.played is not played or stop.is_set():
                 continue
             if any(h in heard.lower() for h in HALLUCINATIONS):   # „Dziękuję za oglądanie” z szumu
                 events.bus.emit("barge_check", heard=heard, own=[], hit=None, rms=round(rms, 4), why="halucynacja Whispera")
@@ -1532,22 +1572,31 @@ class Assistant:
             events.bus.emit("barge_check", heard=heard, own=own, hit=hit, rms=round(rms, 4),
                             ms=round((time.perf_counter() - t0) * 1000))
             if hit:
-                self.interrupt(f"usłyszałem „{heard}” (słowo: {hit})")
-                self.queue_barge_review(sampled, audio, heard, spoken, True)
+                interrupted = self.interrupt(f"usłyszałem „{heard}” (słowo: {hit})", expected_played=played)
+                self.queue_barge_review(sampled, audio, heard, spoken, interrupted)
                 return
-            self.queue_barge_review(sampled, audio, heard, spoken, False)
+            if playback_echo(heard, spoken) or gate.courtesy_only(heard):
+                self.queue_barge_review(sampled, audio, heard, spoken, False)
+                continue
+            self.queue_barge_review(sampled, audio, heard, spoken, False, played, previous)
+            previous = heard
 
-    def interrupt(self, why: str):
+    def interrupt(self, why: str, *, expected_played=None) -> bool:
         """Natychmiast: cisza w głośniku, porzucamy resztę zdań, przerywamy Claude'a."""
-        if self.stop_speaking.is_set():
-            return
-        self.stop_speaking.set()
         with self.generation_lock:
+            if expected_played is not None and (
+                    not self.barge_active or self.played is not expected_played):
+                return False
+            if self.stop_speaking.is_set():
+                return False
+            self.stop_speaking.set()
+            played = " ".join(self.played)
             if self.playing_audio is not None and self.playing_audio is self.generating_audio:
                 self.interrupted = why
                 self.active_session.interrupt()
         log("✋", f"Przerwane: {why}")
-        events.bus.emit("interrupted", why=why, played=" ".join(self.played))
+        events.bus.emit("interrupted", why=why, played=played)
+        return True
 
     def say(self, text: str, always: bool = False, chat_t: float | None = None):
         """Cały tekst naraz (np. dzwonek minutnika) — tnie na zdania i mówi jak strumień."""
