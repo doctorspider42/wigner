@@ -8,6 +8,7 @@ huggingface-hub
 sounddevice
 numpy
 httpx
+ha-philipsjs>=3.3.0,<4
 # Whisper na GPU pod Windows:
 nvidia-cublas-cu12
 nvidia-cudnn-cu12==9.*

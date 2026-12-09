@@ -795,11 +795,11 @@ TOOLS = {
 }
 
 
-def call(name: str, args: dict) -> tuple[bool, str, Image | None]:
+def call(name: str, args: dict, registry=TOOLS) -> tuple[bool, str, Image | None]:
     t0 = time.perf_counter()
     img = None
     try:
-        fn = TOOLS[name][0]
+        fn = registry[name][0]
         raw = fn(**(args or {}))
         img = raw if isinstance(raw, Image) else None
         res, ok = str(raw), True
@@ -815,7 +815,7 @@ def call(name: str, args: dict) -> tuple[bool, str, Image | None]:
     return ok, res, img
 
 
-def serve():
+def serve(registry=TOOLS, server_name="wigner-pc"):
     """MCP po stdio: initialize, tools/list, tools/call."""
     stdin = open(sys.stdin.fileno(), encoding="utf-8", closefd=False)
     out = open(sys.stdout.fileno(), "w", encoding="utf-8", closefd=False, buffering=1)
@@ -837,11 +837,11 @@ def serve():
         try:
             if method == "initialize":
                 reply(mid, {"protocolVersion": params.get("protocolVersion", "2025-06-18"),
-                            "capabilities": {"tools": {}}, "serverInfo": {"name": "wigner-pc", "version": "0.1"}})
+                            "capabilities": {"tools": {}}, "serverInfo": {"name": server_name, "version": "0.1"}})
             elif method == "tools/list":
-                reply(mid, {"tools": [{"name": n, "description": d, "inputSchema": sch} for n, (_, d, sch) in TOOLS.items()]})
+                reply(mid, {"tools": [{"name": n, "description": d, "inputSchema": sch} for n, (_, d, sch) in registry.items()]})
             elif method == "tools/call":
-                ok, res, img = call(params.get("name"), params.get("arguments") or {})
+                ok, res, img = call(params.get("name"), params.get("arguments") or {}, registry)
                 content = [{"type": "text", "text": res}]
                 if img:
                     import base64

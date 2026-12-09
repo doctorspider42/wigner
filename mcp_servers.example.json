@@ -1,5 +1,12 @@
 {
   "mcpServers": {
+    "tv": {
+      "description": "Android TV: aplikacje, pilot, wejścia HDMI, ekran. Ambilight Philips przez jointSPACE po sparowaniu za pomocą philips_ambilight.py.",
+      "command": "C:/sciezka/do/wigner/.venv/Scripts/python.exe",
+      "args": ["C:/sciezka/do/wigner/tv_tools.py"],
+      "env": {"WIGNER_TV_ADDRESS": "ADRES_TV:5555", "WIGNER_TV_ADB": "C:/sciezka/do/platform-tools/adb.exe"},
+      "disabled": true
+    },
     "pamiec": {
       "description": "trwała pamięć faktów o domownikach i preferencjach (graf wiedzy)",
       "command": "npx",
