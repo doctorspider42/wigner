@@ -63,5 +63,56 @@ def ambilight(action, style=None, preset=None):
     return json.dumps(asyncio.run(control(action, style, preset)), ensure_ascii=False)
 
 
+async def picture_style(preset):
+    tv = PhilipsTV(host(), 6, secured_transport=True, **json.loads(credentials_file().read_bytes()))
+    try:
+        await tv.getSystem()
+        structure = await tv.getMenuItemsSettingsStructure() or {}
+        pending = [structure.get("node") or {}]
+        while pending:
+            node = pending.pop()
+            if node.get("context") == "picture_style" and node.get("type") == "LIST_NODE":
+                break
+            pending.extend(node.get("data", {}).get("nodes", []))
+        else:
+            raise ValueError("Philips nie udostępnia ustawienia stylu obrazu przez API.")
+
+        node_id = node["node_id"]
+        async def read():
+            values = await tv.getMenuItemsSettingsCurrentValue([node_id])
+            if not values.get(node_id):
+                raise RuntimeError("Brak odczytu stylu obrazu z TV.")
+            return values[node_id]
+
+        current = await read()
+        data = current.get("data", {})
+        names = {item["enum_id"]: item["string_id"].rsplit(".", 1)[-1].removeprefix("MAIN_")
+                 for item in data.get("enum_values", []) if item.get("string_id")}
+        available = {names[item["enum_id"]]: item["enum_id"] for item in data.get("enum_values", [])
+                     if item["enum_id"] in names and item.get("available", True) and item.get("controllable", True)}
+        if not current.get("Controllable", True) or not current.get("Available", True):
+            available.clear()
+        selected = data.get("selected_item")
+        if preset is not None:
+            key = preset.strip().upper()
+            key = {"GRA": "GAME", "STANDARDOWY": "STANDARD"}.get(key, key)
+            if key not in available:
+                raise ValueError(f"TV nie oferuje tego trybu na aktualnym źródle. Dostępne: {list(available)}")
+            wanted = available[key]
+            if selected != wanted:
+                if await tv.postMenuItemsSettingsUpdateData({node_id: {"select_item": wanted}}) is None:
+                    raise RuntimeError("TV odrzucił zmianę stylu obrazu.")
+                selected = (await read()).get("data", {}).get("selected_item")
+                if selected != wanted:
+                    raise RuntimeError("TV nie potwierdził zmiany stylu obrazu.")
+        return {"aktywny": names.get(selected), "dostępne": list(available)}
+    finally:
+        await tv.aclose()
+
+
+def picture(preset=None):
+    return json.dumps(asyncio.run(picture_style(preset)), ensure_ascii=False)
+
+
 if __name__ == "__main__":
     asyncio.run(pair())

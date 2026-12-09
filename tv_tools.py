@@ -7,7 +7,7 @@ import subprocess
 from PIL import Image as PILImage
 
 from pc_tools import Image, NOWIN, S, serve
-from philips_ambilight import ambilight
+from philips_ambilight import ambilight, picture
 
 
 KEYS = {
@@ -105,6 +105,10 @@ TOOLS = {
                      S({"action": {"type": "string", "enum": ["on", "off", "status", "styles", "set_style"]},
                         "style": {"type": "string"}, "preset": {"type": "string"}}, ["action"])),
     "tv_status": (status, "Sprawdź, jaka aplikacja lub okno jest teraz na wierzchu na TV.", S({})),
+    "tv_picture_style": (picture, "Tryb obrazu samego telewizora. Użyj dla „tryb gry”, „obraz standardowy”. "
+                         "Bez argumentu odczytuje bieżący tryb i dostępne presety dla aktualnego źródła. "
+                         "Pusta lista oznacza, że Philips nie udostępnił wyboru przez API.",
+                         S({"preset": {"type": "string", "description": "Gra, Standard lub nazwa z listy TV."}})),
     "tv_ambilight_video": (ambilight_video, "Ustaw tryb Ambilight reagujący na obraz: gra (Game), standard, "
                            "żywy (Vivid), immersyjny (Immersive) lub naturalny (Natural). Dotyczy diod za TV. "
                            "Potwierdź wybrany tryb na podstawie configuration.menuSetting w wyniku.",
