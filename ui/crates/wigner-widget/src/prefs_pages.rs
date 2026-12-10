@@ -1,7 +1,8 @@
-//! Okno ustawień: pasek nawigacji po lewej + strony. Projekt: kanwa „Wigner · panel ustawień 2099”,
-//! rząd „Redesign · nawigacja zamiast jednej ściany”.
+//! Okno ustawień: wąski pasek ikon po lewej + strony z kafelkami. Projekt: kanwa
+//! „Wigner — redesign preferencji” (mało tekstu, więcej ikon, szczegóły w podpowiedziach).
 
 use super::*;
+use crate::kit;
 use wigner_proto::event::{Profile, SituationAction, TaskKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -44,89 +45,132 @@ struct TaskRow<'a> {
 impl TaskRow<'_> {
     fn show(&self, ui: &mut egui::Ui, form: &mut Option<TaskForm>) -> Option<Command> {
         let mut command = None;
-        ui.push_id((self.kind, self.id), |ui| look::card().show(ui, |ui| {
+        let order = self.every_min.is_some();
+        ui.push_id((self.kind, self.id), |ui| kit::card_frame().inner_margin(egui::Margin { left: 16, right: 12, top: 12, bottom: 14 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(self.name);
+            if !self.enabled {
+                ui.multiply_opacity(0.55);
+            }
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
+            let mut edit = false;
+            let mut delete = false;
+            ui.horizontal(|ui| {
                 if let Some(min) = self.every_min {
-                    ui.label(format!("co {min} min"));
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(56.0, 44.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, 11, kit::a(look::ACCENT, 0.1));
+                    ui.painter().text(r.center() - egui::vec2(0.0, 6.0), egui::Align2::CENTER_CENTER, format!("{min:.0}"), egui::FontId::proportional(15.0), look::ACCENT);
+                    ui.painter().text(r.center() + egui::vec2(0.0, 10.0), egui::Align2::CENTER_CENTER, "min", egui::FontId::proportional(10.0), look::ACCENT);
+                    ui.add_space(6.0);
                 }
-                if !self.enabled { ui.label("Wstrzymane"); }
+                let right = if self.notify.is_some() { 4.0 * 34.0 + 10.0 } else { 3.0 * 34.0 + 10.0 };
+                let w = (ui.available_width() - right).max(60.0);
+                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.add(egui::Label::new(egui::RichText::new(self.name).size(14.5).color(look::TEXT)).truncate());
+                    if order {
+                        ui.add(egui::Label::new(egui::RichText::new(self.rule).size(12.0).color(kit::MUTED)).truncate()).on_hover_text(self.rule);
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if kit::switch(ui, self.enabled).on_hover_text(if self.enabled { "wstrzymaj" } else { "wznów" }).clicked() {
+                        command = Some(Command::SetTaskEnabled { kind: self.kind, id: self.id.into(), enabled: !self.enabled });
+                    }
+                    ui.add_space(6.0);
+                    delete = kit::ghost_icon(ui, "trash", "usuń", true).clicked();
+                    edit = kit::ghost_icon(ui, "edit", "edytuj", false).clicked();
+                    if let Some(on) = self.notify {
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(r, 9, kit::ICON_BG);
+                        }
+                        kit::icon(ui.painter(), r.center(), 16.0, "bell", if on { look::ACCENT } else { kit::MUTED });
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(if on { "powiadomienia o nowych wpisach: wł." } else { "powiadomienia o nowych wpisach: wył." }).clicked()
+                        {
+                            command = Some(Command::SetOrderNotifications { id: self.id.into(), enabled: !on });
+                        }
+                    }
+                });
             });
+            if edit || delete {
+                *form = Some(TaskForm { kind: self.kind, id: self.id.into(), delete,
+                    name: self.name.into(), rule: self.rule.into(), file: self.file.into(),
+                    columns: self.columns.map(|cols| cols.join("\n")), every_min: self.every_min });
+            }
             let editing = form.as_mut().filter(|f| f.kind == self.kind && f.id == self.id);
             if let Some(f) = editing {
                 let mut close = false;
+                ui.add_space(4.0);
                 if f.delete {
-                    ui.label("Usunąć to zadanie? Dotychczasowe wpisy zostaną w pliku.");
-                    if ui.button("Usuń zadanie").clicked() {
-                        command = Some(Command::RemoveTask { kind: self.kind, id: self.id.into() });
-                        close = true;
-                    }
+                    kit::note(ui, "Usunąć to zadanie? Dotychczasowe wpisy zostaną w pliku.");
+                    ui.horizontal(|ui| {
+                        if kit::button(ui, Some("trash"), "Usuń", true, true).clicked() {
+                            command = Some(Command::RemoveTask { kind: self.kind, id: self.id.into() });
+                            close = true;
+                        }
+                        if kit::button(ui, None, "Anuluj", false, true).clicked() {
+                            close = true;
+                        }
+                    });
                 } else {
-                    ui.label("Nazwa");
-                    ui.text_edit_singleline(&mut f.name);
+                    let w = ui.available_width();
+                    kit::field(ui, "edit", &mut f.name, "nazwa", w, false);
                     if let Some(min) = &mut f.every_min {
-                        ui.label("Odstęp w minutach");
-                        ui.add(egui::DragValue::new(min).range(2.0..=1440.0));
-                        ui.label("Polecenie");
-                        ui.text_edit_multiline(&mut f.rule);
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                            kit::icon(ui.painter(), r.center(), 16.0, "refresh", kit::MUTED);
+                            ui.add(egui::DragValue::new(min).range(2.0..=1440.0).suffix(" min"));
+                        });
+                        kit::area(ui, &mut f.rule, "polecenie dla mózgu", 2);
                     } else {
-                        ui.label("Wzorzec zdarzenia");
-                        ui.text_edit_singleline(&mut f.rule);
+                        kit::field(ui, "chat", &mut f.rule, "wzorzec zdarzenia", w, false);
                     }
-                    ui.label("Plik docelowy");
-                    ui.text_edit_singleline(&mut f.file);
+                    kit::field(ui, "file", &mut f.file, "plik docelowy", w, true);
                     if let Some(columns) = &mut f.columns {
-                        ui.label("Kolumny (każda w osobnym wierszu)");
-                        ui.text_edit_multiline(columns);
+                        kit::area(ui, columns, "kolumny, każda w osobnym wierszu", 2);
                     }
-                    if ui.button("Zapisz").clicked() {
-                        command = Some(Command::EditTask { kind: self.kind, id: self.id.into(),
-                            name: f.name.clone(), rule: f.rule.clone(), file: f.file.clone(),
-                            columns: f.columns.as_ref().map(|cols| cols.lines().map(str::to_owned).collect()), every_min: f.every_min });
-                    }
+                    ui.horizontal(|ui| {
+                        if kit::button(ui, Some("check"), "Zapisz", true, true).clicked() {
+                            command = Some(Command::EditTask { kind: self.kind, id: self.id.into(),
+                                name: f.name.clone(), rule: f.rule.clone(), file: f.file.clone(),
+                                columns: f.columns.as_ref().map(|cols| cols.lines().map(str::to_owned).collect()), every_min: f.every_min });
+                        }
+                        if kit::button(ui, None, "Zamknij", false, true).clicked() {
+                            close = true;
+                        }
+                    });
                 }
-                if ui.button(if f.delete { "Anuluj" } else { "Zamknij edycję" }).clicked() || close {
+                if close {
                     *form = None;
                 }
-            } else {
-                ui.add(egui::Label::new(self.rule).wrap());
-                ui.add(egui::Label::new(self.file).wrap().selectable(true));
-                if let Some(mut enabled) = self.notify {
-                    if ui.checkbox(&mut enabled, "Powiadomienia o nowych wpisach").changed() {
-                        command = Some(Command::SetOrderNotifications { id: self.id.into(), enabled });
-                    }
-                }
+            } else if !order {
+                kit::info_chip(ui, "chat", self.rule, kit::LABEL, "wzorzec zdarzenia");
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button(if self.enabled { "Wstrzymaj" } else { "Wznów" }).clicked() {
-                        command = Some(Command::SetTaskEnabled { kind: self.kind, id: self.id.into(), enabled: !self.enabled });
-                    }
-                    let edit = ui.button("Edytuj").clicked();
-                    let delete = ui.button("Usuń").clicked();
-                    if edit || delete {
-                        *form = Some(TaskForm { kind: self.kind, id: self.id.into(), delete,
-                            name: self.name.into(), rule: self.rule.into(), file: self.file.into(),
-                            columns: self.columns.map(|cols| cols.join("\n")), every_min: self.every_min });
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                    let file = self.file.rsplit(['\\', '/']).next().unwrap_or(self.file);
+                    kit::info_chip(ui, "file", file, kit::LABEL, self.file);
+                    if let Some(cols) = self.columns.filter(|c| !c.is_empty()) {
+                        kit::info_chip(ui, "columns", &cols.join(" · "), kit::LABEL, "kolumny");
                     }
                 });
             }
         }));
-        ui.add_space(6.0);
         command
     }
 }
 
-/// (strona, nazwa, ikona z `look::draw_icon`, podtytuł)
+/// (strona, tytuł, słowo w pasku, ikona z `kit::icon`)
 const PAGES: [(Page, &str, &str, &str); 9] = [
-    (Page::Assistant, "Asystent", "voice", "Mózg, głos i to, co Wigner może robić na Twoim komputerze."),
-    (Page::Hearing, "Słuch", "wave", "Model, który zamienia mowę na tekst."),
-    (Page::Personal, "Personalizacja", "person", "Jak Wigner ma z Tobą rozmawiać. Zawsze, w Claude i w Codexie, od następnego pytania."),
-    (Page::Now, "Teraz", "clock", "Chwilowy kontekst. Wigner ustawia go sam, gdy coś się zaczyna, i sam go zamyka. Tu możesz go poprawić."),
-    (Page::Reminders, "Przypomnienia", "bell", "Minutniki i przypomnienia. Przeżyją restart komputera."),
-    (Page::Watchers, "Zadania", "ear", "Reguły zapisu zdarzeń i cykliczne zlecenia na podstawie rozmów."),
-    (Page::Integrations, "Integracje", "plug", "Co jeszcze Wigner potrafi obsłużyć: światła, dom, pamięć, pliki."),
-    (Page::Look, "Wygląd", "spark", "Chmura na pulpicie: styl, wielkość i kiedy jest na wierzchu. Podgląd w kuli po lewej."),
-    (Page::System, "System", "sliders", "Aktualizacje i diagnostyka."),
+    (Page::Assistant, "Asystent", "Asystent", "spark"),
+    (Page::Hearing, "Słuch", "Słuch", "mic"),
+    (Page::Personal, "Ty", "Ty", "person"),
+    (Page::Now, "Teraz", "Teraz", "clock"),
+    (Page::Reminders, "Przypomnienia", "Przypom.", "bell"),
+    (Page::Watchers, "Zadania", "Zadania", "tasks"),
+    (Page::Integrations, "Dom i integracje", "Dom", "plug"),
+    (Page::Look, "Wygląd", "Wygląd", "look"),
+    (Page::System, "System", "System", "sliders"),
 ];
 
 impl Page {
@@ -391,103 +435,663 @@ fn templates() -> Vec<(&'static str, &'static str, &'static str, f32, Vec<Situat
     ]
 }
 
-fn section_gap(ui: &mut egui::Ui) {
-    ui.add_space(34.0);
+/// Wyszukiwarka ustawień: (napis, strona). Szukamy po napisie bez polskich znaków.
+const SEARCH: &[(&str, Page)] = &[
+    ("Mózg · Claude albo Codex", Page::Assistant), ("Model mózgu", Page::Assistant), ("Myślenie i wysiłek", Page::Assistant),
+    ("Głos asystenta", Page::Assistant), ("Głośność mowy", Page::Assistant), ("Tempo mowy", Page::Assistant),
+    ("Jakość głosu", Page::Assistant), ("Wyjście głosowe · głośniki, słuchawki", Page::Assistant),
+    ("Mów na głos · same napisy", Page::Assistant), ("Szybkie komendy", Page::Assistant), ("Ramka sterowania komputerem", Page::Assistant),
+    ("Osobny operator pulpitu", Page::Assistant), ("Internet dla mózgu", Page::Assistant), ("Pełny agent · zgody · folder", Page::Assistant),
+    ("Imię asystenta", Page::Assistant),
+    ("Model mowy · Whisper · Cohere", Page::Hearing), ("Bez yyy i powtórzeń", Page::Hearing), ("Mikrofon · urządzenie", Page::Hearing),
+    ("Nasłuch · wycisz mikrofon", Page::Hearing), ("Wzmocnienie · kompresor · limit", Page::Hearing), ("Hasło kasujące transkrypcję", Page::Hearing),
+    ("Ton rozmowy", Page::Personal), ("Entuzjazm · długość odpowiedzi", Page::Personal), ("Forma · na ty · per pan", Page::Personal),
+    ("Twoje imię", Page::Personal), ("Ty i Twój dom", Page::Personal), ("Własne zasady", Page::Personal),
+    ("Sytuacja teraz · szybkie akcje", Page::Now), ("Prezentacja · film · gotowanie", Page::Now),
+    ("Przypomnienia", Page::Reminders), ("Minutniki", Page::Reminders),
+    ("Zadania · reguły · cykliczne", Page::Watchers),
+    ("Philips Hue · światła", Page::Integrations), ("Home Assistant", Page::Integrations), ("Pamięć o domownikach", Page::Integrations),
+    ("Pliki · folder", Page::Integrations), ("Integracje · serwery MCP", Page::Integrations),
+    ("Styl chmury", Page::Look), ("Wielkość chmury", Page::Look), ("Cząstki · jasność · smuga · iskry · obrót", Page::Look),
+    ("Na wierzchu", Page::Look), ("Płynność · fps", Page::Look), ("Chmura widoczna · napisy · przypięta", Page::Look),
+    ("Aktualizacje", Page::System), ("Czasy etapów · diagnostyka", Page::System),
+];
+
+fn short_model(m: &str) -> String {
+    m.strip_prefix("gpt-6-").unwrap_or(m).to_owned()
+}
+
+/// Ikona urządzenia wyjścia po nazwie.
+fn device_icon(name: &str) -> &'static str {
+    let n = name.to_lowercase();
+    if ["słuch", "sluch", "headphone", "headset", "arctis", "airpods", "buds", "earphone"].iter().any(|k| n.contains(k)) {
+        "headphones"
+    } else if ["monitor", "hdmi", "display", "nvidia", "tv"].iter().any(|k| n.contains(k)) {
+        "tv"
+    } else {
+        "speaker"
+    }
+}
+
+/// Krótka nazwa urządzenia: „Głośniki (Realtek(R) Audio)” → „Głośniki · Realtek”.
+fn short_device(name: &str) -> String {
+    let (a, b) = name.split_once(" (").unwrap_or((name, ""));
+    let b = b.split(['(', ')', ' ']).find(|s| !s.is_empty()).unwrap_or("");
+    let a = a.trim().trim_start_matches("Mikrofon").trim();
+    let a = if a.is_empty() { name } else { a };
+    if b.is_empty() || a.chars().count() > 14 { a.to_owned() } else { format!("{a} · {b}") }
+}
+
+/// Wiersz z podpisem-ikoną po lewej (Ty → styl rozmowy).
+fn icon_row<R>(ui: &mut egui::Ui, ic: &str, tip: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
+        ui.painter().rect_filled(r, 9, kit::ICON_BG);
+        kit::icon(ui.painter(), r.center(), 16.0, ic, kit::LABEL);
+        resp.on_hover_text(tip);
+        ui.add_space(4.0);
+        body(ui)
+    }).inner
 }
 
 impl State {
     pub(super) fn prefs_ui(&mut self, ui: &mut egui::Ui) {
         let _p = crate::prof::span("prefs_ui");
         let full = ui.available_rect_before_wrap();
-        let compact = full.width() < 720.0;
-        let rail_w = if compact { 78.0 } else { 236.0 };
+        let rail_w = 84.0;
         let rail = egui::Rect::from_min_size(full.min, egui::vec2(rail_w, full.height()));
         let content = egui::Rect::from_min_max(egui::pos2(full.min.x + rail_w, full.min.y), full.max);
+        ui.painter().rect_filled(rail, 0, Color32::from_rgb(8, 9, 15));
         ui.painter().line_segment([egui::pos2(rail.max.x, full.min.y), egui::pos2(rail.max.x, full.max.y)],
-            egui::Stroke::new(1.0, Color32::from_rgb(15, 18, 27)));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rail), |ui| self.rail_ui(ui, compact));
+            egui::Stroke::new(1.0, Color32::from_rgb(18, 21, 31)));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rail), |ui| self.rail_ui(ui));
         ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
-            if self.page == Page::Integrations {
-                self.integrations_ui(ui);
-                return;
-            }
-            let side = if compact { 24 } else { 46 };
+            let side = if content.width() < 640.0 { 20 } else { 34 };
             egui::ScrollArea::vertical().id_salt(("page", self.page as u8)).auto_shrink([false, false]).show(ui, |ui| {
-                egui::Frame::new().inner_margin(egui::Margin { left: side, right: side + 2, top: 40, bottom: 44 }).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                    let (_, title, _, sub) = PAGES.iter().copied().find(|p| p.0 == self.page).unwrap_or(PAGES[0]);
-                    look::page_header(ui, title, sub);
-                    ui.add_space(28.0);
-                    let wide = ui.available_width() >= 520.0;
+                egui::Frame::new().inner_margin(egui::Margin { left: side, right: side + 2, top: 24, bottom: 34 }).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                    self.page_head(ui);
+                    ui.add_space(14.0);
                     match self.page {
-                        Page::Assistant => self.page_assistant(ui, wide),
+                        Page::Assistant => self.page_assistant(ui),
                         Page::Hearing => self.page_hearing(ui),
                         Page::Personal => self.page_personal(ui),
                         Page::Now => self.page_now(ui),
                         Page::Watchers => self.page_watchers(ui),
                         Page::Reminders => self.page_reminders(ui),
-                        Page::Look => self.page_look(ui, wide),
+                        Page::Integrations => self.integrations_ui(ui),
+                        Page::Look => self.page_look(ui),
                         Page::System => self.page_system(ui),
-                        Page::Integrations => {}
                     }
                 });
+            });
+            self.toast(ui, content);
+        });
+    }
+
+    /// Komunikat po akcji (✓ wysłano / ✕ błąd) w prawym dolnym rogu.
+    fn toast(&self, ui: &egui::Ui, area: egui::Rect) {
+        let msg = match (&self.tray_error, &self.cmd_status) {
+            (_, Some((t, r))) if now_unix() - t < 4.0 => Some(match r {
+                Ok(s) => (format!("✓ {}", s.trim_start_matches("wysłano: ")), look::TEXT2),
+                Err(e) => (format!("✕ {e}"), look::RED),
+            }),
+            (Some(e), _) => Some((format!("tray nie wstał: {e}"), look::RED)),
+            _ => None,
+        };
+        let Some((text, col)) = msg else { return };
+        let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::NULL.with("prefs-toast")));
+        let g = p.layout(text, egui::FontId::proportional(12.5), col, (area.width() - 80.0).max(120.0));
+        let r = egui::Rect::from_min_size(area.max - g.size() - egui::vec2(46.0, 40.0), g.size() + egui::vec2(24.0, 16.0));
+        p.rect_filled(r, 10, Color32::from_rgb(26, 30, 44));
+        p.galley(r.min + egui::vec2(12.0, 8.0), g, col);
+    }
+
+    fn rail_ui(&mut self, ui: &mut egui::Ui) {
+        let now = now_unix();
+        let sit_badge = self.model.situation.as_ref().filter(|s| s.1 > now).map(|s| format!("{}m", ((s.1 - now) / 60.0).ceil().max(1.0) as u64));
+        let rem_n = self.model.reminders.as_ref().map(|r| r.len()).unwrap_or(0);
+        let rem_badge = (rem_n > 0).then(|| rem_n.to_string());
+        let asr_badge = self.model.asr.as_ref().and_then(|a| a.busy.as_ref().map(|b| format!("{:.0}%", b.frac * 100.0)));
+        let operating = self.model.operating;
+        let badge = |p: Page| -> Option<(String, Color32, Color32)> {
+            match p {
+                Page::Now => sit_badge.clone().map(|t| (t, look::VIOLET, Color32::from_rgb(11, 8, 32))),
+                Page::Reminders => rem_badge.clone().map(|t| (t, Color32::from_rgb(35, 40, 56), look::TEXT)),
+                Page::Assistant if operating => Some(("!".into(), look::RED, look::BG)),
+                Page::Hearing => asr_badge.clone().map(|t| (t, look::ACCENT, look::BG)),
+                _ => None,
+            }
+        };
+        let mut go = None;
+        let item = |ui: &mut egui::Ui, p: Page, go: &mut Option<Page>, on: bool| {
+            let (_, _, label, ic) = PAGES.iter().copied().find(|x| x.0 == p).unwrap_or(PAGES[0]);
+            let b = badge(p);
+            if kit::rail_item(ui, ic, label, on, b.as_ref().map(|(t, bg, fg)| (t.as_str(), *bg, *fg))).clicked() {
+                *go = Some(p);
+            }
+        };
+        let cur = self.page;
+        let h = ui.max_rect().height();
+        egui::Frame::new().inner_margin(egui::Margin { left: 6, right: 6, top: 16, bottom: 12 }).show(ui, |ui| {
+            ui.set_min_height(h - 28.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.vertical_centered(|ui| {
+                // malowana kulka; podgląd prawdziwej chmury (GPU) jest na stronie Wygląd
+                let alive = self.model.connected.is_some() && assistant::mood_from(&self.model) != Mood::Dormant;
+                look::orb(ui, 40.0, self.started.elapsed().as_secs_f32(), alive);
+                let _ = cur;
+                ui.add_space(10.0);
+                for p in [Page::Assistant, Page::Hearing, Page::Personal] {
+                    item(ui, p, &mut go, cur == p);
+                }
+                kit::rail_gap(ui);
+                for p in [Page::Now, Page::Reminders, Page::Watchers, Page::Integrations] {
+                    item(ui, p, &mut go, cur == p);
+                }
+            });
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                let st = self.updater.status.lock().map(|s| s.clone()).unwrap_or_default();
+                let dot = if st.behind > 0 { look::ACCENT } else if st.checked.is_some() { look::GREEN } else { look::FAINT };
+                let v: String = st.version.chars().take(7).collect();
+                ui.horizontal(|ui| {
+                    let g = ui.painter().layout_no_wrap(v.clone(), egui::FontId::monospace(10.0), kit::MUTED);
+                    ui.add_space(((ui.available_width() - g.size().x - 11.0) / 2.0).max(0.0));
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(6.0, 12.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3.0, dot);
+                    ui.label(egui::RichText::new(v).font(egui::FontId::monospace(10.0)).color(kit::MUTED))
+                        .on_hover_text(if st.behind > 0 { "jest nowa wersja" } else { "wersja" });
+                });
+                ui.add_space(6.0);
+                for p in [Page::System, Page::Look] {
+                    item(ui, p, &mut go, cur == p);
+                }
+            });
+        });
+        if let Some(p) = go {
+            self.page = p;
+            self.sit_edit = None;
+            self.search.clear();
+        }
+    }
+
+    /// Nagłówek strony: tytuł, dodatki strony, z prawej szukajka.
+    fn page_head(&mut self, ui: &mut egui::Ui) {
+        let (_, title, _, _) = PAGES.iter().copied().find(|p| p.0 == self.page).unwrap_or(PAGES[0]);
+        ui.horizontal(|ui| {
+            ui.set_min_height(38.0);
+            ui.spacing_mut().item_spacing.x = 12.0;
+            kit::title(ui, title);
+            match self.page {
+                Page::Assistant => {
+                    self.listen_pill(ui, false);
+                    self.name_field(ui);
+                }
+                Page::Hearing => self.listen_pill(ui, true),
+                Page::Personal => kit::note(ui, "działa od następnego pytania"),
+                Page::Reminders => kit::note(ui, "przeżyją restart"),
+                _ => {}
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.available_width() > 250.0 {
+                    self.search_ui(ui);
+                }
+                match self.page {
+                    Page::Look => {
+                        if kit::icon_btn(ui, "reset", 36.0, "ustawienia domyślne").clicked() {
+                            let addr = self.prefs.addr.clone();
+                            self.prefs = Prefs { addr, ..Prefs::default() };
+                            self.placed = false;
+                        }
+                        if kit::icon_btn(ui, "corner", 36.0, "wróć do rogu ekranu").clicked() {
+                            self.prefs.pos = None;
+                            self.placed = false;
+                        }
+                    }
+                    Page::Hearing => {
+                        if let Some(asr) = &self.model.asr {
+                            let disk: f32 = asr.models.iter().map(|m| m.disk_gb).sum();
+                            kit::info_chip(ui, "disk", &format!("{} GB", crate::asr_picker::gb(disk)), kit::LABEL, "modele mowy na dysku");
+                        }
+                    }
+                    _ => {}
+                }
             });
         });
     }
 
-    fn rail_ui(&mut self, ui: &mut egui::Ui, compact: bool) {
-        let h = ui.max_rect().height();
-        egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 14, top: if compact { 20 } else { 26 }, bottom: 18 }).show(ui, |ui| {
-            ui.set_min_height(h - 44.0);
-            ui.vertical_centered(|ui| self.hero_ui(ui, if compact { 50.0 } else { 116.0 }, !compact));
-            ui.add_space(if compact { 12.0 } else { 16.0 });
-            let now = now_unix();
-            let sit_badge = self.model.situation.as_ref().filter(|s| s.1 > now).map(|s| format!("{} min", ((s.1 - now) / 60.0).ceil().max(1.0) as u64));
-            let rem_n = self.model.reminders.as_ref().map(|r| r.len()).unwrap_or(0);
-            let rem_badge = (rem_n > 0).then(|| rem_n.to_string());
-            // plakietka „Słuchu”: postęp pobierania albo silnik aktywnego modelu
-            let asr_badge = self.model.asr.as_ref().and_then(|a| match &a.busy {
-                Some(b) => Some(format!("{:.0}%", b.frac * 100.0)),
-                None => a.models.iter().find(|m| m.active).map(|m| if m.engine == "cohere" { "cohere" } else { "whisper" }.to_owned()),
-            });
-            let mut go = None;
-            for (p, label, icon, _) in PAGES {
-                let badge = match p {
-                    Page::Now => sit_badge.as_deref().map(|t| (t, look::VIOLET, true)),
-                    Page::Reminders => rem_badge.as_deref().map(|t| (t, look::FAINT, false)),
-                    Page::Assistant if self.model.operating => Some(("steruje", look::RED, true)),
-                    Page::Hearing => asr_badge.as_deref().map(|t| (t, look::ACCENT, true)),
-                    _ => None,
-                };
-                if look::nav_item(ui, icon, label, self.page == p, badge, compact).clicked() {
-                    go = Some(p);
+    fn listen_pill(&mut self, ui: &mut egui::Ui, clickable: bool) {
+        let (text, col) = if self.model.connected.is_none() {
+            ("brak połączenia", look::FAINT)
+        } else if self.model.listening == Some(false) || self.model.muted {
+            ("wyciszony", look::RED)
+        } else if self.model.operating {
+            ("steruje komputerem", look::RED)
+        } else {
+            ("słucha", look::GREEN)
+        };
+        let can = clickable && self.model.listening.is_some() && !self.listening_change;
+        let r = kit::status_pill(ui, if clickable { Some("mic") } else { None }, text, col, can);
+        if can && r.on_hover_text("kliknij, żeby włączyć albo wyłączyć nasłuch").clicked() {
+            let on = self.model.listening.unwrap_or(true);
+            self.set_listening(!on);
+        }
+    }
+
+    /// Imię asystenta (na nie reaguje): małe pole z ołówkiem w nagłówku Asystenta.
+    fn name_field(&mut self, ui: &mut egui::Ui) {
+        let connected = self.model.connected.is_some();
+        let name = self.model.name.clone();
+        if !self.name_dirty {
+            self.name_edit = name.clone().unwrap_or_else(|| "Wigner".into());
+        }
+        let r = egui::Frame::new().corner_radius(9).inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (ir, _) = ui.allocate_exact_size(egui::vec2(14.0, 26.0), egui::Sense::hover());
+                kit::icon(ui.painter(), ir.center(), 14.0, "edit", kit::MUTED);
+                ui.add_enabled(connected, look::bare_edit(&mut self.name_edit, egui::FontId::proportional(13.0), 110.0, "imię").char_limit(40)
+                    .min_size(egui::vec2(110.0, 26.0)).align(egui::Align2::LEFT_CENTER))
+            }).inner
+        }).inner;
+        if r.changed() {
+            self.name_dirty = true;
+        }
+        let new = self.name_edit.trim().to_owned();
+        if r.lost_focus() && self.name_dirty {
+            if !new.is_empty() && name.as_deref() != Some(new.as_str()) {
+                self.send(Command::SetName { name: new.clone() }, &format!("imię → {new}"));
+            }
+            self.name_dirty = false;
+        }
+        r.on_hover_text("imię asystenta — na nie reaguje (Enter zapisuje)");
+    }
+
+    fn search_ui(&mut self, ui: &mut egui::Ui) {
+        let r = kit::field(ui, "search", &mut self.search, "Szukaj  ·  Ctrl K", 220.0, false);
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::K)) {
+            r.request_focus();
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.search.clear();
+        }
+        let q = plain(&self.search);
+        if q.is_empty() {
+            return;
+        }
+        let hits: Vec<(&str, Page)> = SEARCH.iter().copied().filter(|(l, _)| plain(l).contains(&q)).take(8).collect();
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let pos = egui::pos2(r.rect.max.x - 260.0 + 12.0, r.rect.max.y + 10.0);
+        let mut go = None;
+        egui::Area::new(ui.scope_id().with("search-pop")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+            kit::card_frame().inner_margin(6).show(ui, |ui| {
+                ui.set_width(248.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if hits.is_empty() {
+                    ui.add_space(6.0);
+                    kit::note(ui, "  nic takiego");
+                    ui.add_space(6.0);
                 }
-                ui.add_space(2.0);
-            }
-            if let Some(p) = go {
-                self.page = p;
-                self.sit_edit = None;
-            }
-            if !compact {
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    let st = self.updater.status.lock().map(|s| s.clone()).unwrap_or_default();
-                    let (dot, word) = if st.behind > 0 { (look::ACCENT, "jest nowa wersja") } else if st.checked.is_some() { (look::GREEN, "aktualna") } else { (look::FAINT, "wersja") };
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
-                        ui.painter().circle_filled(r.center(), 3.0, dot);
-                        let v: String = st.version.chars().take(7).collect();
-                        ui.label(egui::RichText::new(if v.is_empty() { word.to_owned() } else { format!("{word} · {v}") })
-                            .font(egui::FontId::monospace(11.0)).color(Color32::from_rgb(94, 102, 128)));
-                    });
-                });
-            }
+                for (label, page) in &hits {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(248.0, 34.0), egui::Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect, 8, kit::ICON_BG);
+                    }
+                    let ic = PAGES.iter().find(|p| p.0 == *page).map(|p| p.3).unwrap_or("search");
+                    kit::icon(ui.painter(), egui::pos2(rect.min.x + 18.0, rect.center().y), 16.0, ic, kit::LABEL);
+                    ui.painter().text(egui::pos2(rect.min.x + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, *label, egui::FontId::proportional(12.5), look::TEXT);
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        go = Some(*page);
+                    }
+                }
+            });
         });
+        if enter {
+            go = go.or(hits.first().map(|h| h.1));
+        }
+        if let Some(p) = go {
+            self.page = p;
+            self.search.clear();
+        }
+    }
+
+    /// Dwie karty obok siebie (szerokie okno) albo jedna pod drugą.
+    fn pair(&mut self, ui: &mut egui::Ui, left: impl FnOnce(&mut Self, &mut egui::Ui), right: impl FnOnce(&mut Self, &mut egui::Ui)) {
+        let gap = 18.0;
+        if ui.available_width() >= 700.0 {
+            let w = ((ui.available_width() - gap) / 2.0).floor();
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(w);
+                    left(self, ui)
+                });
+                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(w);
+                    right(self, ui)
+                });
+            });
+        } else {
+            left(self, ui);
+            ui.add_space(gap - 8.0);
+            right(self, ui);
+        }
+    }
+
+    // ------------------------------------------------------------------ Asystent
+
+    fn page_assistant(&mut self, ui: &mut egui::Ui) {
+        self.pair(ui, |s, ui| s.brain_card(ui), |s, ui| s.voice_card(ui));
+        ui.add_space(14.0);
+        self.behaviour(ui);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 16.0), egui::Sense::hover());
+            ui.painter().circle_filled(r.center(), 3.5, Color32::from_rgb(255, 59, 78));
+            kit::note(ui, "Esc albo Twój klik zawsze zatrzymuje sterowanie");
+        });
+    }
+
+    fn brain_card(&mut self, ui: &mut egui::Ui) {
+        let b = self.model.brain.clone();
+        let mut cmd = None;
+        kit::card(ui, "spark", "Mózg", None, |ui| {
+            let Some(b) = b else {
+                kit::note(ui, "czekam na asystenta");
+                return;
+            };
+            let w = ((ui.available_width() - 10.0) / 2.0).floor();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                for (k, name, org, ic, bg, fg) in [
+                    ("claude", "Claude", "Anthropic", "brain_claude", Color32::from_rgb(217, 119, 87), Color32::from_rgb(26, 14, 8)),
+                    ("codex", "Codex", "OpenAI", "code", look::TEXT, look::BG),
+                ] {
+                    let en = b.options.get(k).is_some_and(|o| !o.is_empty());
+                    let on = b.brain == k;
+                    let sub = if on { short_model(&b.model) } else { org.to_owned() };
+                    if kit::pick_card(ui, w, ic, bg, fg, name, &sub, on, en).clicked() && !on {
+                        cmd = Some(Command::SetBrain { brain: k.into(), model: None, effort: None, thinking: None });
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                for m in b.options.get(&b.brain).cloned().unwrap_or_default() {
+                    if kit::chip(ui, &short_model(&m), m == b.model).on_hover_text(&m).clicked() && m != b.model {
+                        cmd = Some(Command::SetBrain { brain: b.brain.clone(), model: Some(m.clone()), effort: b.effort.clone(), thinking: None });
+                    }
+                }
+            });
+            let efforts = b.efforts.get(&b.brain).cloned().unwrap_or_default();
+            ui.horizontal(|ui| {
+                let tip = if b.thinking { "dokładniej, ale wolniej" } else { "wyłączone: szybsza odpowiedź" };
+                if kit::pill_toggle(ui, "bulb", "Myślenie", b.thinking, look::VIOLET).on_hover_text(tip).clicked() {
+                    cmd = Some(Command::SetBrain { brain: b.brain.clone(), model: Some(b.model.clone()), effort: b.effort.clone(), thinking: Some(!b.thinking) });
+                }
+                if b.thinking && !efforts.is_empty() {
+                    ui.add_space(6.0);
+                    ui.spacing_mut().item_spacing.x = 1.0;
+                    let sel = efforts.iter().position(|e| b.effort.as_deref() == Some(e.as_str()));
+                    if let Some(i) = kit::effort_bars(ui, &efforts, sel) {
+                        cmd = Some(Command::SetBrain { brain: b.brain.clone(), model: Some(b.model.clone()), effort: Some(efforts[i].clone()), thinking: None });
+                    }
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(b.effort.clone().unwrap_or_default()).size(12.0).color(look::VIOLET));
+                }
+            });
+        });
+        if let Some(c) = cmd {
+            let what = human(&c);
+            self.send(c, &what);
+        }
+    }
+
+    fn voice_card(&mut self, ui: &mut egui::Ui) {
+        let v = self.model.voice.clone();
+        let mut out = Vec::new();
+        let right = v.as_ref().filter(|v| v.available).and_then(|v| v.voice.clone())
+            .map(|c| format!("{c} · {}", if c.starts_with('M') { "męski" } else { "żeński" }));
+        kit::card(ui, "wave", "Głos", right.as_deref(), |ui| {
+            match &v {
+                Some(v) if v.available => {
+                    let cur = v.voice.clone().unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        let w = ui.available_width() - 52.0;
+                        ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+                            ui.set_width(w);
+                            if let Some(pick) = kit::voice_circles(ui, w, &v.voices, &cur) {
+                                out.push(Command::SetVoice { voice: Some(pick), speed: None, steps: None, volume: None });
+                            }
+                        });
+                        if kit::round_btn(ui, "play", 40.0, "posłuchaj", true).clicked() {
+                            out.push(Command::PreviewVoice);
+                        }
+                    });
+                    // Własna kopia wartości: trzymamy ją, dopóki asystent nie potwierdzi zmiany (albo 4 s),
+                    // inaczej suwak w chwili puszczenia myszy wracał do starej wartości i nic nie wysyłał.
+                    let id = ui.make_persistent_id("voice_sliders");
+                    let now = now_unix();
+                    let (mut speed, mut steps, mut vol, mut at) =
+                        ui.data(|d| d.get_temp::<(f32, u32, u32, f64)>(id)).unwrap_or((v.speed, v.steps, v.volume, 0.0));
+                    let confirmed = (speed - v.speed).abs() < 0.001 && steps == v.steps && vol == v.volume;
+                    if now - at > 4.0 || (confirmed && !ui.ctx().input(|i| i.pointer.any_down())) {
+                        (speed, steps, vol) = (v.speed, v.steps, v.volume);
+                    }
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    let mut tv = vol as f32 / 100.0;
+                    let rv = kit::icon_slider(ui, if vol == 0 { "mute" } else { "speaker" }, "głośność mowy", &mut tv, &format!("{vol}%"));
+                    let mut ts = look::lin(speed, 0.7, 2.0);
+                    let r1 = kit::icon_slider(ui, "gauge", "tempo", &mut ts, &format!("{speed:.2}×"));
+                    let mut tq = look::lin(steps as f32, 5.0, 12.0);
+                    let r2 = kit::icon_slider(ui, "star", "jakość (więcej = wolniej)", &mut tq, &format!("{steps}"));
+                    if rv.dragged() || rv.clicked() {
+                        vol = ((tv * 20.0).round() * 5.0) as u32;
+                        at = now;
+                    }
+                    if r1.dragged() || r1.clicked() {
+                        speed = (look::unlin(ts, 0.7, 2.0) * 20.0).round() / 20.0;
+                        at = now;
+                    }
+                    if r2.dragged() || r2.clicked() {
+                        steps = look::unlin(tq, 5.0, 12.0).round() as u32;
+                        at = now;
+                    }
+                    if (rv.drag_stopped() || rv.clicked()) && vol != v.volume {
+                        out.push(Command::SetVoice { voice: None, speed: None, steps: None, volume: Some(vol) });
+                        at = now;
+                    }
+                    if (r1.drag_stopped() || r1.clicked()) && (speed - v.speed).abs() > 0.001 {
+                        out.push(Command::SetVoice { voice: None, speed: Some(speed), steps: None, volume: None });
+                        at = now;
+                    }
+                    if (r2.drag_stopped() || r2.clicked()) && steps != v.steps {
+                        out.push(Command::SetVoice { voice: None, speed: None, steps: Some(steps), volume: None });
+                        at = now;
+                    }
+                    ui.data_mut(|d| d.insert_temp(id, (speed, steps, vol, at)));
+                }
+                Some(v) => kit::note(ui, &format!("{} — serwer głosu nie działa", v.engine)),
+                None => kit::note(ui, "czekam na asystenta"),
+            }
+            self.output_tiles(ui);
+        });
+        for c in out {
+            let what = human(&c);
+            self.send(c, &what);
+        }
+    }
+
+    /// Wyjście głosowe: kafelki zamiast listy rozwijanej. Najwyżej 6 w rzędzie — reszta pod „+N”.
+    fn output_tiles(&mut self, ui: &mut egui::Ui) {
+        let current = self.model.current_output;
+        let mut picked = current;
+        let mut all: Vec<(Option<i64>, String)> = vec![(None, "Systemowe".to_owned())];
+        for d in &self.model.outputs {
+            if !all.iter().any(|(_, n)| n == &d.name) {
+                all.push((Some(d.index), d.name.clone()));
+            }
+        }
+        let gap = 8.0;
+        let n = kit::fit(ui, 84.0, 6, gap);
+        let w = ((ui.available_width() - gap * (n as f32 - 1.0)) / n as f32).floor();
+        let mut shown: Vec<(Option<i64>, String)> = if all.len() <= n { all.clone() } else { all.iter().take(n - 1).cloned().collect() };
+        if all.len() > n && !shown.iter().any(|(i, _)| *i == current) {
+            if let Some(cur) = all.iter().find(|(i, _)| *i == current) {
+                shown.pop();
+                shown.push(cur.clone());
+            }
+        }
+        let rest = all.len() - shown.len();
+        ui.add_enabled_ui(self.model.connected.is_some(), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (idx, name) in &shown {
+                    let (ic, label) = if idx.is_none() { ("monitor", "Systemowe".to_owned()) } else { (device_icon(name), short_device(name)) };
+                    let tip = if idx.is_none() { "domyślne urządzenie systemowe" } else { name.as_str() };
+                    if kit::icon_choice(ui, w, 62.0, ic, &label, picked == *idx).on_hover_text(tip).clicked() {
+                        picked = *idx;
+                    }
+                }
+                if rest > 0 {
+                    let more = kit::icon_choice(ui, w, 62.0, "dots", &format!("+{rest}"), false).on_hover_text("pozostałe urządzenia");
+                    egui::Popup::menu(&more).show(|ui| {
+                        ui.set_min_width(280.0);
+                        for (idx, name) in &all {
+                            ui.selectable_value(&mut picked, *idx, name);
+                        }
+                    });
+                }
+            });
+        });
+        if picked != current {
+            self.send(Command::SetOutputDevice { index: picked }, "zmień wyjście głosowe");
+        }
+    }
+
+    /// Kafelki „Zachowanie”: przełączniki asystenta, szczegóły w podpowiedziach.
+    fn behaviour(&mut self, ui: &mut egui::Ui) {
+        #[derive(Clone, Copy)]
+        enum K { Voice, Fast, Overlay, Operator, Web, Agent }
+        let perms = self.model.brain_perms.clone();
+        let operator = self.model.operator.clone();
+        let mut tiles: Vec<(&str, &str, Option<String>, bool, &str, K)> = vec![];
+        if let Some(on) = self.model.voice_replies {
+            tiles.push(("chat", "Mów na głos", None, on, "Wyłączone: odpowiedzi tylko jako napisy pod chmurą. Przypomnienia i minutniki dalej mówią.", K::Voice));
+        }
+        if let Some(on) = self.model.fast_on {
+            tiles.push(("zap", "Szybkie komendy", None, on, "Światła, muzyka, głośność i minutnik od razu, bez mózgu: ~1 s zamiast 3,5 s.", K::Fast));
+        }
+        if let Some(on) = self.model.overlay_on {
+            tiles.push(("frame", "Ramka sterowania", None, on, "Świecąca ramka na ekranie, gdy Wigner przejmuje mysz i klawiaturę.", K::Overlay));
+        }
+        if let Some((sep, model)) = &operator {
+            tiles.push(("cursor", "Osobny operator", sep.then(|| short_model(model)), *sep, "Klikanie po programach robi osobny model: mocniejszy lepiej celuje, ale jest wolniejszy.", K::Operator));
+        }
+        if let Some((web, agent, dir, rules)) = &perms {
+            tiles.push(("globe", "Internet", None, *web || *agent, "Czytanie stron i API: pogoda, kursy, artykuły. Tylko czytanie, bez pytania.", K::Web));
+            let sub = agent.then(|| {
+                let folder = dir.rsplit(['\\', '/']).find(|s| !s.is_empty()).unwrap_or(dir.as_str()).to_owned();
+                if rules.is_empty() { folder } else { format!("{folder} · {} zgód", rules.len()) }
+            });
+            tiles.push(("terminal", "Pełny agent", sub, *agent, "Bash i edycja plików jak Claude Code. Każde polecenie czeka na Twoją zgodę. Tylko z Claude'em.", K::Agent));
+        }
+        kit::head(ui, "", "Zachowanie", None);
+        ui.add_space(2.0);
+        if tiles.is_empty() {
+            kit::note(ui, "czekam na asystenta");
+            return;
+        }
+        let items: Vec<(&str, &str, Option<&str>, bool, &str)> = tiles.iter().map(|t| (t.0, t.1, t.2.as_deref(), t.3, t.4)).collect();
+        let mut cmd: Option<(Command, String)> = None;
+        if let Some(i) = kit::toggle_grid(ui, &items, 128.0) {
+            let (on, k) = (tiles[i].3, tiles[i].5);
+            cmd = match k {
+                K::Voice => Some((Command::SetVoiceReplies { enabled: !on }, if on { "bez głosu, same napisy" } else { "odpowiedzi głosem" }.into())),
+                K::Fast => Some((Command::SetFast { enabled: !on }, if on { "szybkie komendy wył." } else { "szybkie komendy wł." }.into())),
+                K::Overlay => Some((Command::SetOverlay { enabled: !on }, if on { "ramka sterowania wył." } else { "ramka sterowania wł." }.into())),
+                K::Operator => Some((Command::SetOperator { separate: Some(!on), model: None }, if on { "operator na modelu rozmowy" } else { "osobny model operatora" }.into())),
+                K::Web => match &perms {
+                    Some((web, false, ..)) => Some((Command::SetBrainPerms { web: Some(!web), agent: None, dir: None }, if *web { "internet wył." } else { "internet wł." }.into())),
+                    _ => None,
+                },
+                K::Agent => Some((Command::SetBrainPerms { web: None, agent: Some(!on), dir: None }, if on { "agent wył." } else { "agent wł." }.into())),
+            };
+        }
+        // szczegóły włączonych: model operatora, folder i zgody agenta
+        if let Some((true, model)) = &operator {
+            let brain_kind = self.model.brain.as_ref().map(|b| b.brain.clone()).unwrap_or_default();
+            let opts = self.model.brain.as_ref().and_then(|b| b.options.get(&brain_kind).cloned()).unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
+                kit::icon(ui.painter(), r.center(), 16.0, "cursor", kit::LABEL);
+                resp.on_hover_text("model operatora pulpitu");
+                for m in &opts {
+                    if kit::chip(ui, &short_model(m), m == model).on_hover_text(m.as_str()).clicked() && m != model {
+                        cmd = Some((Command::SetOperator { separate: None, model: Some(m.clone()) }, "model operatora zmieniony".into()));
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
+        if let Some((_, true, dir, rules)) = &perms {
+            if !self.agent_dir_dirty {
+                self.agent_dir_edit = dir.clone();
+            }
+            kit::card_frame().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let w = ui.available_width().min(420.0);
+                    let r = kit::field(ui, "folder", &mut self.agent_dir_edit, "folder roboczy agenta, np. F:\\Projects", w, true);
+                    if r.changed() {
+                        self.agent_dir_dirty = true;
+                    }
+                    if self.agent_dir_dirty && (r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                        let d = self.agent_dir_edit.trim().to_owned();
+                        if !d.is_empty() && &d != dir {
+                            cmd = Some((Command::SetBrainPerms { web: None, agent: None, dir: Some(d.clone()) }, format!("folder agenta: {d}")));
+                        }
+                        self.agent_dir_dirty = false;
+                    }
+                });
+                if rules.is_empty() {
+                    kit::note(ui, "Zapamiętanych zgód brak. „Zawsze” w okienku zgody doda tu wąską regułę.");
+                }
+                for (i, rule) in rules.iter().enumerate() {
+                    if look::reminder_row(ui, "zawsze", rule, look::ACCENT) {
+                        cmd = Some((Command::RemovePermRule { index: i }, "usunięta zgoda".into()));
+                    }
+                }
+            });
+        }
+        if let Some((c, what)) = cmd {
+            self.send(c, &what);
+        }
     }
 
     // ------------------------------------------------------------------ Słuch
 
     fn page_hearing(&mut self, ui: &mut egui::Ui) {
+        if let Some(asr) = &self.model.asr {
+            if let Some(sw) = &asr.switching {
+                let name = asr.models.iter().find(|m| &m.id == sw).map(|m| m.name.as_str()).unwrap_or(sw);
+                let text = match asr.warming {
+                    Some([done, total]) => format!("rozgrzewam {name} {done}/{total}"),
+                    None => format!("ładuję {name}…"),
+                };
+                kit::status_pill(ui, None, &text, look::VIOLET, false);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+            } else if let Some([done, total]) = asr.warming {
+                kit::status_pill(ui, None, &format!("rozgrzewam {done}/{total}"), look::AMBER, false);
+            }
+        }
+        self.pair(ui, |s, ui| s.asr_card(ui), |s, ui| s.mic_card(ui));
+        ui.add_space(10.0);
+        self.privacy_card(ui);
+    }
+
+    fn asr_card(&mut self, ui: &mut egui::Ui) {
         use crate::asr_picker::{self, Action, Mode, Row};
         let Some(asr) = self.model.asr.clone() else {
             // starszy asystent nie wysłał listy sam — poproś (najwyżej co 3 s)
@@ -497,23 +1101,9 @@ impl State {
                 ui.ctx().data_mut(|d| d.insert_temp(id, now));
                 self.send(Command::AsrList, "lista modeli mowy");
             }
-            look::centered_small(ui, "…", look::FAINT);
+            kit::card(ui, "wave", "Model mowy", None, |ui| kit::note(ui, "…"));
             return;
         };
-        if let Some(sw) = &asr.switching {
-            let name = asr.models.iter().find(|m| &m.id == sw).map(|m| m.name.as_str()).unwrap_or(sw);
-            let text = match asr.warming {
-                // stary silnik dalej słucha — nowy przejmie po rozgrzewce
-                Some([done, total]) => format!("rozgrzewam {name} {done}/{total}"),
-                None => format!("ładuję {name}…"),
-            };
-            look::dot_chip(ui, &text, true, look::VIOLET, false);
-            ui.add_space(10.0);
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
-        } else if let Some([done, total]) = asr.warming {
-            look::dot_chip(ui, &format!("rozgrzewam {done}/{total}"), true, look::AMBER, false);
-            ui.add_space(10.0);
-        }
         let rows: Vec<Row> = asr.models.iter().map(|m| Row {
             id: m.id.clone(),
             name: m.name.clone(),
@@ -531,7 +1121,19 @@ impl State {
         if asr.busy.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
-        match asr_picker::list(ui, &rows, Mode::Manage, &[]) {
+        let mut act = None;
+        let mut clean = false;
+        kit::card(ui, "wave", "Model mowy", None, |ui| {
+            act = asr_picker::list(ui, &rows, Mode::Manage, &[]);
+            let cohere = rows.iter().any(|r| r.active && r.engine == "cohere");
+            clean = kit::pill_toggle(ui, "x", "Bez „yyy”", asr.clean, look::ACCENT)
+                .on_hover_text(if cohere { "bez yyy, eee i powtórzeń" } else { "bez yyy, eee i powtórzeń — tylko z Cohere" })
+                .clicked();
+        });
+        if clean {
+            self.send(Command::AsrClean { enabled: !asr.clean }, "tryb bez yyy");
+        }
+        match act {
             Some(Action::Use(id)) => self.send(Command::AsrUse { id }, "przełączam model mowy"),
             Some(Action::Get(id)) => {
                 if asr.busy.is_some() {
@@ -544,53 +1146,23 @@ impl State {
             Some(Action::Remove(id)) => self.send(Command::AsrRemove { id }, "usuwam model mowy"),
             _ => {}
         }
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            let cohere = rows.iter().any(|r| r.active && r.engine == "cohere");
-            if look::switch(ui, asr.clean, "Bez „yyy”")
-                .on_hover_text(if cohere { "bez yyy, eee i powtórzeń" } else { "bez yyy, eee i powtórzeń — tylko Cohere" })
-                .clicked()
-            {
-                self.send(Command::AsrClean { enabled: !asr.clean }, "tryb bez yyy");
-            }
-            ui.add_space(18.0);
-            let disk: f32 = asr.models.iter().map(|m| m.disk_gb).sum();
-            asr_picker::icon_chip(ui, "disk", &format!("{} GB", asr_picker::gb(disk)), look::FAINT, "modele mowy na dysku");
-        });
     }
 
-    // ------------------------------------------------------------------ Asystent
-
-    fn page_assistant(&mut self, ui: &mut egui::Ui, wide: bool) {
-        let gap = 34.0;
-        if let Some(current) = self.model.mic_processing.filter(|_| self.model.devices_switchable && self.model.connected.is_some()) {
-            look::section(ui, "mikrofon");
-            let mut listening = self.model.listening.unwrap_or(true);
-            if self.model.listening.is_some() && ui.add_enabled(!self.listening_change, egui::Checkbox::new(&mut listening, "Nasłuchuj")).changed() {
-                self.set_listening(listening);
-            }
+    fn mic_card(&mut self, ui: &mut egui::Ui) {
+        kit::card(ui, "mic", "Mikrofon", None, |ui| {
+            self.mic_picker(ui);
+            let Some(current) = self.model.mic_processing.filter(|_| self.model.devices_switchable && self.model.connected.is_some()) else {
+                return;
+            };
             if self.mic_draft.is_some_and(|(value, sent)| value == current || sent.elapsed().as_secs() >= 2) {
                 self.mic_draft = None;
             }
             let previous = self.mic_draft.map_or(current, |(value, _)| value);
             let mut draft = previous;
-            if let Some(i) = look::segmented_sm(ui, "mic-channel", &["Miks 1 + 2", "Wejście 1", "Wejście 2"], draft.channel.into()) {
+            if let Some(i) = kit::segments(ui, "mic-channel", &[("", "Miks 1+2"), ("", "Wejście 1"), ("", "Wejście 2")], draft.channel.into(), &[]) {
                 draft.channel = i as u8;
             }
-            ui.add_space(6.0);
-            egui::Grid::new("mic-processing").spacing([14.0, 5.0]).show(ui, |ui| {
-                for (title, value, range, suffix, step) in [
-                    ("Wzmocnienie", &mut draft.gain_db, -12.0..=30.0, " dB", 0.1),
-                    ("Próg kompresora", &mut draft.threshold_db, -48.0..=0.0, " dBFS", 0.1),
-                    ("Kompresja", &mut draft.ratio, 1.0..=20.0, ":1", 0.1),
-                    ("Limit szczytów", &mut draft.ceiling_db, -12.0..=0.0, " dBFS", 0.1),
-                ] {
-                    ui.colored_label(look::TEXT2, title);
-                    ui.add(egui::Slider::new(value, range).step_by(step).suffix(suffix).trailing_fill(true));
-                    ui.end_row();
-                }
-            });
-            ui.add_space(8.0);
+            let listening = self.model.listening.unwrap_or(true);
             let device = self.model.current_device;
             if self.studio.as_ref().and_then(|s| s.as_ref().ok()).is_some_and(|s| s.device != device) {
                 self.studio = None;
@@ -599,53 +1171,117 @@ impl State {
                 self.studio = None;
             } else if self.model.muted {
                 self.studio = None;
-                ui.colored_label(look::DIM, "Mikrofon wyciszony");
+                kit::note(ui, "Mikrofon wyciszony");
             } else if self.model.connected.is_some_and(|addr| addr.ip().is_loopback()) {
-                let studio = self.studio.get_or_insert_with(|| crate::mic_studio::Studio::open(device));
+                let studio = self.studio.get_or_insert_with(|| crate::mic_studio::Studio::open(device, &self.model.devices));
                 match studio {
                     Ok(studio) => studio.ui(ui, draft),
                     Err(msg) => { ui.colored_label(look::RED, msg.as_str()); }
                 }
             }
+            let w = ((ui.available_width() - 24.0) / 4.0).floor();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (k, label, tip) in [
+                    (0, "Wzmocn. dB", "Wzmocnienie sygnału, od −12 do +30 dB"),
+                    (1, "Próg", "Próg kompresora w dBFS: poniżej niego nic się nie zmienia"),
+                    (2, "Kompresja", "Jak mocno ściszać głośne fragmenty powyżej progu"),
+                    (3, "Limit", "Sufit szczytów w dBFS, żeby nic nie przesterowało"),
+                ] {
+                    let (t0, value) = match k {
+                        0 => (look::lin(draft.gain_db, -12.0, 30.0), format!("{:+.1}", draft.gain_db)),
+                        1 => (look::lin(draft.threshold_db, -48.0, 0.0), format!("{:.1}", draft.threshold_db)),
+                        2 => (look::logn(draft.ratio, 1.0, 20.0), format!("{:.1}:1", draft.ratio)),
+                        _ => (look::lin(draft.ceiling_db, -12.0, 0.0), format!("{:.1}", draft.ceiling_db)),
+                    };
+                    let mut t = t0;
+                    kit::knob(ui, w, label, &mut t, &value, tip);
+                    if t != t0 {
+                        match k {
+                            0 => draft.gain_db = (look::unlin(t, -12.0, 30.0) * 2.0).round() / 2.0,
+                            1 => draft.threshold_db = (look::unlin(t, -48.0, 0.0) * 2.0).round() / 2.0,
+                            2 => draft.ratio = (look::unlog(t, 1.0, 20.0) * 10.0).round() / 10.0,
+                            _ => draft.ceiling_db = (look::unlin(t, -12.0, 0.0) * 2.0).round() / 2.0,
+                        }
+                    }
+                }
+            });
             if draft != previous {
                 match self.commander.send(&Command::SetMicProcessing { processing: draft }) {
                     Ok(()) => self.mic_draft = Some((draft, Instant::now())),
                     Err(msg) => { self.cmd_status = Some((now_unix(), Err(msg))); }
                 }
             }
-            ui.add_space(gap);
-        }
-        if let Some(current) = self.model.transcript_privacy.clone() {
-            look::section(ui, "ochrona transkrypcji");
-            if current.0 {
-                ui.colored_label(look::GREEN, format!("Ochrona włączona · ostatnie {} s", current.2));
-            } else {
-                ui.colored_label(look::DIM, "Ochrona wyłączona");
+        });
+    }
+
+    /// Wybór mikrofonu: przycisk z nazwą → lista urządzeń.
+    fn mic_picker(&mut self, ui: &mut egui::Ui) {
+        let devices = self.model.devices.clone();
+        let current = self.model.current_device;
+        let name = match current {
+            None => "domyślny mikrofon".to_owned(),
+            Some(i) => devices.iter().find(|d| d.index == i).map(|d| short_device(&d.name)).unwrap_or(format!("[{i}]")),
+        };
+        let btn = ui.add_enabled_ui(self.model.connected.is_some(), |ui| kit::button(ui, Some("chevron"), &name, false, true)).inner;
+        let mut picked = current;
+        let mut refresh = false;
+        egui::Popup::menu(&btn).show(|ui| {
+            ui.set_min_width(300.0);
+            ui.selectable_value(&mut picked, None, "domyślny systemowy");
+            for d in &devices {
+                ui.selectable_value(&mut picked, Some(d.index), format!("{} {}{}", d.name, d.host, if d.default { "  ★" } else { "" }));
             }
-            let mut draft = self.privacy_draft.take().unwrap_or_else(|| current.clone());
-            ui.checkbox(&mut draft.0, "Włącz kasowanie na hasło");
+            ui.separator();
+            if ui.button("odśwież listę").clicked() {
+                refresh = true;
+            }
+        });
+        if refresh {
+            self.send(Command::ListDevices, "odśwież urządzenia");
+        }
+        if picked != current && self.model.devices_switchable {
+            self.send(Command::SetDevice { index: picked }, &format!("mikrofon → {}", short_device(&match picked {
+                None => "domyślny".to_owned(),
+                Some(i) => devices.iter().find(|d| d.index == i).map(|d| d.name.clone()).unwrap_or_default(),
+            })));
+        }
+    }
+
+    fn privacy_card(&mut self, ui: &mut egui::Ui) {
+        let Some(current) = self.model.transcript_privacy.clone() else { return };
+        let mut draft = self.privacy_draft.take().unwrap_or_else(|| current.clone());
+        let mut save = false;
+        let mut test = false;
+        kit::card_frame().inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label("Hasło");
-                ui.add(egui::TextEdit::singleline(&mut draft.1).desired_width(280.0).hint_text("Słowo lub całe zdanie"));
-                ui.label("Kasuj ostatnie");
-                ui.add(egui::DragValue::new(&mut draft.2).range(1..=300).suffix(" s"));
-            });
-            ui.colored_label(look::DIM, "Powiedz całe hasło przed kolejnym poleceniem do Wignera.");
-            let has_phrase = !draft.1.trim().is_empty();
-            ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(draft != current && (!draft.0 || has_phrase), egui::Button::new("Zapisz")).clicked() {
-                    if let Err(msg) = self.commander.send(&Command::SetTranscriptPrivacy {
-                        enabled: draft.0, word: draft.1.trim().into(), seconds: draft.2,
-                    }) {
-                        self.cmd_status = Some((now_unix(), Err(msg)));
+                ui.spacing_mut().item_spacing = egui::vec2(12.0, 10.0);
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::click());
+                ui.painter().rect_filled(r, 12, kit::a(if draft.0 { look::GREEN } else { kit::LABEL }, 0.1));
+                kit::icon(ui.painter(), r.center(), 18.0, "shield", if draft.0 { look::GREEN } else { kit::LABEL });
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("włącz albo wyłącz").clicked() {
+                    draft.0 = !draft.0;
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(egui::RichText::new("Hasło kasujące").size(14.0).color(look::TEXT))
+                        .on_hover_text("Powiedz hasło, a Wigner skasuje z transkrypcji ostatnie sekundy. Hasło mów przed kolejnym poleceniem.");
+                    let (t, c) = if current.0 { (format!("aktywne · {} s", current.2), look::GREEN) } else { ("wyłączone".to_owned(), kit::MUTED) };
+                    ui.label(egui::RichText::new(t).size(11.5).color(c));
+                });
+                let w = if ui.available_width() > 700.0 { 220.0 } else { ui.available_width().min(300.0) };
+                kit::field(ui, "chat", &mut draft.1, "słowo albo całe zdanie", w, false);
+                for s in [15u32, 30, 60, 120] {
+                    if kit::chip(ui, &if s < 120 { format!("{s} s") } else { "2 min".into() }, draft.2 == s).on_hover_text("kasuj ostatnie").clicked() {
+                        draft.2 = s;
                     }
                 }
-                if ui.add_enabled(has_phrase && self.model.listening != Some(false) && !self.model.muted,
-                                  egui::Button::new("Przetestuj hasło")).clicked() {
-                    if let Err(msg) = self.commander.send(&Command::TestTranscriptPrivacy { word: draft.1.trim().into() }) {
-                        self.cmd_status = Some((now_unix(), Err(msg)));
-                    }
+                let has_phrase = !draft.1.trim().is_empty();
+                if draft != current {
+                    save = kit::button(ui, Some("check"), "Zapisz", true, !draft.0 || has_phrase).clicked();
                 }
+                test = kit::button(ui, Some("flask"), "Test", false, has_phrase && self.model.listening != Some(false) && !self.model.muted).clicked();
             });
             if let Some(result) = self.model.privacy_test.as_deref() {
                 let (message, color) = match result {
@@ -654,16 +1290,17 @@ impl State {
                     "timeout" => ("Próba zakończona bez dopasowania.", look::AMBER),
                     _ => ("", look::DIM),
                 };
+                ui.add_space(6.0);
                 ui.colored_label(color, message);
                 if let Some((text, partial)) = &self.model.privacy_test_preview {
                     if text.is_empty() {
-                        ui.colored_label(look::DIM, "Whisper nie rozpoznał tekstu w ostatniej wypowiedzi.");
+                        kit::note(ui, "Whisper nie rozpoznał tekstu w ostatniej wypowiedzi.");
                     } else {
-                        ui.colored_label(look::DIM, if *partial { "Whisper · wynik wstępny" } else { "Whisper · ostatnia wypowiedź" });
+                        kit::note(ui, if *partial { "wynik wstępny" } else { "ostatnia wypowiedź" });
                         ui.label(text);
                     }
                 } else if result == "listening" {
-                    ui.colored_label(look::DIM, if self.model.vad { "Słyszę mowę…" } else { "Czekam na rozpoznany tekst…" });
+                    kit::note(ui, if self.model.vad { "Słyszę mowę…" } else { "Czekam na rozpoznany tekst…" });
                 }
             }
             if let Some((at, outcome)) = self.model.last_transcript_erase {
@@ -671,393 +1308,134 @@ impl State {
                 let at = chrono::DateTime::from_timestamp(at as i64, 0)
                     .map(|date| date.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
                     .unwrap_or_default();
-                ui.colored_label(color, format!("{title} · {at}"));
-                if let TranscriptEraseOutcome::Done { seconds, deleted } = outcome {
-                    ui.label(format!("Zakres: ostatnie {seconds} s · usunięte wpisy: {deleted}"));
-                }
-            }
-            if draft != current {
-                self.privacy_draft = Some(draft);
-            }
-            ui.add_space(gap);
-        }
-        // ---------------- mózg
-        look::section(ui, "mózg");
-        if let Some(b) = self.model.brain.clone() {
-            let mut cmd = None;
-            ui.horizontal_wrapped(|ui| {
-                let kinds = ["claude", "codex"];
-                let en: Vec<bool> = kinds.iter().map(|k| b.options.get(*k).is_some_and(|o| !o.is_empty())).collect();
-                let sel = kinds.iter().position(|k| *k == b.brain).unwrap_or(0);
-                if let Some(i) = look::segmented(ui, &["Claude", "Codex"], sel, &en) {
-                    cmd = Some(Command::SetBrain { brain: kinds[i].into(), model: None, effort: None, thinking: None });
-                }
-                ui.add_space(4.0);
-                for m in b.options.get(&b.brain).cloned().unwrap_or_default() {
-                    let short = m.strip_prefix("gpt-6-").unwrap_or(&m).to_owned();
-                    if look::text_choice(ui, &short, m == b.model).on_hover_text(&m).clicked() && m != b.model {
-                        cmd = Some(Command::SetBrain { brain: b.brain.clone(), model: Some(m.clone()), effort: b.effort.clone(), thinking: None });
-                    }
-                }
-                ui.add_space(6.0);
-                let think = look::chip(ui, "✦", "myślenie", b.thinking, look::VIOLET)
-                    .on_hover_text(if b.thinking { "dokładniej, ale wolniej" } else { "wyłączone: szybsza odpowiedź" });
-                if think.clicked() {
-                    cmd = Some(Command::SetBrain { brain: b.brain.clone(), model: Some(b.model.clone()), effort: b.effort.clone(), thinking: Some(!b.thinking) });
-                }
-            });
-            let efforts = b.efforts.get(&b.brain).cloned().unwrap_or_default();
-            if b.thinking && !efforts.is_empty() {
-                ui.horizontal(|ui| {
-                    for e in &efforts {
-                        if look::text_choice(ui, e, b.effort.as_deref() == Some(e)).on_hover_text("wysiłek").clicked() {
-                            cmd = Some(Command::SetBrain { brain: b.brain.clone(), model: Some(b.model.clone()), effort: Some(e.clone()), thinking: None });
-                        }
-                    }
-                });
-            }
-            if let Some(c) = cmd {
-                let what = human(&c);
-                self.send(c, &what);
-            }
-        } else {
-            ui.label(egui::RichText::new("czekam na asystenta").color(look::FAINT));
-        }
-        ui.add_space(gap);
-
-        // ---------------- głos
-        look::section(ui, "wyjście głosowe");
-        let current = self.model.current_output;
-        let mut picked = current;
-        let default = "Domyślne urządzenie systemowe";
-        ui.add_enabled_ui(self.model.connected.is_some(), |ui| {
-            let label = self.model.outputs.iter().find(|d| Some(d.index) == current)
-                .map_or(default, |d| d.name.as_str());
-            egui::ComboBox::from_id_salt("voice_output").selected_text(label).show_ui(ui, |ui| {
-                ui.selectable_value(&mut picked, None, default);
-                for d in &self.model.outputs {
-                    ui.selectable_value(&mut picked, Some(d.index), &d.name);
-                }
-            });
-        });
-        if picked != current {
-            self.send(Command::SetOutputDevice { index: picked }, "zmień wyjście głosowe");
-        }
-        ui.add_space(gap);
-        match self.model.voice.clone() {
-            Some(v) if v.available => {
-                let cur = v.voice.clone().unwrap_or_default();
-                let gender = if cur.starts_with('M') { "męski" } else { "żeński" };
-                look::section(ui, &format!("głos · {cur} {gender}"));
-                let mut out = Vec::new();
-                ui.horizontal(|ui| {
-                    if let Some(pick) = look::voice_dots(ui, &v.voices, &cur) {
-                        out.push(Command::SetVoice { voice: Some(pick), speed: None, steps: None });
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if look::icon_button(ui, look::Icon::Play, 40.0, true).on_hover_text("posłuchaj").clicked() {
-                            out.push(Command::PreviewVoice);
-                        }
-                    });
-                });
-                // Własna kopia wartości: trzymamy ją, dopóki asystent nie potwierdzi zmiany (albo 4 s),
-                // inaczej suwak w chwili puszczenia myszy wracał do starej wartości i nic nie wysyłał.
-                let id = ui.make_persistent_id("voice_sliders");
-                let now = now_unix();
-                let (mut speed, mut steps, mut at) = ui.data(|d| d.get_temp::<(f32, u32, f64)>(id)).unwrap_or((v.speed, v.steps, 0.0));
-                let confirmed = (speed - v.speed).abs() < 0.001 && steps == v.steps;
-                if now - at > 4.0 || (confirmed && !ui.ctx().input(|i| i.pointer.any_down())) {
-                    (speed, steps) = (v.speed, v.steps);
-                }
-                let mut ts = look::lin(speed, 0.7, 2.0);
-                let mut tq = look::lin(steps as f32, 5.0, 12.0);
-                let (r1, r2) = two_cols(ui, wide, |ui| look::slider(ui, "tempo", "tempo", &mut ts, &format!("{speed:.2}×")),
-                    |ui| look::slider(ui, "jakosc", "jakość", &mut tq, &format!("{steps}")));
-                if r1.dragged() || r1.clicked() {
-                    speed = (look::unlin(ts, 0.7, 2.0) * 20.0).round() / 20.0;
-                    at = now;
-                }
-                if r2.dragged() || r2.clicked() {
-                    steps = look::unlin(tq, 5.0, 12.0).round() as u32;
-                    at = now;
-                }
-                if (r1.drag_stopped() || r1.clicked()) && (speed - v.speed).abs() > 0.001 {
-                    out.push(Command::SetVoice { voice: None, speed: Some(speed), steps: None });
-                    at = now;
-                }
-                if (r2.drag_stopped() || r2.clicked()) && steps != v.steps {
-                    out.push(Command::SetVoice { voice: None, speed: None, steps: Some(steps) });
-                    at = now;
-                }
-                ui.data_mut(|d| d.insert_temp(id, (speed, steps, at)));
-                for c in out {
-                    let what = human(&c);
-                    self.send(c, &what);
-                }
-            }
-            Some(v) => {
-                look::section(ui, "głos");
-                ui.label(egui::RichText::new(format!("{} — serwer głosu nie działa", v.engine)).color(look::FAINT));
-            }
-            None => {
-                look::section(ui, "głos");
-                ui.label(egui::RichText::new("czekam na asystenta").color(look::FAINT));
-            }
-        }
-        ui.add_space(gap);
-
-        if let Some(on) = self.model.voice_replies {
-            let mut flip = false;
-            look::card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 0.0;
-                flip = look::setting_row(ui, "Odpowiadaj głosem",
-                    "Wyłączone: odpowiedzi tylko jako napisy pod chmurą (napisy włączysz w Wyglądzie). Przypomnienia i minutniki dalej mówią. To samo jest w menu traya.",
-                    on, true).clicked();
-            });
-            if flip {
-                self.send(Command::SetVoiceReplies { enabled: !on }, if on { "bez głosu, same napisy" } else { "odpowiedzi głosem" });
-            }
-            ui.add_space(34.0);
-        }
-        look::section(ui, "sterowanie komputerem");
-        ui.add_space(6.0);
-        let mut cmd = None;
-        look::card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut first = true;
-            if let Some(on) = self.model.overlay_on {
-                if look::setting_row(ui, "Ramka „Wigner steruje komputerem”",
-                    "Świecąca ramka i pigułka na ekranie, gdy Wigner przejmuje mysz i klawiaturę. Działa przy każdym przejęciu, nie tylko z szybkich akcji.",
-                    on, first).clicked()
-                {
-                    cmd = Some(Command::SetOverlay { enabled: !on });
-                }
-                first = false;
-            }
-            if let Some(on) = self.model.fast_on {
-                if look::setting_row(ui, "Szybkie komendy",
-                    "Światła, muzyka, głośność i minutnik od razu, bez czekania na mózg: około 1 s zamiast 3,5 s. Tylko gdy całe zdanie jest samą komendą.",
-                    on, first).clicked()
-                {
-                    cmd = Some(Command::SetFast { enabled: !on });
-                }
-                first = false;
-            }
-            if let Some((separate, model)) = self.model.operator.clone() {
-                if look::setting_row(ui, "Osobny model do sterowania pulpitem",
-                    "Gdy Wigner przejmuje mysz i klawiaturę (klikanie po programach), robi to wybrany model: mocniejszy lepiej celuje, ale jest wolniejszy i droższy. Wyłączone: ten sam model co w rozmowie.",
-                    separate, first).clicked()
-                {
-                    cmd = Some(Command::SetOperator { separate: Some(!separate), model: None });
-                }
-                first = false;
-                if separate {
-                    let brain_kind = self.model.brain.as_ref().map(|b| b.brain.clone()).unwrap_or_default();
-                    let opts = self.model.brain.as_ref().and_then(|b| b.options.get(&brain_kind).cloned()).unwrap_or_default();
-                    egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 0, bottom: 12 }).show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new("model operatora").size(12.5).color(look::DIM));
-                            ui.add_space(4.0);
-                            for m in &opts {
-                                let short = m.strip_prefix("gpt-6-").unwrap_or(m).to_owned();
-                                if look::text_choice(ui, &short, *m == model).on_hover_text(m.as_str()).clicked() && *m != model {
-                                    cmd = Some(Command::SetOperator { separate: None, model: Some(m.clone()) });
-                                }
-                            }
-                        });
-                    });
-                }
-            }
-            if first {
-                egui::Frame::new().inner_margin(18).show(ui, |ui| ui.label(egui::RichText::new("czekam na asystenta").color(look::FAINT)));
+                let extra = match outcome {
+                    TranscriptEraseOutcome::Done { seconds, deleted } => format!(" · ostatnie {seconds} s · usunięte wpisy: {deleted}"),
+                    _ => String::new(),
+                };
+                ui.colored_label(color, format!("{title} · {at}{extra}"));
             }
         });
-        if let Some(c) = cmd {
-            let what = match c {
-                Command::SetFast { enabled: true } => "szybkie komendy wł.",
-                Command::SetFast { .. } => "szybkie komendy wył.",
-                Command::SetOverlay { enabled: true } => "ramka sterowania wł.",
-                Command::SetOverlay { .. } => "ramka sterowania wył.",
-                Command::SetOperator { separate: Some(true), .. } => "osobny model operatora",
-                Command::SetOperator { separate: Some(false), .. } => "operator na modelu rozmowy",
-                _ => "model operatora zmieniony",
-            };
-            self.send(c, what);
+        if test {
+            if let Err(msg) = self.commander.send(&Command::TestTranscriptPrivacy { word: draft.1.trim().into() }) {
+                self.cmd_status = Some((now_unix(), Err(msg)));
+            }
         }
-        self.brain_perms_card(ui);
-        ui.add_space(10.0);
-        ui.horizontal_wrapped(|ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
-            ui.painter().circle_filled(r.center(), 4.0, Color32::from_rgb(255, 59, 78));
-            ui.label(egui::RichText::new("Gdy Wigner trzyma mysz, ikonka w trayu ma czerwoną kropkę. Twój klik albo Esc zawsze go zatrzymuje.")
-                .size(12.0).color(look::FAINT));
-        });
-    }
-
-    fn brain_perms_card(&mut self, ui: &mut egui::Ui) {
-        let Some((web, agent, dir, rules)) = self.model.brain_perms.clone() else { return };
-        ui.add_space(34.0);
-        look::section(ui, "uprawnienia mózgu");
-        ui.add_space(6.0);
-        if !self.agent_dir_dirty {
-            self.agent_dir_edit = dir.clone();
+        if save {
+            if let Err(msg) = self.commander.send(&Command::SetTranscriptPrivacy { enabled: draft.0, word: draft.1.trim().into(), seconds: draft.2 }) {
+                self.cmd_status = Some((now_unix(), Err(msg)));
+            }
         }
-        let mut cmd: Option<(Command, String)> = None;
-        look::card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if look::setting_row(ui, "Internet",
-                "Czytanie stron i API (WebFetch): pogoda, kursy, artykuły. Tylko czytanie, więc bez pytania. Bez tego zostaje sama wyszukiwarka.",
-                web || agent, true).clicked() && !agent
-            {
-                cmd = Some((Command::SetBrainPerms { web: Some(!web), agent: None, dir: None }, if web { "internet wył." } else { "internet wł." }.into()));
-            }
-            if look::setting_row(ui, "Pełny agent",
-                "Bash, zapis i edycja plików, szukanie po dysku, jak Claude Code. Czytanie leci samo, a każde polecenie i zmiana pliku czeka na Twoją zgodę: okienko w rogu ekranu i pytanie głosem. Tylko z Claude'em.",
-                agent, false).clicked()
-            {
-                cmd = Some((Command::SetBrainPerms { web: None, agent: Some(!agent), dir: None }, if agent { "agent wył." } else { "agent wł." }.into()));
-            }
-            if agent {
-                egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 0, bottom: 14 }).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    let r = look::field(ui, "Folder roboczy", &mut self.agent_dir_edit, true, false, "np. F:\\Projects");
-                    if r.changed() {
-                        self.agent_dir_dirty = true;
-                    }
-                    if self.agent_dir_dirty && (r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                        let d = self.agent_dir_edit.trim().to_owned();
-                        if !d.is_empty() && d != dir {
-                            cmd = Some((Command::SetBrainPerms { web: None, agent: None, dir: Some(d.clone()) }, format!("folder agenta: {d}")));
-                        }
-                        self.agent_dir_dirty = false;
-                    }
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new("Zapamiętane zgody").size(12.0).color(look::DIM));
-                    if rules.is_empty() {
-                        ui.label(egui::RichText::new("brak — „Zawsze” w okienku zgody doda tu wąską regułę (np. tylko „git status”)").size(12.0).color(look::FAINT));
-                    }
-                    for (i, rule) in rules.iter().enumerate() {
-                        if look::reminder_row(ui, "zawsze", rule, look::ACCENT) {
-                            cmd = Some((Command::RemovePermRule { index: i }, "usunięta zgoda".into()));
-                        }
-                    }
-                });
-            }
-        });
-        if let Some((c, what)) = cmd {
-            self.send(c, &what);
+        if draft != current {
+            self.privacy_draft = Some(draft);
         }
     }
 
-    // ------------------------------------------------------------------ Personalizacja
+    // ------------------------------------------------------------------ Ty
 
     fn page_personal(&mut self, ui: &mut egui::Ui) {
         let Some(saved) = self.model.profile.clone() else {
-            ui.label(egui::RichText::new("czekam na asystenta").color(look::FAINT));
+            kit::note(ui, "czekam na asystenta");
             return;
         };
         if !self.prof_dirty {
             self.prof = saved.clone();
         }
-        look::section(ui, "styl rozmowy");
-        ui.add_space(6.0);
         let mut pick: Option<(Profile, String)> = None;
-        look::card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (i, (key, label, opts)) in QUICK.iter().enumerate() {
-                if i > 0 {
-                    let r = ui.available_rect_before_wrap();
-                    ui.painter().line_segment([egui::pos2(r.min.x, r.min.y), egui::pos2(r.max.x, r.min.y)], egui::Stroke::new(1.0, Color32::from_rgb(17, 20, 31)));
-                }
-                egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 14, top: 10, bottom: 10 }).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.allocate_ui_with_layout(egui::vec2(96.0, 38.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(*label).size(14.0).color(look::TEXT));
-                        });
+        let mut name_changed = false;
+        self.pair(ui, |s, ui| {
+            kit::card(ui, "chat", "Styl rozmowy", None, |ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+                for ((key, label, opts), ic) in QUICK.iter().zip(["spark", "zap", "tasks", "person"]) {
+                    icon_row(ui, ic, label, |ui| {
                         let cur = quick_get(&saved, key);
                         let sel = opts.iter().position(|o| o.0 == cur).or_else(|| opts.iter().position(|o| o.0.is_empty())).unwrap_or(0);
-                        let labels: Vec<&str> = opts.iter().map(|o| o.1).collect();
-                        if let Some(j) = look::segmented_sm(ui, key, &labels, sel) {
+                        // krótsze napisy niż w QUICK (te idą też do komunikatu „ton: ciepły”)
+                        let short = |v: &str, l: &'static str| if *key == "tone" && v == "blunt" { "Wprost" } else { l };
+                        let items: Vec<(&str, &str)> = opts.iter().map(|o| ("", short(o.0, o.1))).collect();
+                        if let Some(j) = kit::segments(ui, key, &items, sel, &[]) {
                             let mut p = saved.clone();
                             quick_set(&mut p, key, opts[j].0);
                             pick = Some((p, format!("{}: {}", label.to_lowercase(), opts[j].1.to_lowercase())));
                         }
                     });
+                }
+                icon_row(ui, "edit", "Twoje imię", |ui| {
+                    let w = ui.available_width();
+                    name_changed = kit::field(ui, "", &mut s.prof.name, "jak Wigner ma się do Ciebie zwracać", w, false).changed();
                 });
-            }
+            });
+        }, |s, ui| {
+            let ex = example(&s.prof_preview(&saved));
+            egui::Frame::new().fill(kit::DEEP).stroke(egui::Stroke::new(1.0, kit::CARD_LINE)).corner_radius(18).inner_margin(20).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_min_height(250.0);
+                ui.spacing_mut().item_spacing.y = 14.0;
+                ui.add_space(20.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    egui::Frame::new().fill(Color32::from_rgb(22, 26, 39)).corner_radius(egui::CornerRadius { nw: 16, ne: 16, sw: 16, se: 4 })
+                        .inner_margin(egui::Margin::symmetric(14, 9))
+                        .show(ui, |ui| ui.label(egui::RichText::new("Jaka jutro pogoda?").size(13.5).color(look::TEXT2)));
+                });
+                ui.horizontal_top(|ui| {
+                    look::orb(ui, 30.0, 0.0, true);
+                    ui.add_space(4.0);
+                    egui::Frame::new().fill(kit::a(look::ACCENT, 0.1)).stroke(egui::Stroke::new(1.0, kit::a(look::ACCENT, 0.25)))
+                        .corner_radius(egui::CornerRadius { nw: 16, ne: 16, sw: 4, se: 16 }).inner_margin(egui::Margin::symmetric(16, 12))
+                        .show(ui, |ui| {
+                            ui.set_max_width(ui.available_width() - 20.0);
+                            ui.add(egui::Label::new(egui::RichText::new(ex).size(14.0).color(look::TEXT)).wrap());
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(38.0);
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                    kit::icon(ui.painter(), r.center(), 13.0, "eye", kit::MUTED);
+                    kit::note(ui, "podgląd na żywo");
+                });
+            });
         });
         if let Some((p, what)) = pick {
             self.send(Command::SetProfile(p), &what);
         }
-
-        // podgląd
-        ui.add_space(14.0);
-        egui::Frame::new()
-            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(28, 34, 52)))
-            .corner_radius(18)
-            .inner_margin(egui::Margin { left: 18, right: 18, top: 14, bottom: 14 })
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    egui::Frame::new().fill(Color32::from_rgb(16, 19, 30)).corner_radius(egui::CornerRadius { nw: 16, ne: 16, sw: 16, se: 4 })
-                        .inner_margin(egui::Margin::symmetric(14, 8))
-                        .show(ui, |ui| ui.label(egui::RichText::new("Jaka jutro pogoda?").size(13.0).color(look::DIM)));
-                });
-                ui.add_space(8.0);
-                ui.horizontal_top(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-                    let c = r.center();
-                    ui.painter().circle_filled(c, 11.0, Color32::from_rgb(74, 43, 184));
-                    ui.painter().circle_filled(c + egui::vec2(-1.5, -1.5), 8.0, Color32::from_rgb(111, 124, 255));
-                    ui.painter().circle_filled(c + egui::vec2(-2.5, -2.5), 4.5, Color32::from_rgb(141, 235, 255));
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(egui::RichText::new(example(&self.prof_preview(&saved))).size(14.5).color(look::TEXT)).wrap());
-                });
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("podgląd z przykładu, prawdziwe odpowiedzi pisze mózg").size(11.5).color(Color32::from_rgb(94, 102, 128)));
+        ui.add_space(10.0);
+        let (mut c1, mut c2) = (name_changed, false);
+        self.pair(ui, |s, ui| {
+            let n = s.prof.about.chars().count();
+            kit::card(ui, "home", "Ty i Twój dom", Some(&format!("{n} / 2000")), |ui| {
+                c1 |= kit::area(ui, &mut s.prof.about, "Kim jesteś, gdzie mieszkasz, kto jeszcze jest w domu…", 5).changed();
             });
-
-        // o tobie
-        section_gap(ui);
-        look::section(ui, "o tobie");
-        ui.add_space(6.0);
-        let r0 = look::field(ui, "Twoje imię", &mut self.prof.name, false, false, "jak Wigner ma się do Ciebie zwracać");
-        ui.add_space(6.0);
-        let r1 = look::area_field(ui, "Ty i Twój dom", &mut self.prof.about, 3, "Kim jesteś, gdzie mieszkasz, kto jeszcze jest w domu…");
-        counter(ui, &self.prof.about);
-        section_gap(ui);
-        look::section(ui, "własne instrukcje");
-        ui.add_space(6.0);
-        let r2 = look::area_field(ui, "Wszystko, czego nie ma w szybkich wyborach", &mut self.prof.style, 2, "np. temperatury bez „około”, przy pracy bez żartów");
-        counter(ui, &self.prof.style);
-        if r0.changed() || r1.changed() || r2.changed() {
+        }, |s, ui| {
+            let n = s.prof.style.chars().count();
+            kit::card(ui, "tasks", "Własne zasady", Some(&format!("{n} / 2000")), |ui| {
+                c2 |= kit::area(ui, &mut s.prof.style, "np. temperatury bez „około”, przy pracy bez żartów", 5).changed();
+            });
+        });
+        if c1 || c2 {
             self.prof_dirty = true;
         }
-        let over = self.prof.about.chars().count() > 2000 || self.prof.style.chars().count() > 2000;
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.set_min_height(46.0);
-            if !self.prof_dirty {
-                return;
-            }
-            if !over && look::primary(ui, "Zapisz").clicked() {
-                let mut p = saved.clone();
-                p.name = self.prof.name.trim().to_owned();
-                p.about = self.prof.about.clone();
-                p.style = self.prof.style.clone();
-                self.send(Command::SetProfile(p), "profil zapisany — nowa sesja mózgu za 2 s");
-                self.prof_dirty = false;
-            }
-            if look::text_choice(ui, "Cofnij", false).clicked() {
-                self.prof_dirty = false; // następna klatka wczyta z asystenta
-            }
-            let msg = if over { "za długie — najwyżej 2000 znaków na pole" } else { "niezapisane · szybkie wybory zapisują się same" };
-            ui.label(egui::RichText::new(msg).size(12.0).color(if over { look::RED } else { look::FAINT }));
-        });
+        if self.prof_dirty {
+            let over = self.prof.about.chars().count() > 2000 || self.prof.style.chars().count() > 2000;
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 16.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.0, if over { look::RED } else { look::AMBER });
+                ui.label(egui::RichText::new(if over { "za długie — najwyżej 2000 znaków" } else { "niezapisane" }).size(12.0)
+                    .color(if over { look::RED } else { look::AMBER }));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if kit::button(ui, None, "Zapisz", true, !over).clicked() {
+                        let mut p = saved.clone();
+                        p.name = self.prof.name.trim().to_owned();
+                        p.about = self.prof.about.clone();
+                        p.style = self.prof.style.clone();
+                        self.send(Command::SetProfile(p), "profil zapisany — nowa sesja mózgu za 2 s");
+                        self.prof_dirty = false;
+                    }
+                    if kit::button(ui, None, "Cofnij", false, true).clicked() {
+                        self.prof_dirty = false; // następna klatka wczyta z asystenta
+                    }
+                });
+            });
+        }
     }
 
     /// Profil do podglądu: zapisane szybkie wybory + imię z pola (też niezapisane — widać od razu).
@@ -1072,235 +1450,44 @@ impl State {
         // „Co teraz robisz?” → mózg układa sytuację i akcje
         let asking = self.model.situation_asking.clone();
         let mut submit = false;
-        egui::Frame::new()
-            .fill(Color32::from_rgb(9, 11, 18))
-            .stroke(egui::Stroke::new(1.0, look::VIOLET.gamma_multiply(0.3)))
-            .corner_radius(27)
-            .inner_margin(egui::Margin { left: 16, right: 6, top: 6, bottom: 6 })
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 42.0), egui::Sense::hover());
-                    look::spark(ui.painter(), r.center(), 8.0, look::VIOLET);
-                    ui.add_space(4.0);
-                    let w = (ui.available_width() - 130.0).max(80.0);
-                    let te = ui.add(look::bare_edit(&mut self.ask_text, egui::FontId::proportional(14.5), w, "Co teraz robisz? np. oglądam zdjęcia")
-                        .min_size(egui::vec2(w, 42.0)).align(egui::Align2::LEFT_CENTER));
-                    if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        kit::card_frame().inner_margin(egui::Margin { left: 16, right: 8, top: 6, bottom: 6 }).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 40.0), egui::Sense::hover());
+                kit::icon(ui.painter(), r.center(), 18.0, "spark", look::VIOLET);
+                let w = (ui.available_width() - 120.0).max(80.0);
+                let te = ui.add(look::bare_edit(&mut self.ask_text, egui::FontId::proportional(14.0), w, "Co teraz robisz? np. oglądam zdjęcia")
+                    .min_size(egui::vec2(w, 40.0)).align(egui::Align2::LEFT_CENTER));
+                if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    submit = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if asking.is_some() {
+                        ui.label(egui::RichText::new("dobieram akcje…").size(12.5).color(Color32::from_rgb(185, 168, 255)));
+                    } else if kit::button(ui, None, "Ustaw", true, !self.ask_text.trim().is_empty()).clicked() {
                         submit = true;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if asking.is_some() {
-                            ui.add_space(12.0);
-                            ui.label(egui::RichText::new("Wigner dobiera akcje…").size(12.5).color(Color32::from_rgb(185, 168, 255)));
-                        } else if look::primary_sm(ui, "Ustaw", !self.ask_text.trim().is_empty()).clicked() {
-                            submit = true;
-                        }
-                    });
                 });
             });
+        });
         let text = self.ask_text.trim().to_owned();
         if submit && asking.is_none() && !text.is_empty() {
             self.send(Command::AskSituation { text: text.clone() }, &format!("Wigner ustawia: {text}"));
             self.ask_text.clear();
         }
-        ui.add_space(18.0);
+        ui.add_space(10.0);
         match self.model.situation.clone().filter(|s| s.1 > now) {
             Some((text, until, actions)) => self.now_card(ui, &text, until, &actions),
             None => self.now_empty(ui),
         }
-    }
-
-    fn now_card(&mut self, ui: &mut egui::Ui, text: &str, until: f64, actions: &[SituationAction]) {
-        let now = now_unix();
-        let left_min = ((until - now) / 60.0).ceil().max(1.0);
-        let mut cmd: Option<(Command, String)> = None;
-        egui::Frame::new()
-            .fill(Color32::from_rgb(10, 12, 21))
-            .stroke(egui::Stroke::new(1.0, look::VIOLET.gamma_multiply(0.22)))
-            .corner_radius(22)
-            .inner_margin(egui::Margin { left: 24, right: 24, top: 20, bottom: 18 })
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    let w = (ui.available_width() - 120.0).max(120.0);
-                    ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
-                            ui.painter().circle_filled(r.center(), 7.0, look::VIOLET.gamma_multiply(0.18));
-                            ui.painter().circle_filled(r.center(), 3.5, look::VIOLET);
-                            let since = self.model.situation_since;
-                            let how = if since > 0.0 { format!("TRWA · OD {} MIN", ((now - since) / 60.0).floor().max(0.0) as u64) } else { "TRWA".to_owned() };
-                            ui.label(egui::RichText::new(how).font(egui::FontId::monospace(10.5)).color(Color32::from_rgb(185, 168, 255)).extra_letter_spacing(1.6));
-                        });
-                        ui.add_space(8.0);
-                        ui.add(egui::Label::new(egui::RichText::new(text).size(16.0).color(look::TEXT)).wrap());
-                    });
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
-                                ui.label(egui::RichText::new(" min").size(15.0).color(look::DIM));
-                                ui.label(egui::RichText::new(format!("{}", left_min as u64)).font(look::light(34.0)).color(look::TEXT));
-                            });
-                        });
-                        ui.label(egui::RichText::new("do końca").size(11.5).color(look::FAINT));
-                    });
-                });
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    if look::ghost(ui, "+15 min", look::TEXT2).clicked() {
-                        cmd = Some((Command::SetSituation { text: text.into(), minutes: (left_min + 15.0) as f32, actions: actions.to_vec() }, "+15 min".into()));
-                    }
-                    if look::ghost(ui, "+1 h", look::TEXT2).clicked() {
-                        cmd = Some((Command::SetSituation { text: text.into(), minutes: (left_min + 60.0).min(480.0) as f32, actions: actions.to_vec() }, "+1 h".into()));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if look::ghost(ui, "Zakończ teraz", Color32::from_rgb(255, 138, 156)).clicked() {
-                            cmd = Some((Command::ClearSituation, "sytuacja zakończona".into()));
-                        }
-                    });
-                });
-            });
-        ui.add_space(8.0);
-        ui.add(egui::Label::new(egui::RichText::new("Opis i akcje układa Wigner, a opis widzi bramka przy każdej wypowiedzi. Zmieniło się coś? Napisz wyżej albo popraw pojedynczą akcję niżej.")
-            .size(12.0).color(Color32::from_rgb(94, 102, 128))).wrap());
-
-        section_gap(ui);
-        ui.horizontal(|ui| {
-            look::section(ui, "szybkie akcje");
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("całe zdanie = fraza → klawisz od razu, po cichu, bez mózgu").size(12.0).color(Color32::from_rgb(94, 102, 128)));
-        });
-        ui.add_space(6.0);
-        let n = actions.len();
-        let editing_new = self.sit_edit == Some(n);
-        if n > 0 || editing_new {
-            look::card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for i in 0..n + usize::from(editing_new) {
-                    if i > 0 {
-                        let r = ui.available_rect_before_wrap();
-                        ui.painter().line_segment([egui::pos2(r.min.x, r.min.y), egui::pos2(r.max.x, r.min.y)], egui::Stroke::new(1.0, Color32::from_rgb(17, 20, 31)));
-                    }
-                    if self.sit_edit == Some(i) {
-                        if let Some(new) = self.action_editor(ui) {
-                            let mut list = actions.to_vec();
-                            if i < n {
-                                list[i] = new;
-                            } else {
-                                list.push(new);
-                            }
-                            cmd = Some((Command::SetSituation { text: text.into(), minutes: left_min as f32, actions: list }, "akcja zapisana".into()));
-                        }
-                    } else if let Some(a) = actions.get(i) {
-                        match action_row(ui, a) {
-                            Some(RowAct::Edit) => {
-                                self.sit_edit = Some(i);
-                                self.sit_draft_phr = a.phrases.join(", ");
-                                self.sit_draft_key = a.keys.clone();
-                            }
-                            Some(RowAct::Remove) => {
-                                let list: Vec<_> = actions.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, x)| x.clone()).collect();
-                                cmd = Some((Command::SetSituation { text: text.into(), minutes: left_min as f32, actions: list }, "akcja usunięta".into()));
-                            }
-                            None => {}
-                        }
-                    }
-                }
-            });
-        } else {
-            ui.label(egui::RichText::new("Bez szybkich akcji: tu Wigner uznał, że nie są potrzebne. Możesz dodać własną.").size(12.5).color(look::FAINT));
-        }
-        ui.add_space(10.0);
-        if self.sit_edit.is_none() && look::add_pill(ui, "dodaj akcję", false).clicked() {
-            self.sit_edit = Some(n);
-            self.sit_draft_phr.clear();
-            self.sit_draft_key = "right".into();
-        }
-        if let Some((c, what)) = cmd {
-            self.sit_edit = None;
-            self.send(c, &what);
-        }
-    }
-
-    /// Edycja jednej akcji w wierszu. Zwraca gotową akcję po „Zapisz akcję”.
-    fn action_editor(&mut self, ui: &mut egui::Ui) -> Option<SituationAction> {
-        let mut out = None;
-        egui::Frame::new().fill(Color32::from_rgb(12, 15, 25)).corner_radius(16).inner_margin(egui::Margin::symmetric(18, 16)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
-            look::field(ui, "Frazy, po przecinku", &mut self.sit_draft_phr, false, false, "np. dalej, następny slajd");
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("Co zrobić").size(12.0).color(look::DIM));
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let cur = safe_action(&self.sit_draft_key).unwrap_or_default();
-                for (k, label) in ACTION_OPTS {
-                    if look::keycap(ui, label, cur == k, true).on_hover_text(k).clicked() {
-                        self.sit_draft_key = k.to_owned();
-                    }
-                }
-                egui::Frame::new().fill(look::FIELD).stroke(egui::Stroke::new(1.0, Color32::from_rgb(42, 49, 70))).corner_radius(8)
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.add(look::bare_edit(&mut self.sit_draft_key, egui::FontId::monospace(12.0), 150.0, "inny, np. shift+f5, głośność:30"));
-                    });
-            });
-            let ok = safe_action(&self.sit_draft_key);
-            let (hint, col) = match &ok {
-                Some(k) if !k.contains(':') => (format!("Wciśnie: {}", key_label(k)), look::FAINT),
-                Some(k) => (format!("Zrobi: {}", action_label(k)), look::FAINT),
-                None => ("Tego nie można przypiąć. Klawisze: strzałki, PgUp/PgDn, spacja, Enter, Esc, F1–F12, +/−, pojedyncze litery. \
-                          Albo muzyka:pauza / głośność:-10 / światło:przyciemnij.".to_owned(), look::RED),
-            };
-            ui.add(egui::Label::new(egui::RichText::new(hint).size(12.0).color(col)).wrap());
-            ui.add_space(6.0);
-            let phrases: Vec<String> = self.sit_draft_phr.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
-            ui.horizontal(|ui| {
-                if look::primary_sm(ui, "Zapisz akcję", ok.is_some() && !phrases.is_empty()).clicked() {
-                    out = ok.clone().map(|keys| SituationAction { phrases: phrases.clone(), keys });
-                }
-                if look::text_choice(ui, "Anuluj", false).clicked() {
-                    self.sit_edit = None;
-                }
-            });
-        });
-        out
-    }
-
-    fn now_empty(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(18.0);
-        ui.vertical_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(120.0, 120.0), egui::Sense::hover());
-            let c = r.center();
-            let p = ui.painter();
-            p.circle_stroke(c, 60.0, egui::Stroke::new(1.0, Color32::from_rgb(20, 24, 38)));
-            p.circle_stroke(c, 42.0, egui::Stroke::new(1.0, Color32::from_rgb(30, 36, 54)));
-            p.circle_filled(c, 20.0, Color32::from_rgb(12, 14, 22));
-            p.circle_stroke(c, 20.0, egui::Stroke::new(1.0, look::VIOLET.gamma_multiply(0.3)));
-            look::draw_icon(p, c, 22.0, "clock", look::VIOLET);
-            ui.add_space(14.0);
-            ui.label(egui::RichText::new("Nic się teraz nie dzieje").font(look::light(22.0)).color(look::TEXT));
-            ui.add_space(4.0);
-            ui.set_max_width(440.0);
-            ui.add(egui::Label::new(egui::RichText::new("Gdy zaczniesz prezentację albo film, Wigner sam ustawi tu kontekst i szybkie akcje. Możesz też napisać mu wyżej, co robisz, albo kliknąć gotowca.")
-                .size(13.5).color(look::FAINT)).wrap());
-        });
-        ui.add_space(20.0);
+        ui.add_space(12.0);
+        kit::head(ui, "", "Szybki start", None);
         let mut pick = None;
+        let w = ((ui.available_width() - 20.0) / 3.0).floor();
         ui.horizontal(|ui| {
-            let total = 3.0 * 176.0 + 2.0 * 10.0;
-            ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
             ui.spacing_mut().item_spacing.x = 10.0;
-            for (i, (name, sub, ..)) in templates().into_iter().enumerate() {
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(176.0, 78.0), egui::Sense::click());
-                let hov = resp.hovered();
-                let p = ui.painter();
-                p.rect_filled(rect, 18, if hov { look::SURFACE } else { Color32::from_rgb(9, 11, 18) });
-                p.rect_stroke(rect, 18, egui::Stroke::new(1.0, if hov { look::VIOLET.gamma_multiply(0.45) } else { Color32::from_rgb(26, 31, 46) }), egui::StrokeKind::Inside);
-                p.text(rect.min + egui::vec2(14.0, 18.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(14.0), look::TEXT);
-                p.text(rect.min + egui::vec2(14.0, 44.0), egui::Align2::LEFT_TOP, sub, egui::FontId::proportional(11.5), look::FAINT);
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            for (i, ((name, ..), ic)) in templates().into_iter().zip(["monitor", "film", "cook"]).enumerate() {
+                let keys = ["→ ← B · 60 min", "spacja → ← · 2 h", "PgDn PgUp · 60 min"][i];
+                if kit::pick_card(ui, w, ic, kit::a(look::VIOLET, 0.14), Color32::from_rgb(201, 184, 255), name, keys, false, true).clicked() {
                     pick = Some(i);
                 }
             }
@@ -1311,32 +1498,205 @@ impl State {
         }
     }
 
-    // ------------------------------------------------------------------ Przypomnienia, Wygląd, System
+    fn now_card(&mut self, ui: &mut egui::Ui, text: &str, until: f64, actions: &[SituationAction]) {
+        let now = now_unix();
+        let left_min = ((until - now) / 60.0).ceil().max(1.0);
+        let since = self.model.situation_since;
+        let total = if since > 0.0 { ((until - since) / 60.0).max(left_min) } else { left_min.max(60.0) };
+        let mut cmd: Option<(Command, String)> = None;
+        egui::Frame::new().fill(kit::CARD).stroke(egui::Stroke::new(1.0, kit::a(look::VIOLET, 0.3))).corner_radius(18)
+            .inner_margin(egui::Margin::symmetric(22, 18)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 20.0;
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(96.0, 96.0), egui::Sense::hover());
+                    let c = r.center();
+                    let p = ui.painter();
+                    p.circle_stroke(c, 42.0, egui::Stroke::new(6.0, Color32::from_rgb(28, 26, 46)));
+                    let frac = (left_min / total).clamp(0.0, 1.0) as f32;
+                    let n = 60;
+                    let pts: Vec<egui::Pos2> = (0..=n).map(|i| {
+                        let a = (-90.0 + 360.0 * frac * i as f32 / n as f32).to_radians();
+                        c + egui::vec2(a.cos(), a.sin()) * 42.0
+                    }).collect();
+                    p.add(egui::Shape::line(pts, egui::Stroke::new(6.0, look::VIOLET)));
+                    p.text(c - egui::vec2(0.0, 5.0), egui::Align2::CENTER_CENTER, format!("{}", left_min as u64), look::light(28.0), look::TEXT);
+                    p.text(c + egui::vec2(0.0, 16.0), egui::Align2::CENTER_CENTER, "min", egui::FontId::proportional(11.0), kit::LABEL);
+                    let w = (ui.available_width() - 150.0).max(120.0);
+                    ui.allocate_ui_with_layout(egui::vec2(w, 96.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.add_space(16.0);
+                        let how = if since > 0.0 { format!("trwa od {} min", ((now - since) / 60.0).floor().max(0.0) as u64) } else { "trwa".to_owned() };
+                        ui.label(egui::RichText::new(how).size(11.5).color(Color32::from_rgb(185, 168, 255)));
+                        ui.add(egui::Label::new(egui::RichText::new(text).size(15.0).color(look::TEXT)).wrap());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if kit::icon_btn(ui, "stop", 38.0, "zakończ teraz").clicked() {
+                            cmd = Some((Command::ClearSituation, "sytuacja zakończona".into()));
+                        }
+                        if kit::button(ui, None, "+15 min", false, true).clicked() {
+                            cmd = Some((Command::SetSituation { text: text.into(), minutes: (left_min + 15.0) as f32, actions: actions.to_vec() }, "+15 min".into()));
+                        }
+                    });
+                });
+            });
+        ui.add_space(10.0);
+        let n = actions.len();
+        let editing_new = self.sit_edit == Some(n);
+        kit::card(ui, "zap", "Szybkie akcje", Some("fraza → klawisz, bez mózgu"), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if n == 0 && !editing_new {
+                kit::note(ui, "Wigner uznał, że tu nie są potrzebne. Możesz dodać własną.");
+            }
+            for i in 0..n + usize::from(editing_new) {
+                if i > 0 {
+                    let r = ui.available_rect_before_wrap();
+                    ui.painter().line_segment([egui::pos2(r.min.x, r.min.y), egui::pos2(r.max.x, r.min.y)], egui::Stroke::new(1.0, Color32::from_rgb(19, 22, 34)));
+                }
+                if self.sit_edit == Some(i) {
+                    if let Some(new) = self.action_editor(ui) {
+                        let mut list = actions.to_vec();
+                        if i < n {
+                            list[i] = new;
+                        } else {
+                            list.push(new);
+                        }
+                        cmd = Some((Command::SetSituation { text: text.into(), minutes: left_min as f32, actions: list }, "akcja zapisana".into()));
+                    }
+                } else if let Some(a) = actions.get(i) {
+                    match action_row(ui, a) {
+                        Some(RowAct::Edit) => {
+                            self.sit_edit = Some(i);
+                            self.sit_draft_phr = a.phrases.join(", ");
+                            self.sit_draft_key = a.keys.clone();
+                        }
+                        Some(RowAct::Remove) => {
+                            let list: Vec<_> = actions.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, x)| x.clone()).collect();
+                            cmd = Some((Command::SetSituation { text: text.into(), minutes: left_min as f32, actions: list }, "akcja usunięta".into()));
+                        }
+                        None => {}
+                    }
+                }
+            }
+            if self.sit_edit.is_none() {
+                ui.add_space(10.0);
+                if kit::button(ui, Some("plus"), "Dodaj", false, true).clicked() {
+                    self.sit_edit = Some(n);
+                    self.sit_draft_phr.clear();
+                    self.sit_draft_key = "right".into();
+                }
+            }
+        });
+        if let Some((c, what)) = cmd {
+            self.sit_edit = None;
+            self.send(c, &what);
+        }
+    }
+
+    /// Edycja jednej akcji w wierszu. Zwraca gotową akcję po „Zapisz akcję”.
+    fn action_editor(&mut self, ui: &mut egui::Ui) -> Option<SituationAction> {
+        let mut out = None;
+        egui::Frame::new().fill(kit::WELL).corner_radius(14).inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let w = ui.available_width();
+            kit::field(ui, "chat", &mut self.sit_draft_phr, "frazy po przecinku, np. dalej, następny slajd", w, false);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let cur = safe_action(&self.sit_draft_key).unwrap_or_default();
+                for (k, label) in ACTION_OPTS {
+                    if look::keycap(ui, label, cur == k, true).on_hover_text(k).clicked() {
+                        self.sit_draft_key = k.to_owned();
+                    }
+                }
+                kit::field(ui, "", &mut self.sit_draft_key, "inny, np. shift+f5, głośność:30", 200.0, true);
+            });
+            let ok = safe_action(&self.sit_draft_key);
+            let (hint, col) = match &ok {
+                Some(k) if !k.contains(':') => (format!("Wciśnie: {}", key_label(k)), look::FAINT),
+                Some(k) => (format!("Zrobi: {}", action_label(k)), look::FAINT),
+                None => ("Tego nie można przypiąć. Klawisze: strzałki, PgUp/PgDn, spacja, Enter, Esc, F1–F12, +/−, pojedyncze litery. \
+                          Albo muzyka:pauza / głośność:-10 / światło:przyciemnij.".to_owned(), look::RED),
+            };
+            ui.add(egui::Label::new(egui::RichText::new(hint).size(12.0).color(col)).wrap());
+            let phrases: Vec<String> = self.sit_draft_phr.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
+            ui.horizontal(|ui| {
+                if kit::button(ui, Some("check"), "Zapisz", true, ok.is_some() && !phrases.is_empty()).clicked() {
+                    out = ok.clone().map(|keys| SituationAction { phrases: phrases.clone(), keys });
+                }
+                if kit::button(ui, None, "Anuluj", false, true).clicked() {
+                    self.sit_edit = None;
+                }
+            });
+        });
+        out
+    }
+
+    fn now_empty(&mut self, ui: &mut egui::Ui) {
+        kit::card_frame().inner_margin(egui::Margin::symmetric(22, 22)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                let (r, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::hover());
+                let p = ui.painter();
+                p.circle_stroke(r.center(), 31.0, egui::Stroke::new(1.0, Color32::from_rgb(30, 36, 54)));
+                p.circle_filled(r.center(), 22.0, kit::a(look::VIOLET, 0.1));
+                kit::icon(p, r.center(), 22.0, "clock", look::VIOLET);
+                ui.vertical(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new("Nic się teraz nie dzieje").font(look::light(20.0)).color(look::TEXT));
+                    kit::note(ui, "Wigner sam ustawi kontekst, gdy zaczniesz prezentację albo film.");
+                });
+            });
+        });
+    }
+
+    // ------------------------------------------------------------------ Zadania
 
     fn page_watchers(&mut self, ui: &mut egui::Ui) {
         if self.model.connected.is_none() {
-            ui.label("Brak połączenia z Wignerem.");
+            kit::note(ui, "Brak połączenia z Wignerem.");
             return;
         }
-        let Some(items) = &self.model.watchers else {
-            ui.label("Czekam na listę zadań.");
+        let Some(items) = self.model.watchers.clone() else {
+            kit::note(ui, "Czekam na listę zadań.");
             return;
         };
         let mut action = None;
-        look::section(ui, "Zadania zdarzeniowe");
-        if items.is_empty() { ui.label("Brak zadań zdarzeniowych."); }
-        for w in items {
-            let row = TaskRow { kind: TaskKind::Watcher, id: &w.id, name: &w.name, rule: &w.pattern,
-                file: &w.file, columns: Some(&w.columns), enabled: w.enabled, notify: None, every_min: None };
-            action = row.show(ui, &mut self.task_form).or(action);
+        kit::head(ui, "eye", "Gdy usłyszy…", Some("zapis zdarzeń z rozmów do pliku"));
+        ui.add_space(2.0);
+        if items.is_empty() {
+            kit::note(ui, "Brak reguł. Powiedz np. „zapisuj, kiedy piję kawę”.");
         }
-        ui.add_space(12.0);
-        look::section(ui, "Zadania cykliczne");
-        if self.model.standing_orders.is_empty() { ui.label("Brak zadań cyklicznych."); }
-        for o in &self.model.standing_orders {
+        let gap = 12.0;
+        let n = kit::fit(ui, 300.0, 2, gap);
+        let w = ((ui.available_width() - gap * (n as f32 - 1.0)) / n as f32).floor();
+        for chunk in items.chunks(n) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for wt in chunk {
+                    ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(w);
+                        let row = TaskRow { kind: TaskKind::Watcher, id: &wt.id, name: &wt.name, rule: &wt.pattern,
+                            file: &wt.file, columns: Some(&wt.columns), enabled: wt.enabled, notify: None, every_min: None };
+                        action = row.show(ui, &mut self.task_form).or(action.take());
+                    });
+                }
+            });
+            ui.add_space(gap - 8.0);
+        }
+        ui.add_space(10.0);
+        kit::head(ui, "refresh", "Co jakiś czas", Some("stałe zlecenia dla mózgu"));
+        ui.add_space(2.0);
+        let orders = self.model.standing_orders.clone();
+        if orders.is_empty() {
+            kit::note(ui, "Brak zadań cyklicznych.");
+        }
+        for o in &orders {
             let row = TaskRow { kind: TaskKind::Order, id: &o.id, name: &o.name, rule: &o.task,
                 file: &o.file, columns: None, enabled: o.enabled, notify: Some(o.notify), every_min: Some(o.every_min) };
-            action = row.show(ui, &mut self.task_form).or(action);
+            action = row.show(ui, &mut self.task_form).or(action.take());
+            ui.add_space(2.0);
         }
         if let Some(command) = action {
             self.send(command, "zmiana zadania");
@@ -1348,56 +1708,39 @@ impl State {
         }
     }
 
+    // ------------------------------------------------------------------ Przypomnienia
+
     fn page_reminders(&mut self, ui: &mut egui::Ui) {
-        let gap = 26.0;
         let now = now_unix();
-        if self.model.reminders.as_ref().is_none_or(|r| r.is_empty()) {
-            ui.label(egui::RichText::new("Nic nie czeka. Dodaj niżej albo powiedz: „przypomnij mi jutro o dziewiątej…”.").size(13.0).color(look::FAINT));
-            ui.add_space(8.0);
-        }
-        // ---------------- przypomnienia
-        let mut remove = None;
-        for r in self.model.reminders.clone().unwrap_or_default() {
-            let left = r.due - now;
-            let rep = r.repeat != "none" && !r.repeat.is_empty();
-            let head = r.label.strip_suffix(&format!(": {}", r.text)).unwrap_or(&r.label).to_owned();
-            let (time, rep_txt) = head.split_once(", ").map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap_or((head.clone(), String::new()));
-            let when = if (0.0..3600.0).contains(&left) && (r.kind == "minutnik" || left < 600.0) {
-                format!("{}:{:02}", (left / 60.0) as u64, (left % 60.0) as u64)
-            } else {
-                time
-            };
-            let color = if r.kind == "minutnik" { look::AMBER } else if rep { look::ACCENT } else { look::VIOLET };
-            let text = if rep_txt.is_empty() { r.text.clone() } else { format!("{} · {rep_txt}", r.text) };
-            if look::reminder_row(ui, &when, &text, color) {
-                remove = Some(r.id.clone());
-            }
-        }
-        if let Some(id) = remove {
-            self.send(Command::RemoveReminder { id }, "usuń przypomnienie");
-        }
-        ui.add_space(6.0);
-        let reps = [("none", "raz"), ("daily", "codziennie"), ("weekdays", "dni robocze"), ("weekly", "co tydzień")];
+        let reps = [("none", "1×", "raz"), ("daily", "D", "codziennie"), ("weekdays", "P–P", "dni robocze"), ("weekly", "T", "co tydzień")];
         let mut add = false;
-        look::pill_frame().show(ui, |ui| {
+        kit::card_frame().inner_margin(12).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                let tr = ui.add(look::bare_edit(&mut self.rem_time, egui::FontId::monospace(13.5), 46.0, "18:00").char_limit(5).min_size(egui::vec2(46.0, 36.0)).align(egui::Align2::LEFT_CENTER));
+                let tr = kit::field(ui, "clock", &mut self.rem_time, "18:00", 110.0, true);
                 tr.on_hover_text("godzina (GG:MM)");
-                let text_w = (ui.available_width() - 170.0).max(80.0);
-                let te = ui.add(look::bare_edit(&mut self.rem_text, egui::FontId::proportional(13.5), text_w, "o czym przypomnieć?").min_size(egui::vec2(text_w, 36.0)).align(egui::Align2::LEFT_CENTER));
+                let w = (ui.available_width() - 4.0 * 46.0 - 44.0 - 30.0).max(120.0);
+                let te = kit::field(ui, "", &mut self.rem_text, "o czym przypomnieć?", w, false);
                 if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     add = true;
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if look::icon_button(ui, look::Icon::Plus, 36.0, true).on_hover_text("dodaj").clicked() {
-                        add = true;
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (i, (_, short, long)) in reps.iter().enumerate() {
+                    if kit::chip(ui, short, self.rem_repeat == i).on_hover_text(*long).clicked() {
+                        self.rem_repeat = i;
                     }
-                    if look::chip(ui, "↻", reps[self.rem_repeat].1, self.rem_repeat > 0, look::ACCENT).on_hover_text("powtarzanie").clicked() {
-                        self.rem_repeat = (self.rem_repeat + 1) % reps.len();
-                    }
-                });
+                }
+                ui.add_space(6.0);
+                if kit::round_btn(ui, "plus", 40.0, "dodaj", true).clicked() {
+                    add = true;
+                }
             });
+        });
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+            kit::icon(ui.painter(), r.center(), 14.0, "mic", kit::MUTED);
+            kit::note(ui, "albo powiedz: „przypomnij mi jutro o dziewiątej…”");
         });
         if add {
             let text = self.rem_text.trim().to_owned();
@@ -1411,32 +1754,124 @@ impl State {
                 _ => {}
             }
         }
-        ui.add_space(gap);
-
-    }
-
-    fn page_look(&mut self, ui: &mut egui::Ui, wide: bool) {
-        let gap = 34.0;
-        look::section(ui, "podgląd w kuli");
-        ui.add_space(4.0);
-        self.preview_switch(ui);
-        section_gap(ui);
-        // ---------------- chmura
-        ui.horizontal(|ui| {
-            look::section(ui, "chmura");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if look::icon_button(ui, look::Icon::Reset, 26.0, false).on_hover_text("ustawienia domyślne").clicked() {
-                    let addr = self.prefs.addr.clone();
-                    self.prefs = Prefs { addr, ..Prefs::default() };
-                    self.placed = false;
+        ui.add_space(10.0);
+        let all = self.model.reminders.clone().unwrap_or_default();
+        let (timers, plans): (Vec<_>, Vec<_>) = all.into_iter().partition(|r| r.kind == "minutnik");
+        let (mut remove, mut remove2) = (None, None);
+        self.pair(ui, |_, ui| {
+            kit::card(ui, "timer", "Minutniki", None, |ui| {
+                if timers.is_empty() {
+                    kit::note(ui, "Żaden nie tyka. Powiedz: „minutnik 10 minut”.");
                 }
-                if look::icon_button(ui, look::Icon::Corner, 26.0, false).on_hover_text("wróć do rogu ekranu").clicked() {
-                    self.prefs.pos = None;
-                    self.placed = false;
+                for r in &timers {
+                    let left = (r.due - now).max(0.0);
+                    egui::Frame::new().fill(kit::a(look::AMBER, 0.07)).stroke(egui::Stroke::new(1.0, kit::a(look::AMBER, 0.3))).corner_radius(14)
+                        .inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("{:02}:{:02}", (left / 60.0) as u64, (left % 60.0) as u64)).font(look::light(30.0)).color(look::AMBER));
+                                ui.add_space(8.0);
+                                ui.label(egui::RichText::new(&r.text).size(13.5).color(look::TEXT2));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if kit::ghost_icon(ui, "x", "usuń", true).clicked() {
+                                        remove = Some(r.id.clone());
+                                    }
+                                });
+                            });
+                        });
+                }
+            });
+        }, |_, ui| {
+            kit::card(ui, "bell", "Zaplanowane", None, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if plans.is_empty() {
+                    kit::note(ui, "Nic nie czeka.");
+                }
+                for (i, r) in plans.iter().enumerate() {
+                    if i > 0 {
+                        let rr = ui.available_rect_before_wrap();
+                        ui.painter().line_segment([egui::pos2(rr.min.x, rr.min.y), egui::pos2(rr.max.x, rr.min.y)], egui::Stroke::new(1.0, Color32::from_rgb(19, 22, 34)));
+                    }
+                    let rep = r.repeat != "none" && !r.repeat.is_empty();
+                    let head = r.label.strip_suffix(&format!(": {}", r.text)).unwrap_or(&r.label).to_owned();
+                    let (time, rep_txt) = head.split_once(", ").map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap_or((head.clone(), String::new()));
+                    let left = r.due - now;
+                    let when = if (0.0..600.0).contains(&left) { format!("{}:{:02}", (left / 60.0) as u64, (left % 60.0) as u64) } else { time };
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(44.0);
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.label(egui::RichText::new(when).size(14.5).color(if rep { look::ACCENT } else { look::TEXT }));
+                        ui.label(egui::RichText::new(&r.text).size(13.5).color(look::TEXT2));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if kit::ghost_icon(ui, "x", "usuń przypomnienie", true).clicked() {
+                                remove2 = Some(r.id.clone());
+                            }
+                            if rep {
+                                kit::info_chip(ui, "repeat", &rep_txt, look::ACCENT, "powtarza się");
+                            }
+                        });
+                    });
                 }
             });
         });
-        {
+        if let Some(id) = remove.or(remove2) {
+            self.send(Command::RemoveReminder { id }, "usuń przypomnienie");
+        }
+    }
+
+    // ------------------------------------------------------------------ Wygląd
+
+    fn page_look(&mut self, ui: &mut egui::Ui) {
+        let wide = ui.available_width() >= 720.0;
+        let left_w = if wide { 340.0f32.min(ui.available_width() * 0.42) } else { ui.available_width() };
+        let preview = |s: &mut Self, ui: &mut egui::Ui| {
+            kit::card_frame().inner_margin(14).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 12.0;
+                let side = ui.available_width();
+                egui::Frame::new().fill(Color32::from_rgb(3, 4, 7)).stroke(egui::Stroke::new(1.0, Color32::from_rgb(17, 20, 30))).corner_radius(14).show(ui, |ui| {
+                    ui.set_width(side);
+                    ui.vertical_centered(|ui| s.hero_ui(ui, side.min(300.0), false));
+                });
+                s.preview_switch(ui);
+                let n = wigner_cloud::STYLES.len();
+                let gap = 6.0;
+                let w = ((ui.available_width() - gap * (n as f32 - 1.0)) / n as f32).floor();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (i, name) in wigner_cloud::STYLES.iter().enumerate() {
+                        if kit::style_tile(ui, w, i, s.prefs.style == i as u32).on_hover_text(*name).clicked() {
+                            s.prefs.style = i as u32;
+                        }
+                    }
+                });
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new(wigner_cloud::STYLES.get(s.prefs.style as usize).copied().unwrap_or("")).size(13.0).color(look::TEXT));
+                });
+            });
+        };
+        if wide {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                ui.allocate_ui_with_layout(egui::vec2(left_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(left_w);
+                    preview(self, ui);
+                });
+                let rw = ui.available_width();
+                ui.allocate_ui_with_layout(egui::vec2(rw, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(rw);
+                    self.look_controls(ui);
+                });
+            });
+        } else {
+            preview(self, ui);
+            ui.add_space(10.0);
+            self.look_controls(ui);
+        }
+    }
+
+    fn look_controls(&mut self, ui: &mut egui::Ui) {
+        kit::card(ui, "sliders", "Chmura", None, |ui| {
             let p = &mut self.prefs;
             let mut t_size = look::lin(p.size, 120.0, 900.0);
             let mut t_part = look::logn(p.particles as f32, 4096.0, 262_144.0);
@@ -1445,12 +1880,25 @@ impl State {
             let mut t_pt = look::logn(p.point_size, 0.004, 0.04);
             let mut t_spin = look::lin(p.spin, -1.0, 1.0);
             let (size, parts, bri, trail, pt, spin) = (p.size, p.particles, p.brightness, p.trail, p.point_size, p.spin);
-            two_cols(ui, wide, |ui| look::slider(ui, "size", "wielkość", &mut t_size, &format!("{size:.0} px")).on_hover_text("wielkość efektu na pulpicie"),
-                |ui| look::slider(ui, "parts", "cząstki", &mut t_part, &format!("{}k", parts / 1024)));
-            two_cols(ui, wide, |ui| look::slider(ui, "bri", "jasność", &mut t_bri, &format!("{bri:.2}")),
-                |ui| look::slider(ui, "trail", "smuga", &mut t_trail, &format!("{trail:.2}")));
-            two_cols(ui, wide, |ui| look::slider(ui, "pt", "iskry", &mut t_pt, &format!("{:.1}", pt * 100.0)),
-                |ui| look::slider(ui, "spin", "obrót", &mut t_spin, &format!("{spin:+.2}")));
+            let two = ui.available_width() >= 420.0;
+            let rows: [[(&str, &str, &mut f32, String); 2]; 3] = [
+                [("maximize", "wielkość na pulpicie", &mut t_size, format!("{size:.0} px")), ("dots", "cząstki", &mut t_part, format!("{}k", parts / 1024))],
+                [("sun", "jasność", &mut t_bri, format!("{bri:.2}")), ("trail", "smuga", &mut t_trail, format!("{trail:.2}"))],
+                [("spark", "iskry", &mut t_pt, format!("{:.1}", pt * 100.0)), ("rotate", "obrót", &mut t_spin, format!("{spin:+.2}"))],
+            ];
+            for row in rows {
+                if two {
+                    let [a, b] = row;
+                    kit::cols(ui, 2, 22.0, |ui, i| {
+                        let (ic, tip, t, v) = if i == 0 { (a.0, a.1, &mut *a.2, &a.3) } else { (b.0, b.1, &mut *b.2, &b.3) };
+                        kit::icon_slider(ui, ic, tip, t, v);
+                    });
+                } else {
+                    for (ic, tip, t, v) in row {
+                        kit::icon_slider(ui, ic, tip, t, &v);
+                    }
+                }
+            }
             p.size = look::unlin(t_size, 120.0, 900.0).round();
             p.particles = (look::unlog(t_part, 4096.0, 262_144.0) / 1024.0).round() as u32 * 1024;
             p.brightness = look::unlog(t_bri, 0.05, 2.0);
@@ -1464,127 +1912,120 @@ impl State {
             if (p.spin - spin).abs() < 1e-4 { p.spin = spin; }
             if p.particles.abs_diff(parts) < 1024 { p.particles = parts; }
             if (p.size - size).abs() < 0.5 { p.size = size; }
-        }
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            let p = &mut self.prefs;
-            for (i, name) in wigner_cloud::STYLES.iter().enumerate() {
-                if look::chip(ui, "", name, p.style == i as u32, look::VIOLET).clicked() {
-                    p.style = i as u32;
-                }
-            }
         });
-        ui.add_space(6.0);
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new("na wierzchu").size(13.0).color(look::DIM));
-            ui.add_space(8.0);
-            let opts = [Layer::Desktop, Layer::Active, Layer::Top];
+        ui.add_space(10.0);
+        kit::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            kit::head(ui, "layers", "Na wierzchu", None);
             let cur = match self.prefs.layer {
                 Layer::Desktop | Layer::Normal => 0,
-                Layer::Active => 1,
-                Layer::Top => 2,
+                Layer::Active if !self.prefs.show_on_speech => 1,
+                Layer::Active => 2,
+                Layer::Top => 3,
             };
-            let r = look::segmented(ui, &["nigdy", "gdy myśli i odpowiada", "zawsze"], cur, &[true, true, true]);
-            if let Some(i) = r {
-                self.prefs.layer = opts[i];
+            if let Some(i) = kit::segments(ui, "layer", &[("layers", "nigdy"), ("bulb", "gdy myśli"), ("wave", "gdy słyszy"), ("pin", "zawsze")], cur,
+                &["chmura zawsze pod oknami", "od chwili, gdy zaczyna myśleć, do końca odpowiedzi", "już gdy usłyszy Twój głos", "zawsze nad oknami"])
+            {
+                match i {
+                    0 => self.prefs.layer = Layer::Desktop,
+                    1 => { self.prefs.layer = Layer::Active; self.prefs.show_on_speech = false; }
+                    2 => { self.prefs.layer = Layer::Active; self.prefs.show_on_speech = true; }
+                    _ => self.prefs.layer = Layer::Top,
+                }
             }
-        });
-        ui.add_space(6.0);
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new("płynność").size(13.0).color(look::DIM))
-                .on_hover_text("klatki na sekundę chmury: więcej = gładziej, ale więcej CPU");
-            ui.add_space(8.0);
+            ui.add_space(6.0);
+            kit::head(ui, "gauge", "Płynność · fps", None).on_hover_text("klatki na sekundę chmury: więcej = gładziej, ale więcej CPU");
             let opts = [30u32, 60, 120, 240];
             let cur = opts.iter().position(|&f| f >= self.prefs.fps).unwrap_or(3);
-            if let Some(i) = look::segmented(ui, &["30", "60", "120", "240"], cur, &[true; 4]) {
+            if let Some(i) = kit::segments(ui, "fps", &[("", "30"), ("", "60"), ("", "120"), ("", "240")], cur, &[]) {
                 self.prefs.fps = opts[i];
             }
         });
-        ui.add_space(gap);
-
-        look::section(ui, "chmura na pulpicie");
-        ui.add_space(6.0);
-        look::card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let p = &mut self.prefs;
-            if look::setting_row(ui, "Widoczna", "Chmura na pulpicie. Wyłączona: Wigner dalej słucha, tylko go nie widać.", p.visible, true).clicked() {
-                p.visible = !p.visible;
-            }
-            if p.layer == Layer::Active && look::setting_row(ui, "Także gdy słyszy mowę", "Pokaż chmurę już w chwili wykrycia głosu.", p.show_on_speech, false).clicked() {
-                p.show_on_speech = !p.show_on_speech;
-            }
-            if look::setting_row(ui, "Napisy", "To, co Wigner mówi, pojawia się pod chmurą.", p.subtitles, false).clicked() {
-                p.subtitles = !p.subtitles;
-            }
-            if look::setting_row(ui, "Przypięta", "Klik przelatuje przez chmurę do pulpitu, nie da się jej przesunąć.", p.locked, false).clicked() {
-                p.locked = !p.locked;
-            }
-        });
+        ui.add_space(12.0);
+        kit::head(ui, "monitor", "Chmura na pulpicie", None);
+        ui.add_space(2.0);
+        let p = &self.prefs;
+        let items = [
+            ("eye", "Widoczna", None, p.visible, "Wyłączona: Wigner dalej słucha, tylko go nie widać."),
+            ("captions", "Napisy", None, p.subtitles, "To, co Wigner mówi, pojawia się pod chmurą."),
+            ("lock", "Przypięta", None, p.locked, "Klik przelatuje przez chmurę do pulpitu, nie da się jej przesunąć."),
+        ];
+        match kit::toggle_grid(ui, &items, 120.0) {
+            Some(0) => self.prefs.visible = !self.prefs.visible,
+            Some(1) => self.prefs.subtitles = !self.prefs.subtitles,
+            Some(2) => self.prefs.locked = !self.prefs.locked,
+            _ => {}
+        }
     }
 
+    // ------------------------------------------------------------------ System
+
     fn page_system(&mut self, ui: &mut egui::Ui) {
-        let gap = 34.0;
-        // ---------------- aktualizacje
         let st = self.updater.status.lock().map(|s| s.clone()).unwrap_or_default();
-        ui.horizontal(|ui| {
-            look::section(ui, "aktualizacje");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if look::icon_button(ui, look::Icon::Refresh, 26.0, false).on_hover_text("sprawdź teraz").clicked() {
-                    self.updater.check_now();
-                }
+        let (ic, col, title) = if st.updating {
+            ("download", look::ACCENT, "Aktualizuję — za chwilę wstanę od nowa".to_owned())
+        } else if st.checking {
+            ("refresh", look::AMBER, "Sprawdzam…".to_owned())
+        } else if let Some(e) = &st.error {
+            ("x", look::RED, e.clone())
+        } else if st.behind > 0 {
+            ("download", look::ACCENT, format!("Jest nowa wersja · {} {}", st.behind, if st.behind == 1 { "zmiana" } else { "zmian" }))
+        } else if st.checked.is_some() {
+            ("check", look::GREEN, "Aktualna wersja".to_owned())
+        } else {
+            ("clock", look::FAINT, "Sprawdzę za chwilę".to_owned())
+        };
+        kit::card_frame().inner_margin(egui::Margin::symmetric(22, 18)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                let (r, _) = ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 15, kit::a(col, 0.1));
+                kit::icon(ui.painter(), r.center(), 24.0, ic, col);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(title).size(17.0).color(look::TEXT));
+                    let last = st.last.as_deref().map(|l| format!(" · ostatnio {l}")).unwrap_or_default();
+                    ui.label(egui::RichText::new(format!("{}{last}", st.version)).font(egui::FontId::monospace(11.5)).color(kit::MUTED));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if kit::switch(ui, self.prefs.auto_update).on_hover_text("nowe wersje z GitHuba instalują się same, gdy nic nie mówisz").clicked() {
+                        self.prefs.auto_update = !self.prefs.auto_update;
+                    }
+                    ui.label(egui::RichText::new("Automatycznie").size(13.0).color(look::TEXT2));
+                    if st.behind > 0 && !st.updating && kit::button(ui, Some("download"), "Aktualizuj", true, true).clicked() {
+                        let _ = self.prefs.save();
+                        self.updater.spawn_update(true);
+                    }
+                    if kit::icon_btn(ui, "refresh", 38.0, "sprawdź teraz").clicked() {
+                        self.updater.check_now();
+                    }
+                });
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            let (dot, text) = if st.updating {
-                (look::ACCENT, "aktualizuję — za chwilę wstanę od nowa".to_owned())
-            } else if st.checking {
-                (look::AMBER, "sprawdzam…".to_owned())
-            } else if let Some(e) = &st.error {
-                (look::RED, e.clone())
-            } else if st.behind > 0 {
-                (look::ACCENT, format!("jest nowa wersja ({} {})", st.behind, if st.behind == 1 { "zmiana" } else { "zmian" }))
-            } else if st.checked.is_some() {
-                (look::GREEN, "aktualna".to_owned())
-            } else {
-                (look::FAINT, "sprawdzę za chwilę".to_owned())
-            };
-            look::dot_chip(ui, &text, true, dot, false);
-            if !st.version.is_empty() {
-                ui.label(egui::RichText::new(&st.version).font(egui::FontId::monospace(11.5)).color(look::FAINT))
-                    .on_hover_text(st.last.as_deref().map(|l| format!("ostatnio: {l}")).unwrap_or_default());
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            if look::chip(ui, "↻", "automatycznie", self.prefs.auto_update, look::ACCENT)
-                .on_hover_text("nowe wersje z GitHuba instalują się same, gdy nic nie mówisz")
-                .clicked()
-            {
-                self.prefs.auto_update = !self.prefs.auto_update;
-            }
-            if st.behind > 0 && !st.updating && look::chip(ui, "↓", "aktualizuj teraz", false, look::ACCENT).clicked() {
-                let _ = self.prefs.save();
-                self.updater.spawn_update(true);
-            }
-        });
-        ui.add_space(gap);
-
-        look::section(ui, "diagnostyka");
-        ui.add_space(6.0);
-        look::card().show(ui, |ui| {
+        ui.add_space(10.0);
+        kit::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if look::setting_row(ui, "Czasy etapów", "Ile trwał Whisper, bramka, mózg, głos i akcja przy ostatnich odpowiedziach. Rozkład jest niżej i w linijce pod chmurą.",
-                self.prefs.debug_timing, true).clicked()
-            {
-                self.prefs.debug_timing = !self.prefs.debug_timing;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 20.0), egui::Sense::hover());
+                kit::icon(ui.painter(), r.center(), 18.0, "chart", kit::LABEL);
+                ui.label(egui::RichText::new("Czasy etapów").size(13.0).color(kit::LABEL));
+                kit::note(ui, "· ostatnie odpowiedzi");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if kit::switch(ui, self.prefs.debug_timing).on_hover_text("rozkład też w linijce pod chmurą").clicked() {
+                        self.prefs.debug_timing = !self.prefs.debug_timing;
+                    }
+                });
+            });
+            if self.prefs.debug_timing {
+                ui.add_space(12.0);
+                latency_panel(ui, &self.model);
             }
         });
-        if self.prefs.debug_timing {
-            ui.add_space(18.0);
-            latency_panel(ui, &self.model);
-        }
     }
 }
 
@@ -1630,13 +2071,6 @@ fn action_row(ui: &mut egui::Ui, a: &SituationAction) -> Option<RowAct> {
         });
     });
     out
-}
-
-fn counter(ui: &mut egui::Ui, s: &str) {
-    let n = s.chars().count();
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-        ui.label(egui::RichText::new(format!("{n} / 2000")).font(egui::FontId::monospace(11.0)).color(if n > 2000 { look::RED } else { Color32::from_rgb(74, 81, 104) }));
-    });
 }
 
 #[cfg(test)]

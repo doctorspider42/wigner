@@ -2,10 +2,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use wigner_proto::event::MicProcessing;
+use wigner_proto::event::{AudioDevice, MicProcessing};
 use crate::look;
 
 #[derive(Default, Deserialize, Clone)]
@@ -36,12 +36,17 @@ impl Drop for Studio {
 }
 
 impl Studio {
-    pub fn open(device: Option<i64>) -> Result<Self, String> {
+    pub fn open(device: Option<i64>, devices: &[AudioDevice]) -> Result<Self, String> {
         let root = crate::update::find_root().ok_or("Nie znaleziono instalacji Wignera")?;
         let mut cmd = Command::new(root.join(".venv/Scripts/python.exe"));
+        cmd.current_dir(root).args(["-X", "utf8", "-u", "mic_studio.py"]);
+        if let Some(index) = device {
+            let mic = devices.iter().find(|d| d.index == index).ok_or("Wybrany mikrofon jest niedostępny")?;
+            cmd.arg(&mic.host).arg(&mic.name);
+        } else {
+            cmd.arg("default");
+        }
         let mut child = crate::update::hidden(&mut cmd)
-            .current_dir(root).args(["-X", "utf8", "-u", "mic_studio.py"])
-            .arg(device.map_or_else(|| "default".into(), |d| d.to_string()))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
         let input = child.stdin.take().unwrap();
         let out = child.stdout.take().unwrap();
@@ -64,50 +69,56 @@ impl Studio {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, draft: MicProcessing) {
+        use crate::kit;
         let reading = self.reading.lock().unwrap().clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("WIDMO").monospace().color(look::DIM));
-            let peak = if reading.peak > 0.00001 { format!("{:.1}", 20.0 * reading.peak.log10()) } else { "−∞".into() };
-            ui.label(RichText::new(format!("Peak  {peak} dBFS")).monospace().color(look::ACCENT));
-        });
-        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 88.0), egui::Sense::hover());
+        // widmo w ciemnej „studni”, szczyt w rogu
+        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 78.0), egui::Sense::hover());
         let p = ui.painter();
-        p.rect_filled(r, 7.0, look::FIELD);
-        let graph = r.shrink2(egui::vec2(8.0, 7.0));
-        for i in 1..4 {
-            let y = graph.bottom() - graph.height() * i as f32 / 4.0;
-            p.hline(graph.x_range(), y, (1.0, look::LINE));
-        }
+        p.rect_filled(r, 12, kit::DEEP);
+        p.rect_stroke(r, 12, egui::Stroke::new(1.0, egui::Color32::from_rgb(19, 22, 34)), egui::StrokeKind::Inside);
+        let graph = r.shrink2(egui::vec2(12.0, 10.0));
         let step = graph.width() / reading.bands.len().max(1) as f32;
         for (i, &amplitude) in reading.bands.iter().enumerate() {
             let level = ((20.0 * amplitude.max(1e-6).log10() + 80.0) / 80.0).clamp(0.0, 1.0);
             let x = graph.left() + i as f32 * step;
-            let bar = egui::Rect::from_min_max(egui::pos2(x, graph.bottom()-graph.height()*level), egui::pos2(x+(step-1.0).max(0.5), graph.bottom()));
-            p.rect_filled(bar, 1.0, look::ACCENT.gamma_multiply(0.55 + 0.45 * level));
+            let bar = egui::Rect::from_min_max(egui::pos2(x, graph.bottom() - graph.height() * level), egui::pos2(x + (step - 1.5).max(0.5), graph.bottom()));
+            p.rect_filled(bar, 1.5, look::ACCENT.gamma_multiply(0.35 + 0.65 * level));
         }
+        let peak = if reading.peak > 0.00001 { format!("peak {:.1} dBFS", 20.0 * reading.peak.log10()) } else { "peak −∞".into() };
+        p.text(egui::pos2(r.max.x - 10.0, r.min.y + 8.0), egui::Align2::RIGHT_TOP, peak, egui::FontId::monospace(10.5), look::ACCENT);
+        p.text(egui::pos2(r.min.x + 10.0, r.max.y - 6.0), egui::Align2::LEFT_BOTTOM, "60 Hz", egui::FontId::proportional(10.0), kit::MUTED);
+        p.text(egui::pos2(r.max.x - 10.0, r.max.y - 6.0), egui::Align2::RIGHT_BOTTOM, "16 kHz", egui::FontId::proportional(10.0), kit::MUTED);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("60 Hz").small().color(look::DIM));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new("16 kHz").small().color(look::DIM)); });
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.dry, false, "Po obróbce");
-            ui.selectable_value(&mut self.dry, true, "Surowy sygnał");
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if kit::chip(ui, "po obróbce", !self.dry).on_hover_text("tak słyszy Wigner").clicked() {
+                self.dry = false;
+            }
+            if kit::chip(ui, "surowy", self.dry).on_hover_text("sygnał prosto z mikrofonu").clicked() {
+                self.dry = true;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let tip = if reading.playing { "zatrzymaj" } else if reading.fixed { "odtwórz plik" } else { "odsłuch na żywo" };
+                if kit::round_btn(ui, if reading.playing { "stop" } else { "headphones" }, 32.0, tip, true).clicked() {
+                    self.command(json!({"action": if reading.playing { "stop" } else { "play" }}));
+                }
+                if kit::ghost_icon(ui, "folder", "wczytaj nagranie…", false).clicked() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "mp3", "ogg", "m4a"]).pick_file() {
+                        self.command(json!({"action": "file", "path": path}));
+                    }
+                }
+                if reading.fixed && kit::ghost_icon(ui, "mic", "wróć do mikrofonu", false).clicked() {
+                    self.command(json!({"action": "live"}));
+                }
+            });
         });
         if self.sent != Some((draft, self.dry)) && self.command(json!({"action":"settings","processing":draft,"dry":self.dry})) {
             self.sent = Some((draft, self.dry));
         }
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(if reading.playing { "■  Zatrzymaj" } else if reading.fixed { "▶  Odtwórz plik" } else { "▶  Odsłuch na żywo" }).clicked() {
-                self.command(json!({"action":if reading.playing { "stop" } else { "play" }}));
-            }
-            if reading.fixed && ui.button("Wróć do mikrofonu").clicked() { self.command(json!({"action":"live"})); }
-            if ui.button("Wczytaj nagranie…").clicked() {
-                if let Some(path) = rfd::FileDialog::new().add_filter("Audio", &["wav","flac","mp3","ogg","m4a"]).pick_file() {
-                    self.command(json!({"action":"file","path":path}));
-                }
-            }
-        });
-        if !reading.error.is_empty() { ui.colored_label(look::RED, reading.error); }
-        else { ui.small(if reading.name.is_empty() { "Otwieranie mikrofonu…" } else { &reading.name }); }
+        if !reading.error.is_empty() {
+            ui.colored_label(look::RED, reading.error);
+        } else if reading.name.is_empty() {
+            kit::note(ui, "otwieram mikrofon…");
+        }
     }
 }

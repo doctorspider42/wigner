@@ -251,7 +251,8 @@ pub fn list(ui: &mut Ui, rows: &[Row], mode: Mode, checked: &[String]) -> Option
     out
 }
 
-/// Mały chip z ikonką (GPU, VRAM na styk).
+/// Mały chip z ikonką (GPU, VRAM na styk) — używa go instalator.
+#[allow(dead_code)]
 pub fn icon_chip(ui: &mut Ui, kind: &str, text: &str, color: Color32, tip: &str) {
     let g = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(13.0), if color == AMBER { AMBER } else { TEXT2 });
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 46.0, 32.0), Sense::hover());

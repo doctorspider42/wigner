@@ -92,6 +92,8 @@ pub struct State {
     /// Personalizacja: lokalna kopia pól tekstowych (imię, o mnie, instrukcje), dopóki nie zapisane.
     prof: wigner_proto::event::Profile,
     prof_dirty: bool,
+    /// Szukajka w nagłówku okna ustawień.
+    search: String,
     /// Teraz: edytowana akcja (indeks; == liczba akcji → nowa) + szkic frazy i klawisza.
     sit_edit: Option<usize>,
     sit_draft_phr: String,
@@ -228,6 +230,7 @@ impl State {
             task_form: None,
             prof: Default::default(),
             prof_dirty: false,
+            search: String::new(),
             sit_edit: None,
             sit_draft_phr: String::new(),
             sit_draft_key: "right".into(),
@@ -803,22 +806,6 @@ fn latency_panel(ui: &mut egui::Ui, model: &AssistantModel) {
     });
 }
 
-/// Dwa elementy obok siebie (szerokie okno) albo jeden pod drugim.
-fn two_cols<A, B>(ui: &mut egui::Ui, wide: bool, a: impl FnOnce(&mut egui::Ui) -> A, b: impl FnOnce(&mut egui::Ui) -> B) -> (A, B) {
-    if wide {
-        let w = (ui.available_width() - 28.0) / 2.0;
-        ui.horizontal(|ui| {
-            let ra = ui.allocate_ui(egui::vec2(w, 30.0), a).inner;
-            ui.add_space(20.0);
-            let rb = ui.allocate_ui(egui::vec2(w, 30.0), b).inner;
-            (ra, rb)
-        })
-        .inner
-    } else {
-        (a(ui), b(ui))
-    }
-}
-
 fn parse_hhmm(s: &str) -> Option<(u32, u32)> {
     let s = s.trim().replace('.', ":");
     let (h, m) = s.split_once(':').unwrap_or((&s, "0"));
@@ -1108,46 +1095,41 @@ impl State {
         self.integ_sel = sel;
     }
 
+    /// Strona „Dom i integracje”: siatka kafelków z lewej, szczegóły / formularz w karcie z prawej.
     fn integrations_ui(&mut self, ui: &mut egui::Ui) {
-        let wide = ui.available_width() >= 660.0;
+        let wide = ui.available_width() >= 700.0;
         if wide {
-            let full = ui.available_rect_before_wrap();
-            let left = egui::Rect::from_min_size(full.min, egui::vec2(330.0, full.height()));
-            let right = egui::Rect::from_min_max(egui::pos2(full.min.x + 330.0, full.min.y), full.max);
-            ui.painter().line_segment([egui::pos2(left.max.x, full.min.y + 30.0), egui::pos2(left.max.x, full.max.y - 30.0)],
-                egui::Stroke::new(1.0, Color32::from_rgb(17, 20, 30)));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-                egui::ScrollArea::vertical().id_salt("integ_list").auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 20, top: 36, bottom: 28 }).show(ui, |ui| self.integ_list(ui));
+            let panel = 320.0f32.min(ui.available_width() * 0.42);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                let lw = ui.available_width() - panel - 18.0;
+                ui.allocate_ui_with_layout(egui::vec2(lw, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(lw);
+                    self.integ_list(ui);
                 });
-            });
-            ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
-                egui::ScrollArea::vertical().id_salt("integ_form").auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Frame::new().inner_margin(egui::Margin { left: 44, right: 48, top: 44, bottom: 36 }).show(ui, |ui| self.integ_detail(ui));
+                ui.allocate_ui_with_layout(egui::vec2(panel, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(panel);
+                    crate::kit::card_frame().inner_margin(22).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        self.integ_detail(ui);
+                    });
                 });
             });
         } else {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(26, 28)).show(ui, |ui| {
-                    self.integ_list(ui);
-                    ui.add_space(26.0);
-                    self.integ_detail(ui);
-                });
+            self.integ_list(ui);
+            ui.add_space(14.0);
+            crate::kit::card_frame().inner_margin(20).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.integ_detail(ui);
             });
         }
     }
 
     fn integ_list(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            look::title(ui, "Integracje", 30.0);
-        });
-        ui.add_space(18.0);
-        let mut pick = None;
+        // (wybór, ikona, kolor, nazwa, podpis, kropka, podpowiedź)
+        let mut tiles: Vec<(IntegSel, &str, Color32, String, String, Color32, String)> = vec![];
         if let Some(h) = self.model.hue.clone().filter(|h| h.paired) {
-            let sub = format!("{} lamp · {} pokoi", h.lights, h.rooms.len());
-            if look::list_row(ui, "hue", look::AMBER, "Philips Hue", &sub, look::GREEN, self.integ_sel == IntegSel::Hue).clicked() {
-                pick = Some(IntegSel::Hue);
-            }
+            tiles.push((IntegSel::Hue, "hue", look::AMBER, "Philips Hue".into(), format!("{} lamp · {} pokoi", h.lights, h.rooms.len()), look::GREEN, String::new()));
         }
         for s in self.model.mcp.clone() {
             let preset = if s.builtin { "pc".to_owned() } else { s.preset.clone() };
@@ -1157,14 +1139,29 @@ impl State {
                 sub = format!("wbudowane · {sub}");
             }
             let name = if s.builtin { "Komputer".to_owned() } else { s.name.clone() };
-            let sel = IntegSel::Edit(s.name.clone());
-            if look::list_row(ui, glyph, color, &name, &sub, dot, self.integ_sel == sel).on_hover_text(&s.description).clicked() {
-                pick = Some(sel);
-            }
+            tiles.push((IntegSel::Edit(s.name.clone()), glyph, color, name, sub, dot, s.description.clone()));
         }
-        ui.add_space(14.0);
-        if look::add_pill(ui, "dodaj integrację", self.integ_sel == IntegSel::Gallery).clicked() {
-            pick = Some(IntegSel::Gallery);
+        let gap = 12.0;
+        let n = crate::kit::fit(ui, 150.0, 4, gap);
+        let w = ((ui.available_width() - gap * (n as f32 - 1.0)) / n as f32).floor();
+        let mut pick = None;
+        let count = tiles.len() + 1;
+        for start in (0..count).step_by(n) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for i in start..(start + n).min(count) {
+                    if let Some((sel, glyph, color, name, sub, dot, tip)) = tiles.get(i) {
+                        let r = crate::kit::item_tile(ui, w, glyph, *color, name, sub, *dot, self.integ_sel == *sel);
+                        let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
+                        if r.clicked() {
+                            pick = Some(sel.clone());
+                        }
+                    } else if crate::kit::add_tile(ui, w, 124.0, self.integ_sel == IntegSel::Gallery).clicked() {
+                        pick = Some(IntegSel::Gallery);
+                    }
+                }
+            });
+            ui.add_space(gap - ui.spacing().item_spacing.y);
         }
         if let Some(p) = pick {
             self.select(p);
@@ -1189,9 +1186,10 @@ impl State {
             presets.push(("hue", "światła · parowanie przyciskiem"));
         }
         presets.extend([("ha", "cały dom · adres i token"), ("mem", "fakty o domownikach"), ("files", "wybrany folder"), ("custom", "polecenie albo adres")]);
-        let w = ((ui.available_width() - 14.0) / 2.0).max(160.0);
+        let per = if ui.available_width() >= 330.0 { 2 } else { 1 };
+        let w = ((ui.available_width() - 14.0 * (per as f32 - 1.0)) / per as f32).floor();
         let mut pick = None;
-        for row in presets.chunks(2) {
+        for row in presets.chunks(per) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 for (p, sub) in row {
@@ -1242,7 +1240,7 @@ impl State {
         self.form_header(ui, "Philips Hue", &status, col, !h.paired);
         ui.vertical_centered(|ui| {
             ui.add_space(10.0);
-            let orb = look::hue_orb(ui, 190.0, &state, self.started.elapsed().as_secs_f32());
+            let orb = look::hue_orb(ui, 160.0, &state, self.started.elapsed().as_secs_f32());
             let text = match state.as_str() {
                 "paired" => "Wigner widzi Twoje światła.".to_owned(),
                 "searching" => "Szukam mostka…".to_owned(),

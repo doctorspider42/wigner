@@ -161,8 +161,19 @@ def run(device):
             stop()
 
 
+def resolve_input(args):
+    if args == ['default']:
+        return None
+    host, name = args
+    hosts = sd.query_hostapis()
+    for i, device in enumerate(sd.query_devices()):
+        if device['max_input_channels'] and device['name'] == name and hosts[device['hostapi']]['name'] == host:
+            return i
+    raise ValueError(f'Mikrofon {name} ({host}) jest niedostępny')
+
+
 if __name__ == '__main__':
     try:
-        run(None if sys.argv[1] == 'default' else int(sys.argv[1]))
+        run(resolve_input(sys.argv[1:]))
     except Exception as exc:
         print(json.dumps({'error': str(exc)}), flush=True)
