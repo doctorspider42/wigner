@@ -134,6 +134,12 @@ pub struct Counters {
     pub connects: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscriptEraseOutcome {
+    Done { seconds: u32, deleted: u32 },
+    Failed,
+}
+
 #[derive(Debug, Default)]
 pub struct AssistantModel {
     pub connected: Option<SocketAddr>,
@@ -151,11 +157,15 @@ pub struct AssistantModel {
     pub thinking: bool,
     pub speaking: bool,
     pub muted: bool,
+    /// Stan przełącznika nasłuchu; brak wartości, gdy asystent nie obsługuje zmiany.
+    pub listening: Option<bool>,
     pub last_error: Option<(f64, String)>,
 
     /// Imię asystenta (bramka + prompt Claude'a). `None` = asystent jeszcze nie powiedział.
     pub name: Option<String>,
     pub devices: Vec<AudioDevice>,
+    pub outputs: Vec<AudioDevice>,
+    pub current_output: Option<i64>,
     pub mic_processing: Option<crate::event::MicProcessing>,
     /// Aktualny mikrofon; `None` = domyślny systemowy.
     pub current_device: Option<i64>,
@@ -189,6 +199,7 @@ pub struct AssistantModel {
     pub timers: Vec<Timer>,
     /// Przypomnienia i minutniki (trwałe, z pliku asystenta). Gdy przyszła ta lista, `timers` jest zbędne.
     pub watchers: Option<Vec<crate::event::Watcher>>,
+    pub standing_orders: Vec<crate::event::StandingOrder>,
     pub reminders: Option<Vec<crate::event::Reminder>>,
     pub mcp: Vec<crate::event::McpServer>,
     pub hue: Option<crate::event::HueState>,
@@ -206,7 +217,7 @@ pub struct AssistantModel {
     pub overlay_on: Option<bool>,
     /// Odpowiedzi głosem (None = asystent jeszcze nie powiedział).
     pub voice_replies: Option<bool>,
-    pub chat_mic_armed: bool,
+    pub chat_mic_since: Option<f64>,
     /// Operator pulpitu: (osobny model?, model) dla bieżącego mózgu.
     pub operator: Option<(bool, String)>,
     /// Uprawnienia mózgu: (internet, agent, folder, reguły „zawsze”).
@@ -229,6 +240,11 @@ pub struct AssistantModel {
     pub chat_more: bool,
     /// Czekamy na stronę historii (żeby nie słać prośby co klatkę).
     pub chat_loading: bool,
+    /// Ochrona transkrypcji (włączona, słowo, sekundy).
+    pub transcript_privacy: Option<(bool, String, u32)>,
+    pub privacy_test: Option<String>,
+    pub privacy_test_preview: Option<(String, bool)>,
+    pub last_transcript_erase: Option<(f64, TranscriptEraseOutcome)>,
     /// Mózg właśnie układa sytuację z „Co teraz robisz?” (tekst prośby).
     pub situation_asking: Option<String>,
     /// Ostatnie podgrzewanie w tle: (t, co, opis).
@@ -261,6 +277,12 @@ fn push_capped<T>(q: &mut VecDeque<T>, v: T, cap: usize) {
 }
 
 impl AssistantModel {
+    pub fn recent_transcript_erase(&self, now: f64) -> Option<TranscriptEraseOutcome> {
+        self.last_transcript_erase
+            .filter(|(at, _)| (0.0..7.0).contains(&(now - at)))
+            .map(|(_, outcome)| outcome)
+    }
+
     /// Dokłada linie czatu (historia i na żywo mogą się nakładać — dubel po czasie wylatuje).
     pub fn chat_merge(&mut self, items: &[crate::event::ChatItem]) {
         for it in items {
@@ -303,6 +325,7 @@ impl AssistantModel {
                 }
                 self.connected = None;
                 self.connected_at = None;
+                self.chat_mic_since = None;
                 self.vad = false;
                 self.asr_busy = false;
                 self.gate_busy = false;
@@ -500,7 +523,10 @@ impl AssistantModel {
                 }
                 self.transcript.push(Line { t, who: Who::System, text: format!("⏰ {what}"), caption: None, gate: None, asr_ms: None, audio_s: None, wav: None, speaker_parts: Vec::new() });
             }
-            EventKind::Watchers { items, .. } => self.watchers = Some(items.clone()),
+            EventKind::Watchers { items, orders } => {
+                self.watchers = Some(items.clone());
+                self.standing_orders.clone_from(orders);
+            }
             EventKind::Reminders { items } => self.reminders = Some(items.clone()),
             EventKind::Mcp { servers, .. } => self.mcp = servers.clone(),
             EventKind::HueState(h) => self.hue = Some(h.clone()),
@@ -522,6 +548,30 @@ impl AssistantModel {
                 self.chat_more = *more;
                 self.chat_loading = false;
             }
+            EventKind::TranscriptErased { since, seconds, deleted } => {
+                self.chat.retain(|line| line.t < *since);
+                self.latency.retain(|trace| trace.t < *since);
+                self.speaking_text = None;
+                self.last_transcript_erase = Some((t, TranscriptEraseOutcome::Done { seconds: *seconds, deleted: *deleted }));
+            }
+            EventKind::TranscriptEraseFailed => {
+                self.last_transcript_erase = Some((t, TranscriptEraseOutcome::Failed));
+            }
+            EventKind::TranscriptPrivacy { enabled, word, seconds } => {
+                self.transcript_privacy = Some((*enabled, word.clone(), *seconds));
+            }
+            EventKind::PrivacyTest { result } => {
+                if result == "listening" {
+                    self.privacy_test_preview = None;
+                }
+                self.privacy_test = Some(result.clone());
+            }
+            EventKind::PrivacyTestPreview { text, partial } => {
+                if !e.replay {
+                    self.privacy_test_preview = Some((text.clone(), *partial));
+                }
+                return;
+            }
             EventKind::Latency { text, total_s, silent, stages } => push_capped(
                 &mut self.latency,
                 LatencyTrace { t: e.t, text: text.clone(), total_s: *total_s, silent: *silent, stages: stages.clone() },
@@ -529,7 +579,17 @@ impl AssistantModel {
             ),
             EventKind::FastConfig { enabled } => self.fast_on = Some(*enabled),
             EventKind::OverlayConfig { enabled } => self.overlay_on = Some(*enabled),
-            EventKind::ChatMic { armed } => self.chat_mic_armed = *armed,
+            EventKind::ChatDictation { .. } => return,
+            EventKind::ChatMic { armed } => self.chat_mic_since = armed.then_some(t),
+            EventKind::ListeningConfig { enabled, switchable } => {
+                self.listening = switchable.then_some(*enabled);
+                if !enabled {
+                    self.chat_mic_since = None;
+                    self.vad = false;
+                    self.asr_busy = false;
+                    self.gate_busy = false;
+                }
+            }
             EventKind::VoiceRepliesConfig { enabled } => self.voice_replies = Some(*enabled),
             EventKind::OperatorConfig { separate, model, .. } => self.operator = Some((*separate, model.clone())),
             EventKind::BrainPerms { web, agent, dir, rules } => self.brain_perms = Some((*web, *agent, dir.clone(), rules.clone())),
@@ -565,7 +625,9 @@ impl AssistantModel {
                 self.last_error = Some((t, msg.clone()));
                 push_capped(&mut self.log, LogLine { t, icon: "💥".into(), msg: msg.clone() }, MAX_LOG);
             }
-            EventKind::Devices { devices, current, switchable, processing } => {
+            EventKind::Devices { devices, current, switchable, processing, outputs, current_output } => {
+                self.outputs.clone_from(outputs);
+                self.current_output = *current_output;
                 self.mic_processing = *processing;
                 self.devices = devices.clone();
                 self.current_device = *current;
@@ -650,6 +712,28 @@ mod tests {
 
     fn ev(line: &str) -> ClientMsg {
         ClientMsg::Event(Event::parse(line).unwrap())
+    }
+
+    #[test]
+    fn reconnect_restores_listening_switch() {
+        let mut model = AssistantModel::default();
+        model.apply(ClientMsg::Connected { addr: "127.0.0.1:47800".parse().unwrap() });
+        model.apply(ev(r#"{"t":1,"type":"listening_config","enabled":false,"switchable":true,"replay":true}"#));
+        assert_eq!(model.listening, Some(false));
+        model.apply(ev(r#"{"t":2,"type":"listening_config","enabled":true,"switchable":true}"#));
+        assert_eq!(model.listening, Some(true));
+    }
+
+    #[test]
+    fn transcript_feedback_distinguishes_erasure_empty_range_and_failure() {
+        let mut model = AssistantModel::default();
+        model.apply(ev(r#"{"t":10,"type":"transcript_erased","since":0,"seconds":45,"deleted":9}"#));
+        assert_eq!(model.recent_transcript_erase(12.0), Some(TranscriptEraseOutcome::Done { seconds: 45, deleted: 9 }));
+        assert_eq!(model.recent_transcript_erase(17.0), None);
+        model.apply(ev(r#"{"t":18,"type":"transcript_erased","since":0,"seconds":45,"deleted":0}"#));
+        assert_eq!(model.recent_transcript_erase(19.0), Some(TranscriptEraseOutcome::Done { seconds: 45, deleted: 0 }));
+        model.apply(ev(r#"{"t":20,"type":"transcript_erase_failed"}"#));
+        assert_eq!(model.recent_transcript_erase(21.0), Some(TranscriptEraseOutcome::Failed));
     }
 
     #[test]

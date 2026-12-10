@@ -31,6 +31,11 @@ const WIG_LINE: Color32 = Color32::from_rgb(27, 42, 64);
 pub(super) struct Chat {
     pub open: bool,
     input: String,
+    dictating: bool,
+    finishing_dictation: bool,
+    attachment: Option<(String, egui::TextureHandle)>,
+    image_job: Option<std::sync::mpsc::Receiver<Result<Option<PreparedImage>, String>>>,
+    image_error: Option<String>,
     pinned: bool,
     /// Pokaż też rozmowę w pokoju (domyślnie tylko rozmowa z Wignerem).
     show_all: bool,
@@ -61,7 +66,64 @@ pub(super) struct Chat {
     hidden_at: Option<std::time::Instant>,
 }
 
+struct PreparedImage {
+    jpeg: String,
+    thumbnail: egui::ColorImage,
+}
+
+fn prepare_image(image: image::DynamicImage) -> Result<PreparedImage, String> {
+    use base64::Engine;
+    let image = if image.width().max(image.height()) > 2048 {
+        image.thumbnail(2048, 2048)
+    } else { image };
+    let thumb = image.thumbnail(80, 48).to_rgba8();
+    let thumbnail = egui::ColorImage::from_rgba_unmultiplied(
+        [thumb.width() as usize, thumb.height() as usize], thumb.as_raw());
+    // Composite transparency onto white for the JPEG sent to both models.
+    let mut rgb = image::RgbImage::new(image.width(), image.height());
+    for (out, pixel) in rgb.pixels_mut().zip(image.to_rgba8().pixels()) {
+        let alpha = u32::from(pixel[3]);
+        for i in 0..3 {
+            out[i] = ((u32::from(pixel[i]) * alpha + 255 * (255 - alpha)) / 255) as u8;
+        }
+    }
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
+        .encode_image(&rgb).map_err(|e| e.to_string())?;
+    if bytes.len() > 5_000_000 { return Err("Obraz jest za duży.".into()); }
+    Ok(PreparedImage { jpeg: base64::engine::general_purpose::STANDARD.encode(bytes), thumbnail })
+}
+
 impl Chat {
+    fn load_image(&mut self, ctx: &egui::Context, pasted: Option<std::sync::Arc<egui::ColorImage>>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.image_job = Some(rx);
+        self.image_error = None;
+        let ctx = ctx.clone();
+        let viewport = ctx.viewport_id();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let image = if let Some(pixels) = pasted {
+                    if pixels.pixels.len() > 40_000_000 { return Err("Obraz jest za duży.".into()); }
+                    let data = pixels.pixels.iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+                    image::RgbaImage::from_raw(pixels.width() as u32, pixels.height() as u32, data)
+                        .ok_or("Niepoprawny obraz ze schowka")?.into()
+                } else {
+                    let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Obrazy", &["png", "jpg", "jpeg", "webp"]).pick_file() else { return Ok(None); };
+                    let mut reader = image::ImageReader::open(path).map_err(|e| e.to_string())?;
+                    let mut limits = image::Limits::default();
+                    limits.max_alloc = Some(160_000_000);
+                    reader.limits(limits);
+                    reader.decode().map_err(|e| e.to_string())?
+                };
+                prepare_image(image).map(Some)
+            })();
+            let _ = tx.send(result);
+            ctx.request_repaint_of(viewport);
+        });
+    }
+
     /// Otwórz obok chmury (`cloud` = prostokąt okna chmury na ekranie) i daj fokus polu tekstowemu.
     pub fn show(&mut self, cloud: Option<Rect>, monitor: Option<egui::Vec2>) {
         let [w, h] = CHAT_SIZE;
@@ -159,7 +221,7 @@ impl WidgetApp {
         ctx.show_viewport_deferred(chat_id(), builder, move |ui, _class| {
             let Ok(mut s) = st.lock() else { return };
             if ui.ctx().input(|i| i.viewport().close_requested()) {
-                s.chat.hide();
+                s.hide_chat();
             }
             if !s.chat.open {
                 // schowane: nic nie rysujemy, root pokaże okno komendą
@@ -239,7 +301,8 @@ fn icon(p: &egui::Painter, c: Pos2, s: f32, kind: &str, col: Color32) {
     let st = Stroke::new(1.5, col);
     let pt = |x: f32, y: f32| c + vec2(x, y) * s;
     match kind {
-        "mic" => {
+        "stop" => { p.rect_filled(Rect::from_center_size(c, vec2(s * 0.62, s * 0.62)), 2, col); }
+        "mic" | "mic_off" => {
             p.rect_stroke(Rect::from_min_max(pt(-0.16, -0.46), pt(0.16, 0.12)), CornerRadius::same((s * 0.16) as u8), st, StrokeKind::Middle);
             let arc: Vec<Pos2> = (0..=12).map(|i| {
                 let t = std::f32::consts::PI * i as f32 / 12.0;
@@ -247,6 +310,14 @@ fn icon(p: &egui::Painter, c: Pos2, s: f32, kind: &str, col: Color32) {
             }).collect();
             p.add(Shape::line(arc, st));
             p.line_segment([pt(0.0, 0.28), pt(0.0, 0.46)], st);
+            if kind == "mic_off" {
+                p.line_segment([pt(-0.43, -0.43), pt(0.43, 0.43)], st);
+            }
+        }
+        "image" => {
+            p.rect_stroke(Rect::from_min_max(pt(-0.45,-0.36), pt(0.45,0.36)), 2, st, StrokeKind::Inside);
+            p.circle_filled(pt(-0.19,-0.12), s*0.06, col);
+            p.add(Shape::line(vec![pt(-0.40,0.27), pt(-0.12,0.02), pt(0.03,0.14), pt(0.22,-0.07), pt(0.42,0.13)], st));
         }
         "keys" => {
             p.rect_stroke(Rect::from_min_max(pt(-0.46, -0.28), pt(0.46, 0.28)), CornerRadius::same(2), st, StrokeKind::Middle);
@@ -392,18 +463,34 @@ struct ChatSelection {
     selecting: bool,
     selected: String,
     menu_text: String,
+    transcript: Option<Rect>,
+    menu_at: Option<Pos2>,
 }
 
 impl egui::Plugin for ChatSelection {
     fn debug_name(&self) -> &'static str { "ChatSelection" }
 
+    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        self.menu_at = None;
+        if self.viewport != Some(input.viewport_id) { return; }
+        input.events.retain(|event| {
+            if let egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, .. } = event
+                && self.transcript.is_some_and(|rect| rect.contains(*pos))
+            {
+                if !pressed {
+                    self.menu_at = Some(*pos);
+                    self.menu_text.clone_from(&self.selected);
+                }
+                // A label treats every pointer press as the start of a new selection.
+                return false;
+            }
+            true
+        });
+    }
+
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
         if self.viewport != Some(ui.ctx().viewport_id()) { return; }
         ui.input(|i| {
-            if i.pointer.secondary_pressed() {
-                self.menu_text.clone_from(&self.selected);
-                self.selecting = false;
-            }
             if i.pointer.primary_pressed() || i.key_pressed(egui::Key::Escape) {
                 self.selected.clear();
                 self.selecting = false;
@@ -436,7 +523,11 @@ impl egui::Plugin for ChatSelection {
 }
 
 fn copy_menu(response: &egui::Response) {
-    response.context_menu(|ui| {
+    let at = response.ctx.plugin::<ChatSelection>().lock().menu_at;
+    let open = at.is_some_and(|pos| response.interact_rect.contains(pos) && response.contains_pointer());
+    let mut popup = egui::Popup::context_menu(response);
+    if open { popup = popup.open_memory(egui::SetOpenCommand::Bool(true)); }
+    popup.show(|ui| {
         let selection = ui.ctx().plugin::<ChatSelection>();
         let text = selection.lock().menu_text.clone();
         if ui.add_enabled(!text.is_empty(), egui::Button::new("Kopiuj")).clicked() {
@@ -479,7 +570,7 @@ impl State {
 
     pub(super) fn toggle_chat(&mut self, ctx: &egui::Context) {
         if self.chat.open {
-            self.chat.hide();
+            self.hide_chat();
         } else if !self.chat.just_hidden() {
             let cloud = ctx.input(|i| i.viewport().outer_rect);
             let monitor = ctx.input(|i| i.viewport().monitor_size);
@@ -488,14 +579,57 @@ impl State {
         }
     }
 
-    fn chat_send(&mut self) {
-        let text = self.chat.input.trim().to_owned();
-        if text.is_empty() {
-            return;
+    pub(super) fn receive_dictation(&mut self, msg: &ClientMsg) {
+        use wigner_proto::event::EventKind;
+        match msg {
+            ClientMsg::Event(e) if !e.replay => match &e.kind {
+                EventKind::ChatDictation { text } if self.chat.dictating => {
+                    if !self.chat.input.is_empty() && !self.chat.input.ends_with(char::is_whitespace) {
+                        self.chat.input.push(' ');
+                    }
+                    self.chat.input.push_str(text);
+                }
+                EventKind::ChatMic { armed: false } => {
+                    self.chat.dictating = false;
+                    self.chat.finishing_dictation = false;
+                }
+                _ => {}
+            },
+            ClientMsg::Disconnected { .. } => {
+                self.chat.dictating = false;
+                self.chat.finishing_dictation = false;
+            }
+            _ => {}
         }
-        match self.commander.send(&Command::ChatSend { text }) {
-            Ok(()) => self.chat.input.clear(),
-            Err(e) => self.cmd_status = Some((now_unix(), Err(e))),
+    }
+
+    fn set_dictation(&mut self, armed: bool) {
+        match self.commander.send(&Command::SetChatMic { armed }) {
+            Ok(()) => {
+                self.chat.dictating = true;
+                self.chat.finishing_dictation = !armed;
+            }
+            Err(e) => self.chat.image_error = Some(e),
+        }
+    }
+
+    fn hide_chat(&mut self) {
+        if self.chat.dictating && !self.chat.finishing_dictation { self.set_dictation(false); }
+        self.chat.hide();
+    }
+
+    fn chat_send(&mut self) {
+        if self.chat.dictating { return; }
+        let text = self.chat.input.trim().to_owned();
+        if self.chat.image_job.is_some() || (text.is_empty() && self.chat.attachment.is_none()) { return; }
+        let image_jpeg = self.chat.attachment.as_ref().map(|(jpeg, _)| jpeg.clone());
+        match self.commander.send(&Command::ChatSend { text, image_jpeg }) {
+            Ok(()) => {
+                self.chat.input.clear();
+                self.chat.attachment = None;
+                self.chat.image_error = None;
+            }
+            Err(e) => self.chat.image_error = Some(e),
         }
     }
 
@@ -505,17 +639,34 @@ impl State {
         // fokus: zamknij, gdy klikniesz gdzie indziej (chyba że przypięty)
         match ctx.input(|i| i.viewport().focused) {
             Some(true) => self.chat.had_focus = true,
-            Some(false) if self.chat.had_focus && !self.chat.pinned => {
-                self.chat.hide();
+            Some(false) if self.chat.had_focus && !self.chat.pinned && self.chat.image_job.is_none() && !self.chat.want_focus => {
+                self.hide_chat();
                 return;
             }
             _ => {}
         }
+        if let Some(result) = self.chat.image_job.as_ref().and_then(|job| job.try_recv().ok()) {
+            self.chat.image_job = None;
+            self.chat.want_focus = true;
+            match result {
+                Ok(Some(image)) => {
+                    let thumbnail = ctx.load_texture("chat-preview", image.thumbnail, Default::default());
+                    self.chat.attachment = Some((image.jpeg, thumbnail));
+                }
+                Ok(None) => {}
+                Err(e) => self.chat.image_error = Some(e),
+            }
+        }
+        let pasted = ctx.input(|i| i.events.iter().find_map(|e| match e {
+            egui::Event::PasteImage(image) => Some(image.clone()),
+            _ => None,
+        }));
+        if let Some(image) = pasted { self.chat.load_image(&ctx, Some(image)); }
         if self.chat.want_focus {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.chat.hide();
+            self.hide_chat();
             return;
         }
 
@@ -553,9 +704,23 @@ impl State {
             ui.painter().circle_filled(r.center(), 6.0, al(dot, 0.18));
             ui.painter().circle_filled(r.center(), 3.5, dot);
             resp.on_hover_text(if self.model.connected.is_some() { mood.label() } else { "brak połączenia z asystentem" });
+            let voice = self.model.voice_replies.unwrap_or(true);
+            if icon_btn(ui, if voice { "speaker" } else { "speaker_off" }, voice,
+                        if voice { "Odpowiada głosem — kliknij: tylko tekst" } else { "Odpowiada tylko tekstem — kliknij: głosem" }).clicked() {
+                self.send(Command::SetVoiceReplies { enabled: !voice }, if voice { "bez głosu" } else { "odpowiedzi głosem" });
+            }
+            if let Some(listening) = self.model.listening.filter(|_| self.model.connected.is_some()) {
+                let tip = if self.listening_change { "Zmieniam nasłuch…" }
+                    else if listening { "Nasłuch włączony — kliknij, żeby wyłączyć" }
+                    else { "Nasłuch wyłączony — kliknij, żeby włączyć" };
+                let kind = if listening { "mic" } else { "mic_off" };
+                if ui.add_enabled_ui(!self.listening_change, |ui| icon_btn(ui, kind, listening, tip)).inner.clicked() {
+                    self.set_listening(!listening);
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon_btn(ui, "x", false, "Zwiń (Esc)").clicked() {
-                    self.chat.hide();
+                    self.hide_chat();
                 }
                 let all = self.chat.show_all;
                 if icon_btn(ui, "people", all, if all { "Ukryj rozmowę w pokoju" } else { "Pokaż też rozmowę w pokoju (nie do Wignera)" }).clicked() {
@@ -595,7 +760,9 @@ impl State {
         let text_h = ui.painter().layout(self.chat.input.clone(), font.clone(), look::TEXT, edit_width).size().y;
         let edit_height = text_h.max(line_h).min((ui.available_height() * 0.4).clamp(line_h, 6.0 * line_h));
         let row_height = (edit_height + margin.y).max(34.0);
-        let body_h = (ui.available_height() - row_height - 10.0 - 2.0 * spacing.y).max(1.0);
+        let has_preview = self.chat.dictating || self.chat.attachment.is_some() || self.chat.image_error.is_some() || self.chat.image_job.is_some();
+        let preview_h = if has_preview { 32.0 + spacing.y } else { 0.0 };
+        let body_h = (ui.available_height() - preview_h - row_height - 10.0 - 2.0 * spacing.y).max(1.0);
         ui.allocate_ui(vec2(ui.available_width(), body_h), |ui| {
             ui.set_min_height(body_h);
             self.chat_talk(ui);
@@ -605,19 +772,36 @@ impl State {
         let r = ui.available_rect_before_wrap();
         ui.painter().hline(r.x_range(), r.min.y + 2.0, Stroke::new(1.0, look::LINE_SOFT));
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            let voice = self.model.voice_replies.unwrap_or(true);
-            if icon_btn(ui, if voice { "speaker" } else { "speaker_off" }, voice,
-                        if voice { "Odpowiada głosem — kliknij: tylko tekst" } else { "Odpowiada tylko tekstem — kliknij: głosem" }).clicked() {
-                self.send(Command::SetVoiceReplies { enabled: !voice }, if voice { "bez głosu" } else { "odpowiedzi głosem" });
-            }
-            let armed = self.model.chat_mic_armed;
-            ui.add_enabled_ui(self.model.connected.is_some(), |ui| {
-                let tip = if armed { "Czekam na wypowiedź · kliknij, żeby anulować" } else { "Powiedz do Wignera bez wołania po imieniu" };
-                if icon_btn(ui, "mic", armed, tip).clicked() {
-                    self.send(Command::SetChatMic { armed: !armed }, if armed { "anulowano nasłuch" } else { "powiedz do Wignera" });
+        if has_preview {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::left_to_right(Align::Center), |ui| {
+                if let Some((_, tex)) = &self.chat.attachment {
+                    ui.add(egui::Image::new(tex).max_size(vec2(64.0, 30.0)));
+                    if icon_btn(ui, "x", false, "Usuń obraz").clicked() { self.chat.attachment = None; }
+                }
+                if self.chat.dictating {
+                    ui.label(egui::RichText::new(if self.chat.finishing_dictation { "Kończę transkrypcję…" } else { "Dyktowanie · kliknij ■, aby zakończyć" }).color(look::ACCENT));
+                }
+                if let Some(error) = &self.chat.image_error {
+                    ui.add(egui::Label::new(error).truncate()).on_hover_text(error);
+                } else if self.chat.image_job.is_some() {
+                    ui.label("Wczytywanie obrazu…");
                 }
             });
+        }
+        ui.horizontal(|ui| {
+            let active = self.chat.dictating;
+            let listening = self.model.listening != Some(false);
+            let can_record = self.model.connected.is_some() && self.model.ready && !self.model.muted && listening && !self.listening_change;
+            ui.add_enabled_ui(!self.chat.finishing_dictation && (active || can_record), |ui| {
+                let tip = if active { "Zakończ dyktowanie" } else { "Dyktuj do pola wiadomości" };
+                if icon_btn(ui, if active { "stop" } else { "mic" }, active, tip).clicked() {
+                    self.set_dictation(!active);
+                }
+            }).response.on_disabled_hover_text(if !listening { "Nasłuch wyłączony" }
+                else if self.model.muted { "Mikrofon jest wyciszony" } else { "Mikrofon niedostępny" });
+            if icon_btn(ui, "image", false, "Dodaj obraz z pliku (Ctrl+V ze schowka)").clicked() && self.chat.image_job.is_none() {
+                self.chat.load_image(&ctx, None);
+            }
             edit_frame.show(ui, |ui| {
                 ui.allocate_ui_with_layout(vec2(edit_width, edit_height), Layout::top_down(Align::Min), |ui| {
                     egui::ScrollArea::vertical().id_salt("chat_input_scroll")
@@ -644,7 +828,7 @@ impl State {
                         });
                 });
             });
-            let empty = self.chat.input.trim().is_empty();
+            let empty = self.chat.dictating || self.chat.image_job.is_some() || (self.chat.input.trim().is_empty() && self.chat.attachment.is_none());
             let (r, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
             ui.painter().rect_filled(r, 9, if empty { Color32::from_rgb(26, 32, 51) } else { look::ACCENT });
             icon(ui.painter(), r.center(), 16.0, "send", if empty { look::FAINT } else { look::BG });
@@ -656,7 +840,12 @@ impl State {
 
     /// Wątek: bąbelki + zwinięta rozmowa w pokoju + na żywo „myśli” / „mówi”; u góry doczytywanie.
     fn chat_talk(&mut self, ui: &mut egui::Ui) {
-        ui.ctx().plugin_or_default::<ChatSelection>().lock().viewport = Some(ui.ctx().viewport_id());
+        {
+            let plugin = ui.ctx().plugin_or_default::<ChatSelection>();
+            let mut state = plugin.lock();
+            state.viewport = Some(ui.ctx().viewport_id());
+            state.transcript = Some(ui.available_rect_before_wrap().intersect(ui.clip_rect()));
+        }
         // pożyczamy linie na czas rysowania (bez klonowania całej historii co klatkę)
         let all_items = std::mem::take(&mut self.model.chat);
         // na żywo przychodzi wszystko — bez „pokaż wszystko” gadanie w pokoju nie wchodzi do wątku
@@ -820,7 +1009,7 @@ mod chat_reply_tests {
     #[test]
     fn double_click_copies_only_the_selected_word() {
         let ctx = egui::Context::default();
-        ctx.add_plugin(ChatSelection { viewport: Some(ctx.viewport_id()), ..Default::default() });
+        ctx.add_plugin(ChatSelection { viewport: Some(ctx.viewport_id()), transcript: Some(Rect::EVERYTHING), ..Default::default() });
         let mut word = egui::Pos2::ZERO;
         let mut frame = |time, events| {
             let input = egui::RawInput { time: Some(time), events, ..Default::default() };
@@ -847,11 +1036,25 @@ mod chat_reply_tests {
         ];
         frame(0.35, mouse(pos, egui::PointerButton::Secondary, true));
         frame(0.40, mouse(pos, egui::PointerButton::Secondary, false));
-        frame(0.45, vec![]);
+        // A native copy while the popup is open reads the live, painted selection.
+        let (_, open_menu) = frame(0.45, vec![egui::Event::Copy]);
+        assert!(open_menu.iter().any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(t) if t == "dwa")));
         let item = pos + vec2(20.0, 12.0);
         frame(0.50, mouse(item, egui::PointerButton::Primary, true));
         let (_, commands) = frame(0.55, mouse(item, egui::PointerButton::Primary, false));
         assert!(commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(t) if t == "dwa")));
+    }
+
+    #[test]
+    fn chat_image_round_trips_as_jpeg_with_a_thumbnail() {
+        use base64::Engine;
+        let pixels = image::RgbaImage::from_pixel(2100, 100, image::Rgba([0, 0, 0, 0]));
+        let ready = prepare_image(pixels.into()).unwrap();
+        let data = base64::engine::general_purpose::STANDARD.decode(ready.jpeg).unwrap();
+        let jpeg = image::load_from_memory(&data).unwrap().to_rgb8();
+        assert_eq!(jpeg.width(), 2048);
+        assert!(jpeg.get_pixel(0, 0).0.iter().all(|c| *c > 250));
+        assert!(ready.thumbnail.width() <= 80);
     }
 
     #[test]

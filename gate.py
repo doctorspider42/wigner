@@ -9,6 +9,35 @@ from dataclasses import dataclass
 import httpx
 
 BASAL_URL = "http://127.0.0.1:8000/v1/systemone"
+
+
+def unload_ollama_model(client: httpx.Client) -> bool:
+    """Zwolnij model lokalnej bramki uruchomionej przez basal-serve w trybie Ollama."""
+    import argparse
+    import psutil
+
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--mode")
+    parser.add_argument("--ollama-model")
+    parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    port = httpx.URL(BASAL_URL).port
+    for conn in psutil.net_connections("tcp"):
+        if conn.status != psutil.CONN_LISTEN or conn.laddr.port != port or not conn.pid:
+            continue
+        try:
+            argv = psutil.Process(conn.pid).cmdline()
+        except psutil.Error:
+            continue
+        if not any("basal-serve" in arg.lower() for arg in argv):
+            continue
+        args, _ = parser.parse_known_args(argv)
+        url = httpx.URL(args.ollama_url)
+        if args.mode == "ollama" and args.ollama_model and url.host in {"127.0.0.1", "localhost", "::1"}:
+            response = client.post(str(url).rstrip("/") + "/api/generate", timeout=5,
+                                   json={"model": args.ollama_model, "keep_alive": 0})
+            response.raise_for_status()
+            return True
+    return False
 ASSISTANT_NAME = "Wigner"
 CONTEXT_SECONDS = 90      # ile ostatnich sekund transkrypcji widzi bramka
 THRESHOLD = 0.3           # p(do asystenta) od którego budzimy mózg (dobrane na scenarios.py)

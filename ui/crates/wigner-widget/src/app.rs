@@ -5,13 +5,22 @@ use std::time::Instant;
 use eframe::egui::{self, Color32, ViewportCommand, ViewportId};
 use wigner_cloud::egui_glue;
 use wigner_cloud::{assistant, CloudSettings, Director, Mood};
-use wigner_proto::{now_unix, AssistantModel, ClientMsg, Command, Commander};
+use wigner_proto::model::TranscriptEraseOutcome;
+use wigner_proto::{now_unix, AssistantModel, ClientMsg, Command, Commander, EventKind};
 
 use crate::look;
 use crate::prefs::{Layer, Prefs};
 use crate::tray::{Tray, TrayAction, TrayLook};
 
 const PREFS_VIEWPORT: &str = "wigner-prefs";
+
+fn transcript_feedback(outcome: TranscriptEraseOutcome) -> (&'static str, Color32) {
+    match outcome {
+        TranscriptEraseOutcome::Done { deleted: 0, .. } => ("Hasło trafione · brak wpisów", look::AMBER),
+        TranscriptEraseOutcome::Done { .. } => ("Usunięto transkrypcję", look::GREEN),
+        TranscriptEraseOutcome::Failed => ("Błąd kasowania transkrypcji", look::RED),
+    }
+}
 
 #[path = "prefs_pages.rs"]
 mod pages;
@@ -64,6 +73,7 @@ pub struct State {
     commander: Commander,
     model: AssistantModel,
     studio: Option<Result<crate::mic_studio::Studio, String>>,
+    listening_change: bool,
     mic_draft: Option<(wigner_proto::event::MicProcessing, Instant)>,
     director: Director,
     last_frame: Instant,
@@ -78,6 +88,7 @@ pub struct State {
     rem_repeat: usize,
     /// Strona okna ustawień (pasek nawigacji po lewej).
     page: Page,
+    task_form: Option<pages::TaskForm>,
     /// Personalizacja: lokalna kopia pól tekstowych (imię, o mnie, instrukcje), dopóki nie zapisane.
     prof: wigner_proto::event::Profile,
     prof_dirty: bool,
@@ -90,6 +101,7 @@ pub struct State {
     /// Uprawnienia mózgu: folder agenta w edycji.
     agent_dir_edit: String,
     agent_dir_dirty: bool,
+    privacy_draft: Option<(bool, String, u32)>,
     /// Przykładowa prośba o zgodę do zrzutu ekranu (WIGNER_PERM_DEMO).
     perm_demo: Option<wigner_proto::model::PermReq>,
     integ_sel: IntegSel,
@@ -207,11 +219,13 @@ impl State {
             name_dirty: false,
             cmd_status: None,
             studio: None,
+            listening_change: false,
             mic_draft: None,
             rem_time: "18:00".into(),
             rem_text: String::new(),
             rem_repeat: 0,
             page: Page::from_env(),
+            task_form: None,
             prof: Default::default(),
             prof_dirty: false,
             sit_edit: None,
@@ -222,6 +236,7 @@ impl State {
             agent_dir_dirty: false,
             perm_demo: None,
             integ_sel: IntegSel::Gallery,
+            privacy_draft: None,
             form: IntegForm::default(),
             form_err_since: 0.0,
             confirm_remove: false,
@@ -256,7 +271,7 @@ impl State {
             prefs_signal: crate::prefs_event(),
             shooting,
             chat: Default::default(),
-            hotkey: crate::hotkey::spawn(&cc.egui_ctx),
+            hotkey: crate::hotkey::spawn(&cc.egui_ctx, !shooting),
         }
         .with_perm_demo()
         .with_chat_demo()
@@ -288,6 +303,19 @@ impl State {
         self.applied = Some(p.clone());
     }
 
+    fn set_listening(&mut self, enabled: bool) {
+        if self.listening_change {
+            return;
+        }
+        let result = self.commander.send(&Command::SetListening { enabled });
+        self.listening_change = result.is_ok();
+        if let Err(error) = result {
+            self.cmd_status = Some((now_unix(), Err(error)));
+        } else {
+            self.studio = None;
+        }
+    }
+
     fn handle_tray(&mut self, ctx: &egui::Context, tray: Option<&Tray>) {
         let Some(tray) = tray else { return };
         for a in tray.poll() {
@@ -305,6 +333,12 @@ impl State {
                     let on = !self.model.voice_replies.unwrap_or(true);
                     tray.voice_check_reset();
                     self.send(Command::SetVoiceReplies { enabled: on }, if on { "odpowiedzi głosem" } else { "bez głosu, same napisy" });
+                }
+                TrayAction::ToggleListening => {
+                    tray.listening_check_reset();
+                    if let Some(on) = self.model.listening {
+                        self.set_listening(!on);
+                    }
                 }
                 TrayAction::Debug => {
                     let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("wigner-debug.exe")));
@@ -396,19 +430,23 @@ impl State {
             }
         }
 
-        // napisy
-        if self.prefs.subtitles {
-            if let Some((text, alpha)) = self.model.subtitle(now_unix()) {
-                let r = egui::Rect::from_min_max(egui::pos2(full.left() + 8.0, cloud_rect.bottom() - side * 0.04), full.max - egui::vec2(8.0, 4.0));
-                let font = egui::FontId::proportional((side * 0.05).clamp(12.0, 22.0));
-                let galley = ui.painter().layout(text.to_owned(), font, Color32::WHITE.gamma_multiply(alpha), r.width());
-                // Przy dłuższej odpowiedzi przewijaj napis do najnowszego zdania.
-                let y = r.top().min(r.bottom() - galley.size().y);
-                let pos = egui::pos2(r.center().x - galley.size().x / 2.0, y);
-                let bg = egui::Rect::from_min_size(pos, galley.size()).intersect(r).expand(4.0);
-                ui.painter().rect_filled(bg, 8.0, Color32::from_black_alpha((140.0 * alpha) as u8));
-                ui.painter().with_clip_rect(r).galley(pos, galley, Color32::WHITE);
-            }
+        let now = now_unix();
+        let feedback = self.model.recent_transcript_erase(now).map(transcript_feedback);
+        let caption = feedback.map(|(text, color)| (text, 1.0, color)).or_else(|| {
+            self.prefs.subtitles.then(|| self.model.subtitle(now)).flatten()
+                .map(|(text, alpha)| (text, alpha, Color32::WHITE))
+        });
+        if let Some((text, alpha, color)) = caption {
+            let reserved = if self.prefs.subtitles { 0.04 } else { 0.16 };
+            let r = egui::Rect::from_min_max(egui::pos2(full.left() + 8.0, cloud_rect.bottom() - side * reserved), full.max - egui::vec2(8.0, 4.0));
+            let font = egui::FontId::proportional((side * 0.05).clamp(12.0, 22.0));
+            let galley = ui.painter().layout(text.to_owned(), font, color.gamma_multiply(alpha), r.width());
+            // Przy dłuższej odpowiedzi przewijaj napis do najnowszego zdania.
+            let y = r.top().min(r.bottom() - galley.size().y);
+            let pos = egui::pos2(r.center().x - galley.size().x / 2.0, y);
+            let bg = egui::Rect::from_min_size(pos, galley.size()).intersect(r).expand(4.0);
+            ui.painter().rect_filled(bg, 8.0, Color32::from_black_alpha((140.0 * alpha) as u8));
+            ui.painter().with_clip_rect(r).galley(pos, galley, color);
         }
 
         // klik w chmurę = czat; przy odblokowanej pozycji chwyć i przeciągnij; prawy klik = preferencje.
@@ -645,7 +683,10 @@ impl State {
             let max = if orb > 150.0 { 34 } else { 20 };
             if l.chars().count() > max { format!("{}…", l.chars().take(max - 1).collect::<String>()) } else { l }
         };
-        let pill = look::mic_pill(ui, if connected { &short } else { "brak połączenia z asystentem" }, connected);
+        let mic_label = if !connected { "brak połączenia z asystentem" }
+            else if self.model.listening == Some(false) { "Nasłuch wyłączony" }
+            else { &short };
+        let pill = look::mic_pill(ui, mic_label, connected && self.model.listening != Some(false));
         let mut picked = current;
         let mut refresh = false;
         egui::Popup::menu(&pill).show(|ui| {
@@ -803,6 +844,12 @@ impl State {
         crate::prof::frame(frame.info().cpu_usage);
         // Zasłonięte okno może dostać samą logikę, bez klatki do narysowania.
         while let Ok(msg) = self.rx.try_recv() {
+            if matches!(&msg, ClientMsg::Disconnected { .. })
+                || matches!(&msg, ClientMsg::Event(e) if !e.replay && matches!(e.kind, EventKind::ListeningConfig { .. }))
+            {
+                self.listening_change = false;
+            }
+            self.receive_dictation(&msg);
             self.model.apply(msg);
         }
         // Ostatnia aktywność odracza automatyczną aktualizację widżetu.
@@ -857,8 +904,11 @@ impl State {
             };
             t.set_look(look, self.model.operating);
             t.set_voice(if self.model.connected.is_some() { self.model.voice_replies } else { None });
+            t.set_listening(if self.model.connected.is_some() && !self.listening_change { self.model.listening } else { None });
             if self.model.operating {
                 t.set_tooltip(&format!("🔴 {name} steruje komputerem — klik albo Esc = stop"));
+            } else if self.model.connected.is_some() && self.model.listening == Some(false) {
+                t.set_tooltip(&format!("{name} — nasłuch wyłączony"));
             } else {
                 t.set_tooltip(&format!("{name} — {}", mood.label()));
             }

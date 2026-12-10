@@ -23,6 +23,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 import assistant as A  # noqa: E402
 import situation  # noqa: E402
+import transcript_privacy  # noqa: E402
 
 pressed: list[tuple[float, str, str]] = []
 T0 = [0.0]
@@ -64,6 +65,7 @@ def main(paths: list[str]):
     o.seg_start_t = 0.0
     o.last_press = (0.0, '', '')
     o.situations = Situations()
+    o.transcript_privacy = transcript_privacy.TranscriptPrivacy(transcript_privacy.settings(), lambda _: None)
     o.store = Store()
     o.vad = VADIterator(load_silero_vad(onnx=True), threshold=0.5, sampling_rate=A.SR, min_silence_duration_ms=700, speech_pad_ms=200)
     print("ładuję Whispera…")

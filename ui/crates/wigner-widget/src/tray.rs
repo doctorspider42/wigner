@@ -14,6 +14,7 @@ pub enum TrayAction {
     ToggleVisible,
     ToggleLocked,
     ToggleVoice,
+    ToggleListening,
     Debug,
     Quit,
 }
@@ -23,11 +24,13 @@ pub struct Tray {
     pub visible: CheckMenuItem,
     pub locked: CheckMenuItem,
     pub voice: CheckMenuItem,
+    listening: CheckMenuItem,
     rx: Receiver<TrayAction>,
     /// Ostatnio ustawione: Shell_NotifyIcon kosztuje ~1 ms, więc wołamy tylko przy zmianie.
     tooltip: std::cell::RefCell<String>,
     checks: std::cell::Cell<Option<(bool, bool)>>,
     voice_check: std::cell::Cell<Option<bool>>,
+    listening_check: std::cell::Cell<Option<Option<bool>>>,
     /// Ostatnio pokazana ikona: (stan, operator) — podmiana tylko przy zmianie.
     shown: std::cell::Cell<Option<(TrayLook, bool)>>,
     /// 5 stanów × (bez / z czerwoną kropką)
@@ -190,6 +193,7 @@ impl Tray {
         let vis = CheckMenuItem::new("Pokaż chmurę", true, visible, None);
         let mov = CheckMenuItem::new("Zablokuj pozycję", true, locked, None);
         let voice = CheckMenuItem::new("Odpowiadaj głosem", false, true, None);   // aktywne, gdy asystent powie, jak jest
+        let listening = CheckMenuItem::new("Nasłuchuj", false, false, None);
         let debug = MenuItem::new("Okno debug", true, None);
         let quit = MenuItem::new("Zakończ", true, None);
 
@@ -200,6 +204,7 @@ impl Tray {
         e(menu.append(&PredefinedMenuItem::separator()))?;
         e(menu.append(&vis))?;
         e(menu.append(&mov))?;
+        e(menu.append(&listening))?;
         e(menu.append(&voice))?;
         e(menu.append(&PredefinedMenuItem::separator()))?;
         e(menu.append(&debug))?;
@@ -212,6 +217,7 @@ impl Tray {
             (vis.id().clone(), TrayAction::ToggleVisible),
             (mov.id().clone(), TrayAction::ToggleLocked),
             (voice.id().clone(), TrayAction::ToggleVoice),
+            (listening.id().clone(), TrayAction::ToggleListening),
             (debug.id().clone(), TrayAction::Debug),
             (quit.id().clone(), TrayAction::Quit),
         ];
@@ -249,10 +255,12 @@ impl Tray {
             visible: vis,
             locked: mov,
             voice,
+            listening,
             rx,
             tooltip: Default::default(),
             checks: Default::default(),
             voice_check: Default::default(),
+            listening_check: Default::default(),
             shown: std::cell::Cell::new(Some((TrayLook::Off, false))),
             icons: LOOKS.iter().flat_map(|l| [self::icon(*l, false), self::icon(*l, true)]).collect(),
         })
@@ -289,6 +297,18 @@ impl Tray {
             self.voice.set_enabled(on.is_some());
             self.voice.set_checked(on.unwrap_or(true));
             self.voice_check.set(on);
+        }
+    }
+
+    pub fn listening_check_reset(&self) {
+        self.listening_check.set(None);
+    }
+
+    pub fn set_listening(&self, on: Option<bool>) {
+        if self.listening_check.get() != Some(on) {
+            self.listening.set_enabled(on.is_some());
+            self.listening.set_checked(on.unwrap_or(false));
+            self.listening_check.set(Some(on));
         }
     }
 

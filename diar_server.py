@@ -27,6 +27,8 @@ import json
 import sys
 import threading
 import time
+import uuid
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
@@ -60,7 +62,8 @@ class Diarizer:
     """Strumień = segmenty mowy sklejone z ciszą. Kawałki dla modelu wycinamy wg procesora (pierwszy jest
     dłuższy, potem stały krok + podgląd w przód), wyniki ramek (10 ms) zbieramy w globalnej osi czasu."""
 
-    def __init__(self, device: str, mode: str, fp16: bool = False):
+    def __init__(self, device: str, mode: str, fp16: bool = False,
+                 memory_path: Path = Path(__file__).resolve().parent / "data" / "speaker-cache.pt"):
         import torch
         from transformers import AutoModelForAudioFrameClassification, AutoProcessor
         self.torch = torch
@@ -72,14 +75,40 @@ class Diarizer:
         dtype = torch.float16 if fp16 and self.device == "cuda" else torch.float32
         self.model = AutoModelForAudioFrameClassification.from_pretrained(MODEL_ID, dtype=dtype).to(self.device).eval()
         self.lock = threading.Lock()
+        self.memory_path = memory_path
         self.reset()
         log(f"{MODEL_ID} na {self.device}/{str(dtype).split('.')[-1]}, tryb {mode} ({self.processor.streaming_latency_ms} ms), "
             f"załadowany w {time.perf_counter() - t0:.1f} s")
-        self.diarize(np.zeros(SR, np.float32))   # rozgrzewka (CUDA, kernele)
+        self.diarize(np.zeros(SR, np.float32), remember=False)
+        cache_type = type(self.cache)
         self.reset()
+        if memory_path.exists():
+            try:
+                state = torch.load(memory_path, map_location="cpu", weights_only=True)
+                if state["model"] != MODEL_ID or state["mode"] != mode:
+                    raise ValueError("zmiana modelu lub trybu")
+                cache = cache_type(self.model.config.streaming_config)
+                cache.lazy_initialization(state["embeds"].to(device=self.device, dtype=dtype))
+                for key in ("embeds", "probs", "fifo"):
+                    getattr(cache, key).copy_(state[key])
+                for key in ("num_cache_frames", "num_fifo_frames", "is_compressed"):
+                    setattr(cache, key, state[key])
+                self.epoch, self.cache = state["epoch"], cache
+                log(f"wczytano pamięć głosów {self.epoch}")
+            except Exception as e:
+                log(f"nie udało się odtworzyć pamięci głosów: {e}")
+
+    def _save_memory(self):
+        state = {key: getattr(self.cache, key) for key in
+                 ("embeds", "probs", "fifo", "num_cache_frames", "num_fifo_frames", "is_compressed")}
+        state.update(epoch=self.epoch, mode=self.mode, model=MODEL_ID)
+        tmp = self.memory_path.with_suffix(".tmp")
+        self.memory_path.parent.mkdir(parents=True, exist_ok=True)
+        self.torch.save(state, tmp)
+        tmp.replace(self.memory_path)
 
     def reset(self):
-        self.epoch = time.strftime("%Y%m%d%H%M%S")
+        self.epoch = uuid.uuid4().hex
         self.audio = np.zeros(0, np.float32)   # strumień od próbki `self.base`
         self.base = 0
         self.total = 0               # ile próbek strumienia już przyszło
@@ -112,7 +141,7 @@ class Diarizer:
             self.mel_idx += p.num_mel_frames_per_step
             self.next_start = p.audio_chunk_start(self.mel_idx)
 
-    def diarize(self, seg: np.ndarray) -> list[list]:
+    def diarize(self, seg: np.ndarray, remember: bool = True) -> list[list]:
         with self.lock:
             gap = np.zeros(int(GAP_S * SR), np.float32) if self.total else np.zeros(0, np.float32)
             seg_start = self.total + len(gap)
@@ -128,6 +157,11 @@ class Diarizer:
                 self._feed()
             turns = self._turns(seg_start / SR, seg_end / SR)
             self._trim()
+            if remember and self.cache is not None:
+                try:
+                    self._save_memory()
+                except (OSError, RuntimeError) as e:
+                    log(f"nie udało się zapisać pamięci głosów: {e}")
             return turns
 
     def _covered_s(self) -> float:
@@ -212,6 +246,7 @@ def main():
                     self._json(200, {"epoch": d.epoch, "turns": turns, "ms": round(ms, 1)})
                 elif self.path == "/reset":
                     with d.lock:
+                        d.memory_path.unlink(missing_ok=True)
                         d.reset()
                     log(f"reset — nowa epoka {d.epoch}")
                     self._json(200, {"epoch": d.epoch})

@@ -445,21 +445,23 @@ def watch_words(action: str, name: str | None = None, pattern: str | None = None
 
 
 def standing_order(action: str, task: str | None = None, every_min: float = 10, file: str | None = None,
-                   columns: list | None = None, name: str | None = None) -> str:
-    """add / list / remove. Co every_min minut mały model w tle robi task na transkrypcji od poprzedniego razu."""
+                   columns: list | None = None, name: str | None = None, notify: bool | None = None) -> str:
+    """add / list / remove / set_notifications. W tle wykonuje task na transkrypcji od poprzedniego przebiegu."""
     import standing as W
     if action == "add":
-        if not (task and file and columns):
-            raise ValueError("add wymaga task, file i columns")
-        o = W.add_order(task, every_min, file, columns, name)
+        if not (task and file):
+            raise ValueError("add wymaga task i file")
+        o = W.add_order(task, every_min, file, columns, name, True if notify is None else notify)
         return f"zlecenie ustawione: {W.describe_order(o)}. Pierwszy przebieg za {o['every_min']:g} min."
+    if action == "set_notifications":
+        return W.describe_order(W.set_order_notifications(name or "", notify))
     if action == "remove":
         gone = W.remove_order(name or task or "")
         return ("usunięto: " + "; ".join(W.describe_order(o) for o in gone)) if gone else "nie ma takiego zlecenia"
     if action == "list":
         items = W.load_orders()
         return "\n".join(W.describe_order(o) for o in items) if items else "brak stałych zleceń"
-    raise ValueError("akcja: add / list / remove")
+    raise ValueError("akcja: add / list / remove / set_notifications")
 
 
 # ---------------------------------------------------------------- rozumienie ekranu
@@ -667,7 +669,29 @@ def press(keys: str):
 
 
 # ---------------------------------------------------------------- powiadomienia Windows
-def notify(title: str, message: str) -> str:
+def _report_launch(path: Path) -> str:
+    """Register a per-user toast target. Only report IDs are accepted by the handler."""
+    import hashlib
+    import winreg
+    from standing import SINK_EXT
+    path = path.resolve(strict=True)
+    if path.suffix.lower() not in SINK_EXT or not path.is_file():
+        raise ValueError("Cel powiadomienia musi być plikiem zlecenia.")
+    report_id = hashlib.sha256(os.fsencode(str(path))).hexdigest()
+    scheme = r"Software\Classes\wigner-report"
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    command = f'"{pythonw}" "{(ROOT / "standing.py").resolve()}" --open-report "%1"'
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, scheme) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, "URL:Wigner — plik zlecenia")
+        winreg.SetValueEx(key, "URL Protocol", 0, winreg.REG_SZ, "")
+        with winreg.CreateKey(key, r"shell\open\command") as action:
+            winreg.SetValueEx(action, "", 0, winreg.REG_SZ, command)
+        with winreg.CreateKey(key, "Reports") as reports:
+            winreg.SetValueEx(reports, report_id, 0, winreg.REG_SZ, str(path))
+    return f"wigner-report:{report_id}"
+
+
+def notify(title: str, message: str, *, report: Path | None = None, silent: bool = False) -> str:
     """Wyślij systemowy toast z tożsamością Wignera."""
     import winreg
     from xml.etree import ElementTree as ET
@@ -680,10 +704,12 @@ def notify(title: str, message: str) -> str:
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\AppUserModelId\{app_id}") as key:
         winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "Wigner")
         winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str((ROOT / "ui/assets/wigner.png").resolve()))
-    toast = ET.Element("toast")
+    toast = ET.Element("toast", {"activationType": "protocol", "launch": _report_launch(report)} if report else {})
     binding = ET.SubElement(ET.SubElement(toast, "visual"), "binding", template="ToastGeneric")
     for value in (title, message):
         ET.SubElement(binding, "text").text = value
+    if silent:
+        ET.SubElement(toast, "audio", {"silent": "true"})
     doc = XmlDocument()
     doc.load_xml(ET.tostring(toast, encoding="unicode"))
     notifier = ToastNotificationManager.create_toast_notifier(app_id)
@@ -765,14 +791,14 @@ TOOLS = {
                        "pattern": {"type": "string"}, "file": {"type": "string"},
                        "columns": {"type": "array", "items": {"type": "string"}}}, ["action"])),
     "standing_order": (standing_order, "Stałe zlecenie na rozmowie, której nie da się złapać słowami (np. „zapisuj pomysły na "
-                                       "prezenty, które padną”, „wypisuj zadania z narady”). Co every_min minut (2–40) mały "
-                                       "model w tle dostaje transkrypcję od poprzedniego przebiegu i dopisuje wiersze do file "
-                                       "(.xlsx/.csv/.txt; sama nazwa = Pulpit) w kolumnach columns (Twoje nagłówki, np. "
-                                       "[\"Czas\", \"Pomysł\", \"Kto\"]). Bez nowej rozmowy nic się nie odpala. Jeśli wystarczy "
-                                       "lista słów, użyj watch_words (natychmiast i za darmo). list, remove (name = nazwa/id).",
-                       S({"action": {"type": "string", "enum": ["add", "list", "remove"]}, "task": {"type": "string"},
+                                       "prezenty, które padną”, „wypisuj zadania z narady”). Co every_min minut (od 2 minut do 24 godzin) "
+                                       "model rozmowy w osobnej sesji analizuje transkrypcję od poprzedniego przebiegu i dopisuje wynik do file "
+                                       "(.xlsx/.csv/.txt/.md; sama nazwa = Pulpit). Jeśli użytkownik określił układ raportu lub kolumny, "
+                                       "zapisz je w treści task. Bez nowej rozmowy nic się nie odpala. Jeśli wystarczy "
+                                       "lista słów, użyj watch_words. Powiadomienia Windows po zapisie każdego wiersza: notify przy add lub set_notifications (name = nazwa/id, notify = true/false). list, remove.",
+                       S({"action": {"type": "string", "enum": ["add", "list", "remove", "set_notifications"]}, "notify": {"type": "boolean"}, "task": {"type": "string"},
                           "every_min": {"type": "number"}, "file": {"type": "string"},
-                          "columns": {"type": "array", "items": {"type": "string"}}, "name": {"type": "string"}},
+                          "name": {"type": "string"}},
                          ["action"])),
     "look_at_screen": (look_at_screen, "Popatrz na ekran użytkownika: dostajesz obraz. what: window (aktywne okno, domyślnie), "
                                        "screen (cały monitor z aktywnym oknem), all (wszystkie monitory). Użyj, gdy człowiek "

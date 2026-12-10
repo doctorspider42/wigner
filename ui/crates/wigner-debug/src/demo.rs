@@ -68,6 +68,7 @@ impl Demo {
         let now = now_unix();
         match cmd {
             Command::ListDevices => self.emit_devices(),
+            Command::SetOutputDevice { .. } => {}
             Command::SetDevice { index } => {
                 self.device = *index;
                 self.emit(json!({"t": now, "type": "log", "icon": "🎙️", "msg": format!("Demo: mikrofon → {index:?}")}));
@@ -88,12 +89,18 @@ impl Demo {
             Command::PreviewVoice => {
                 self.emit(json!({"t": now, "type": "log", "icon": "🔊", "msg": "Demo: odsłuch głosu"}));
             }
+            Command::SetListening { enabled } => {
+                self.emit(json!({"t": now, "type": "listening_config", "enabled": enabled, "switchable": true}));
+            }
             Command::SetBrain { brain, model, effort, thinking } => {
                 let model = model.clone().unwrap_or_else(|| if brain == "codex" { "gpt-6-luna".into() } else { "sonnet".into() });
                 let effort = if brain == "codex" { Some(effort.clone().unwrap_or_else(|| "low".into())) } else { None };
                 self.emit_brain(brain, &model, effort, thinking.unwrap_or(false));
             }
-            Command::SetWatcherEnabled { .. } | Command::SetChatMic { .. } | Command::SetMicProcessing { .. } | Command::RemoveReminder { .. } | Command::AddReminder { .. } | Command::SaveIntegration { .. } | Command::RemoveIntegration { .. } | Command::HueDiscover | Command::HuePair { .. } | Command::HueRemove | Command::AsrList | Command::AsrInstall { .. } | Command::AsrCancel | Command::AsrRemove { .. } | Command::AsrUse { .. } | Command::AsrClean { .. } | Command::SetMcp { .. } | Command::ReloadMcp | Command::Shutdown | Command::ChatSend { .. } | Command::ChatHistory { .. } | Command::SetFast { .. } | Command::SetOverlay { .. } | Command::SetVoiceReplies { .. } | Command::SetOperator { .. } | Command::PermAnswer { .. } | Command::SetBrainPerms { .. } | Command::RemovePermRule { .. } | Command::SetProfile(_) | Command::SetSituation { .. } | Command::AskSituation { .. } => {
+            Command::SetTaskEnabled { .. } | Command::RemoveTask { .. } | Command::EditTask { .. }
+            | Command::SetOrderNotifications { .. } | Command::SetChatMic { .. }
+            | Command::SetTranscriptPrivacy { .. } | Command::TestTranscriptPrivacy { .. }
+            | Command::SetMicProcessing { .. } | Command::RemoveReminder { .. } | Command::AddReminder { .. } | Command::SaveIntegration { .. } | Command::RemoveIntegration { .. } | Command::HueDiscover | Command::HuePair { .. } | Command::HueRemove | Command::AsrList | Command::AsrInstall { .. } | Command::AsrCancel | Command::AsrRemove { .. } | Command::AsrUse { .. } | Command::AsrClean { .. } | Command::SetMcp { .. } | Command::ReloadMcp | Command::Shutdown | Command::ChatSend { .. } | Command::ChatHistory { .. } | Command::SetFast { .. } | Command::SetOverlay { .. } | Command::SetVoiceReplies { .. } | Command::SetOperator { .. } | Command::PermAnswer { .. } | Command::SetBrainPerms { .. } | Command::RemovePermRule { .. } | Command::SetProfile(_) | Command::SetSituation { .. } | Command::AskSituation { .. } => {
                 self.emit(json!({"t": now, "type": "log", "icon": "🧪", "msg": format!("Demo: {cmd:?} (bez efektu)")}));
             }
             Command::ClearSituation => {

@@ -249,6 +249,24 @@ def _sheet(wb, sheet: str | None):
     raise ValueError(f"nie ma arkusza „{sheet}”; są: {', '.join(names)}")
 
 
+def excel_header(path: Path) -> list[str]:
+    """Nagłówki od A1 w aktywnym arkuszu, tym samym, do którego dopisuje `append`."""
+    import comtypes
+    comtypes.CoInitialize()
+    try:
+        with _session("excel", path) as (_, wb, _):
+            ws = _sheet(wb, None)
+            used = ws.UsedRange
+            width = used.Column + used.Columns.Count - 1
+            cells = _grid(ws.Range(f"A1:{_col(width)}1").Value2)[0]
+            del used, ws, wb
+        while cells and cells[-1] is None:
+            cells.pop()
+        return [_fmt(c) for c in cells]
+    finally:
+        comtypes.CoUninitialize()
+
+
 def _grid(v) -> list[list]:
     if not isinstance(v, tuple):
         return [[v]]

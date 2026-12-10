@@ -79,12 +79,19 @@ pub struct Watcher {
     pub id: String,
     pub name: String,
     pub pattern: String,
+    #[serde(default)]
+    pub columns: Vec<String>,
     pub file: String,
     pub enabled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct StandingOrder {
+    #[serde(default = "task_enabled")]
+    pub notify: bool,
+    pub id: String,
+    #[serde(default = "task_enabled")]
+    pub enabled: bool,
     pub name: String,
     pub task: String,
     pub file: String,
@@ -262,13 +269,24 @@ pub struct HueState {
     pub msg: Option<String>,
 }
 
+fn task_enabled() -> bool { true }
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind { Watcher, Order }
+
 /// Komendy UI → asystent (kanał zwrotny, ta sama linia JSON).
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
     ListDevices,
-    SetWatcherEnabled { id: String, enabled: bool },
+    SetOrderNotifications { id: String, enabled: bool },
+    SetTaskEnabled { kind: TaskKind, id: String, enabled: bool },
+    RemoveTask { kind: TaskKind, id: String },
+    EditTask { kind: TaskKind, id: String, name: String, rule: String, file: String,
+               #[serde(skip_serializing_if = "Option::is_none")] columns: Option<Vec<String>>, every_min: Option<f64> },
     SetDevice { index: Option<i64> },
+    SetOutputDevice { index: Option<i64> },
     SetMicProcessing { processing: MicProcessing },
     SetName { name: String },
     /// Szybkie komendy (światła, muzyka, głośność, minutnik od razu, bez mózgu).
@@ -336,8 +354,11 @@ pub enum Command {
     /// Zamknij cały stos (asystent + jego procesy, serwer głosu, bramka) — „Zakończ” w trayu.
     Shutdown,
     /// Wiadomość wpisana w czacie (bez bramki, jak „Wigner, …”).
-    ChatSend { text: String },
+    ChatSend { text: String, #[serde(default, skip_serializing_if = "Option::is_none")] image_jpeg: Option<String> },
     SetChatMic { armed: bool },
+    SetListening { enabled: bool },
+    SetTranscriptPrivacy { enabled: bool, word: String, seconds: u32 },
+    TestTranscriptPrivacy { word: String },
     /// Poproś o stronę historii z bufora: `limit` linii starszych niż `before` (brak = najnowsze).
     /// `all` = też rozmowa w pokoju (domyślnie tylko to, co do asystenta, i jego odpowiedzi).
     /// Odpowiedź: `chat_history`.
@@ -427,6 +448,8 @@ pub enum EventKind {
     ChatLine(ChatItem),
     /// Linia o czasie `t` okazała się „do asystenta”.
     ChatMark { t: f64 },
+    TranscriptErased { since: f64, seconds: u32, deleted: u32 },
+    TranscriptEraseFailed,
     /// Strona historii z bufora (na prośbę `chat_history`); `more` = jest coś starszego.
     ChatHistory {
         items: Vec<ChatItem>,
@@ -452,6 +475,11 @@ pub enum EventKind {
     /// Czy Wigner odpowiada głosem (sticky).
     VoiceRepliesConfig { enabled: bool },
     ChatMic { armed: bool },
+    ListeningConfig { enabled: bool, switchable: bool },
+    TranscriptPrivacy { enabled: bool, word: String, seconds: u32 },
+    PrivacyTest { result: String },
+    PrivacyTestPreview { text: String, partial: bool },
+    ChatDictation { text: String },
     /// Uprawnienia mózgu (sticky).
     BrainPerms {
         web: bool,
@@ -540,6 +568,9 @@ pub enum EventKind {
     Devices {
         devices: Vec<AudioDevice>,
         #[serde(default)]
+        outputs: Vec<AudioDevice>,
+        current_output: Option<i64>,
+        #[serde(default)]
         processing: Option<MicProcessing>,
         current: Option<i64>,
         #[serde(default)]
@@ -613,6 +644,11 @@ impl EventKind {
             EventKind::FastConfig { .. } => "fast_config",
             EventKind::OverlayConfig { .. } => "overlay_config",
             EventKind::ChatMic { .. } => "chat_mic",
+            EventKind::ListeningConfig { .. } => "listening_config",
+            EventKind::TranscriptPrivacy { .. } => "transcript_privacy",
+            EventKind::PrivacyTest { .. } => "privacy_test",
+            EventKind::PrivacyTestPreview { .. } => "privacy_test_preview",
+            EventKind::ChatDictation { .. } => "chat_dictation",
             EventKind::VoiceRepliesConfig { .. } => "voice_replies_config",
             EventKind::OperatorConfig { .. } => "operator_config",
             EventKind::BrainPerms { .. } => "brain_perms",
@@ -633,6 +669,8 @@ impl EventKind {
             EventKind::VoiceConfig { .. } => "voice_config",
             EventKind::ChatLine(_) => "chat_line",
             EventKind::ChatMark { .. } => "chat_mark",
+            EventKind::TranscriptErased { .. } => "transcript_erased",
+            EventKind::TranscriptEraseFailed => "transcript_erase_failed",
             EventKind::ChatHistory { .. } => "chat_history",
             EventKind::Unknown => "?",
         }

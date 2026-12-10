@@ -97,6 +97,7 @@ impl Prefs {
     pub fn current_layer(&self, model: &wigner_proto::AssistantModel) -> Layer {
         let active = self.visible && model.connected.is_some()
             && (model.thinking || model.speaking || (self.subtitles && model.subtitle(wigner_proto::now_unix()).is_some())
+                || model.recent_transcript_erase(wigner_proto::now_unix()).is_some()
                 || (self.show_on_speech && model.vad));
         self.layer.effective(active)
     }

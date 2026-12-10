@@ -22,8 +22,10 @@ from pathlib import Path
 VERSION = "wigner-events/1"
 BACKLOG = 500
 NOISY = {"level", "voice"}  # nie trzymamy w powtórce — byłby to tylko szum
+LIVE_ONLY = {"chat_dictation", "privacy_test_preview"}
 SAMPLED = {"level": 1.0, "voice": 0.5}  # do pliku sesji: najwyżej raz na tyle sekund
-STICKY = {"watchers", "devices", "name", "brain_config", "voice_config", "reminders", "mcp", "fast_config", "overlay_config", "voice_replies_config", "chat_mic", "operator_config", "brain_perms", "situation", "profile", "speakers"}  # ostatnia wersja zawsze leci nowemu klientowi, nawet jak wypadła z powtórki
+STICKY = {"watchers", "devices", "name", "brain_config", "voice_config", "reminders", "mcp", "fast_config", "overlay_config", "voice_replies_config", "chat_mic", "listening_config", "operator_config", "brain_perms", "situation", "profile", "speakers"}  # ostatnia wersja zawsze leci nowemu klientowi, nawet jak wypadła z powtórki
+STICKY.add("transcript_privacy")
 STICKY.add("asr_models")
 
 
@@ -78,8 +80,10 @@ class Bus:
 
     def _reader(self, c: socket.socket):
         """Czyta komendy od klienta. Gniazdo ma timeout (dla sendall), więc timeouty tu ignorujemy."""
-        buf = b""
+        buf = bytearray()
         requests: set[str] = set()
+        owner = object()
+        uses_dictation = False
         try:
             while True:
                 try:
@@ -90,19 +94,30 @@ class Bus:
                     return
                 if not chunk:
                     return
-                buf += chunk
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
+                buf.extend(chunk)
+                if len(buf) > 8_000_000:
+                    self.emit("error", msg="Za duża komenda z UI")
+                    return
+                if b"\n" not in chunk:
+                    continue
+                while (end := buf.find(b"\n")) >= 0:
+                    line = buf[:end]
+                    del buf[:end + 1]
                     if line.strip():
-                        rid = self._command(line)
+                        rid = self._command(line, owner)
+                        if rid is owner:
+                            uses_dictation = True
+                            continue
                         if rid:
                             requests.add(rid)
         finally:
+            if uses_dictation and self.on_command:
+                self.on_command({"cmd": "set_chat_mic", "armed": False, "_owner": owner})
             for rid in requests:
                 if self.on_command:
                     self.on_command({"cmd": "perm_cancel", "id": rid})
 
-    def _command(self, line: bytes):
+    def _command(self, line: bytes, owner=None):
         try:
             cmd = json.loads(line)
         except ValueError as e:
@@ -111,6 +126,10 @@ class Bus:
         try:
             if self.on_command is None:
                 raise RuntimeError("asystent jeszcze nie przyjmuje komend")
+            if cmd.get("cmd") == "set_chat_mic":
+                cmd["_owner"] = owner
+                self.on_command(cmd)
+                return owner
             self.on_command(cmd)
             if cmd.get("cmd") == "perm_ask":
                 return str(cmd["id"])
@@ -136,20 +155,29 @@ class Bus:
         self._track(ev)
         self._write_log(ev)
         with self._lock:
+            if type_ == "transcript_erased":
+                since = ev["since"]
+                for old in self._backlog:
+                    if old["type"] == "chat_history":
+                        old["items"] = [item for item in old["items"] if item["t"] < since]
+                self._backlog = collections.deque(
+                    (old for old in self._backlog if old.get("t", 0) < since or old["type"] not in
+                     {"chat_line", "chat_mark", "asr", "gate", "speaker_turns", "latency", "brain_debug", "brain_end",
+                      "tts_text", "tts_start", "standing_order", "speaker_tagging"}), maxlen=BACKLOG)
             if type_ == "perm_request":
                 self._pending_perms[ev["id"]] = ev
             elif type_ == "perm_done":
                 self._pending_perms.pop(ev["id"], None)
             if type_ in STICKY:
                 self._sticky[type_] = dict(ev, replay=True)
-            if type_ not in NOISY:
+            if type_ not in NOISY and type_ not in LIVE_ONLY:
                 self._backlog.append(ev)
             if self._clients:
                 line = json.dumps(ev, ensure_ascii=False) + "\n"
                 self._clients = [c for c in self._clients if self._send(c, line)]
 
     def _write_log(self, ev: dict):
-        if self._log is None:
+        if self._log is None or ev["type"] in LIVE_ONLY:
             return
         every = SAMPLED.get(ev["type"])
         if every is not None:

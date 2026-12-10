@@ -47,7 +47,7 @@ class Transcript:
         self.on_add = None    # (Line, caption, to_me) -> None
         self.on_mark = None   # (t) -> None
         self.retention = retention_min * 60
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
 
     def add(self, text: str, who: str = "mikrofon", t: float | None = None, caption: str | None = None,
             to_me: bool = False) -> Line:
@@ -107,5 +107,15 @@ class Transcript:
 
     def dump(self, path: str | Path) -> Path:
         p = Path(path)
-        p.write_text(self.fmt(self.since(self.retention)) or "(pusto)", encoding="utf-8")
+        with self.lock:
+            p.write_text(self.fmt(self.since(self.retention)) or "(pusto)", encoding="utf-8")
         return p
+
+    def forget_since(self, cutoff: float, export: Path) -> int:
+        with self.lock:
+            # Usuń kopię przed zmianą bazy. Następny prompt zbuduje ją na nowo.
+            export.unlink(missing_ok=True)
+            self.db.execute("PRAGMA secure_delete=ON")
+            deleted = self.db.execute("DELETE FROM lines WHERE t >= ?", (cutoff,)).rowcount
+            self.db.commit()
+            return deleted

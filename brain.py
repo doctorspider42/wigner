@@ -442,15 +442,20 @@ class Session:
         self.thinking = False   # wyłączone: MAX_THINKING_TOKENS=0 + --effort low — zwięźlej, bez rozważań
 
     # --- cykl życia procesu
+    @property
+    def reasoning_effort(self) -> str | None:
+        return None if self.thinking else "low"
+
     def _cmd(self) -> list[str]:
         exe = shutil.which("claude") or "claude"
+        effort = self.reasoning_effort
         return [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--include-partial-messages", "--verbose", "--no-session-persistence",
                 "--model", self.model, "--append-system-prompt", _system(self.data_dir) + getattr(self, "extra_system", ""),
                 *claude_flags(self.data_dir),
                 *(["--mcp-config", str(mcp_config_path(self.data_dir)),
                    "--allowedTools", ",".join(f"mcp__{n}" for n in allowed_mcp())] if mcp_servers() else []),
-                *([] if self.thinking else ["--effort", "low"])]
+                *(["--effort", effort] if effort else [])]
 
     def start(self, why: str = "start"):
         self.stop()
@@ -541,14 +546,16 @@ class Session:
         threading.Thread(target=run, daemon=True, name="claude-warm").start()
 
     # --- jedna tura
-    def ask_stream(self, prompt: str, on_text: Callable[[str], None]) -> dict:
+    def ask_stream(self, prompt: str, on_text: Callable[[str], None], *, image_jpeg: str | None = None) -> dict:
         """Wysyła prompt, woła on_text(kawałek) dla każdego fragmentu tekstu. Zwraca podsumowanie tury."""
         with self.lock:
             if why := self._needs_restart():
                 self.start(why)
             self.turns += 1
             t0 = time.perf_counter()
-            self.proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": prompt}},
+            content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image_jpeg}},
+                       {"type": "text", "text": prompt}] if image_jpeg else prompt
+            self.proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}},
                                              ensure_ascii=False) + "\n")
             self.proc.stdin.flush()
             text, first, result, tools = "", None, None, []
@@ -663,6 +670,10 @@ class CodexSession:
         self.turns = 0
         self.started_at = 0.0
         self.name = None
+
+    @property
+    def reasoning_effort(self) -> str:
+        return self.effort if self.thinking else "low"
 
     # --- JSON-RPC
     def _send(self, obj: dict):
@@ -820,14 +831,17 @@ class CodexSession:
             pass
 
     # --- jedna tura
-    def ask_stream(self, prompt: str, on_text: Callable[[str], None]) -> dict:
+    def ask_stream(self, prompt: str, on_text: Callable[[str], None], *, image_jpeg: str | None = None) -> dict:
         with self.lock:
             if why := self._needs_restart():
                 self.start(why)
             self.turns += 1
             t0 = time.perf_counter()
-            res = self._request("turn/start", {"threadId": self.thread_id, "effort": self.effort if self.thinking else "low",
-                                               "input": [{"type": "text", "text": prompt}]})
+            inputs = [{"type": "text", "text": prompt}]
+            if image_jpeg:
+                inputs.append({"type": "image", "url": "data:image/jpeg;base64," + image_jpeg})
+            res = self._request("turn/start", {"threadId": self.thread_id, "effort": self.reasoning_effort,
+                                               "input": inputs})
             self.turn_id = (res.get("turn") or {}).get("id")
             text, first, status, tools, err = "", None, None, [], None
             deadline = time.monotonic() + TURN_TIMEOUT_S

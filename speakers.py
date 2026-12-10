@@ -4,8 +4,8 @@ Model rozróżnia głosy („głos 1”, „głos 2” — w kolejności pojawie
 Imiona nadaje mózg tagiem [OSOBA 2 = Józef], kiedy z rozmowy wynika, kto jest kim
 (ktoś się przedstawia, ktoś kogoś przedstawia i nowy głos zaraz mówi „siema”).
 
-Numery głosów żyją tyle, co strumień w serwerze (`epoch`). Restart serwera = nowa numeracja,
-więc imiona trzymamy per epoka (data/speakers.json) — asystent może się restartować, serwer zostaje.
+Imiona w data/speakers.json należą do numerów głosów w danej epoce. Serwer przywraca epokę
+razem z pamięcią modelu po restarcie. Jawne /reset rozpoczyna nową numerację.
 
 W transkrypcji `who` ludzkiej wypowiedzi to „głos:<epoka>:<slot>” (albo stare „mikrofon”).
 """
@@ -130,8 +130,10 @@ class Speakers:
     # --- imiona
     def _save(self):
         try:
-            self.path.write_text(json.dumps({"epochs": self.epochs, "names": self.names}, ensure_ascii=False, indent=2),
-                                 encoding="utf-8")
+            tmp = self.path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps({"epochs": self.epochs, "names": self.names}, ensure_ascii=False, indent=2),
+                           encoding="utf-8")
+            tmp.replace(self.path)
         except OSError:
             pass
 
@@ -270,10 +272,9 @@ def ask_tags(prompt: str, cwd: Path, env: dict | None = None, model: str | None 
 
 
 def ask_once(prompt: str, system: str, cwd: Path, env: dict | None = None, model: str | None = None,
-             engine: str = "claude", timeout: float = TAG_TIMEOUT_S) -> str:
-    """Jednorazowe wywołanie bez narzędzi i bez MCP (tagowanie mówców, stałe zlecenia). `engine` = „claude”
-    (`claude -p`, Haiku) albo „codex” (`codex exec`, sandbox tylko do odczytu, bez config.toml). Zwraca surową
-    odpowiedź. Brak CLI danego silnika => FileNotFoundError."""
+             engine: str = "claude", timeout: float = TAG_TIMEOUT_S, *,
+             thinking: bool = False, effort: str | None = None) -> str:
+    """Świeża sesja Claude lub Codexa, z izolacją dotychczasowych wywołań w tle. Zwraca surową odpowiedź."""
     exe = shutil.which(engine)
     if not exe:
         raise FileNotFoundError(f"brak {engine} CLI")
@@ -287,7 +288,7 @@ def ask_once(prompt: str, system: str, cwd: Path, env: dict | None = None, model
             # prompt przez stdin („-”): bez limitu długości linii poleceń Windows; odpowiedź z -o (sam tekst)
             r = subprocess.run(
                 [exe, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "-s", "read-only",
-                 "-m", model or CODEX_TAG_MODEL, "-c", 'model_reasoning_effort="low"', "--color", "never",
+                 "-m", model or CODEX_TAG_MODEL, "-c", f'model_reasoning_effort="{effort or "low"}"', "--color", "never",
                  "-o", out_path, "-"],
                 input=system + "\n\n" + prompt, capture_output=True, text=True, encoding="utf-8",
                 timeout=timeout, cwd=str(cwd), env=env, creationflags=flags)
@@ -297,12 +298,13 @@ def ask_once(prompt: str, system: str, cwd: Path, env: dict | None = None, model
         if r.returncode != 0 and not out:
             raise RuntimeError(f"codex exec: {(r.stderr or r.stdout or '').strip()[-200:]}")
         return out
-    env["MAX_THINKING_TOKENS"] = "0"
+    if not thinking:
+        env["MAX_THINKING_TOKENS"] = "0"
     r = subprocess.run(
-        [exe, "-p", prompt, "--model", model or TAG_MODEL, "--system-prompt", system, "--tools", "",
+        [exe, "-p", "--model", model or TAG_MODEL, "--system-prompt", system, "--tools", "",
          "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "project", "--no-session-persistence",
-         "--output-format", "text"],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=timeout,
+         "--output-format", "text", *(["--effort", effort] if effort else [])],
+        input=prompt, capture_output=True, text=True, encoding="utf-8", timeout=timeout,
         cwd=str(cwd), env=env, creationflags=flags)
     out = (r.stdout or "").strip()
     if r.returncode != 0 and not out:

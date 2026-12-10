@@ -64,9 +64,10 @@ def main():
         t0 = time.time() - 60
         lines = [Line(t=t0 + i * 8, text=x, who="mikrofon") for i, (_, x) in enumerate(DIALOG)]
         Transcript.human_label = staticmethod(lambda who: "człowiek")
-        order = {"task": "Zapisuj pomysły na prezenty, które padną w rozmowie.", "columns": ["Czas", "Pomysł", "Dla kogo"],
+        order = {"task": "Zapisuj pomysły na prezenty, które padną w rozmowie. Kolumny: Czas, Pomysł, Dla kogo.",
                  "file": str(out / "prezenty.csv")}
-        prompt = standing.order_prompt(order, Transcript.fmt(lines))
+        columns = standing.order_columns(order)
+        prompt = standing.order_prompt(order, Transcript.fmt(lines), columns)
         s = time.perf_counter()
         model = speakers.TAG_MODEL if a.engine == "claude" else speakers.CODEX_TAG_MODEL
         session = brain.make_session(a.engine, out, None, model=model)
@@ -76,13 +77,13 @@ def main():
                 raise RuntimeError(f"Tura zlecenia: {result['subtype']}")
         finally:
             session.stop()
-        got = standing.parse_rows(result["text"], len(order["columns"]))
+        columns, got = standing.order_output(order, result["text"], columns)
         print(f"\nzlecenie [{model}, {time.perf_counter() - s:.1f} s] → {got}")
         if got:
-            print(standing.append_rows(Path(order["file"]), order["columns"], got))
-        if not 1 <= len(got) <= 3:
+            print(standing.append_rows(Path(order["file"]), columns, got))
+        if columns != ["Czas", "Pomysł", "Dla kogo"] or not 1 <= len(got) <= 3:
             bad += 1
-            print("❌ oczekiwałem 2 pomysłów (słuchawki, kurs sushi)")
+            print("❌ oczekiwałem kolumn z polecenia i 2 pomysłów (słuchawki, kurs sushi)")
     print(f"\npliki: {out}")
     sys.exit(1 if bad else 0)
 

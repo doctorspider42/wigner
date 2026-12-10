@@ -8,7 +8,7 @@ import numpy as np
 # Indeksy z yamnet_class_map.csv. Pokrewne klasy współdzielą etykietę i blokadę dubli.
 SOUNDS = {
     "śmiech": (13, 14, 15, 16, 17, 18),
-    "gwizdanie": (35,), "chrapanie": (38,), "kichnięcie": (44,),
+    "gwizdanie": (35,), "kichnięcie": (44,),
     "burczenie w brzuchu": (52,), "beknięcie": (53,), "czkawka": (54,), "pierdnięcie": (55,),
     "pstryknięcie palcami": (57,), "klaskanie": (58, 62),
     "szczekanie": (70, 71, 73), "mruczenie": (77,), "miauczenie": (78,),

@@ -2,7 +2,7 @@
 //! rząd „Redesign · nawigacja zamiast jednej ściany”.
 
 use super::*;
-use wigner_proto::event::{Profile, SituationAction};
+use wigner_proto::event::{Profile, SituationAction, TaskKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Page {
@@ -18,6 +18,104 @@ pub enum Page {
     System,
 }
 
+pub(super) struct TaskForm {
+    kind: TaskKind,
+    id: String,
+    delete: bool,
+    name: String,
+    rule: String,
+    file: String,
+    columns: Option<String>,
+    every_min: Option<f64>,
+}
+
+struct TaskRow<'a> {
+    kind: TaskKind,
+    id: &'a str,
+    name: &'a str,
+    rule: &'a str,
+    file: &'a str,
+    columns: Option<&'a [String]>,
+    every_min: Option<f64>,
+    enabled: bool,
+    notify: Option<bool>,
+}
+
+impl TaskRow<'_> {
+    fn show(&self, ui: &mut egui::Ui, form: &mut Option<TaskForm>) -> Option<Command> {
+        let mut command = None;
+        ui.push_id((self.kind, self.id), |ui| look::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(self.name);
+                if let Some(min) = self.every_min {
+                    ui.label(format!("co {min} min"));
+                }
+                if !self.enabled { ui.label("Wstrzymane"); }
+            });
+            let editing = form.as_mut().filter(|f| f.kind == self.kind && f.id == self.id);
+            if let Some(f) = editing {
+                let mut close = false;
+                if f.delete {
+                    ui.label("Usunąć to zadanie? Dotychczasowe wpisy zostaną w pliku.");
+                    if ui.button("Usuń zadanie").clicked() {
+                        command = Some(Command::RemoveTask { kind: self.kind, id: self.id.into() });
+                        close = true;
+                    }
+                } else {
+                    ui.label("Nazwa");
+                    ui.text_edit_singleline(&mut f.name);
+                    if let Some(min) = &mut f.every_min {
+                        ui.label("Odstęp w minutach");
+                        ui.add(egui::DragValue::new(min).range(2.0..=1440.0));
+                        ui.label("Polecenie");
+                        ui.text_edit_multiline(&mut f.rule);
+                    } else {
+                        ui.label("Wzorzec zdarzenia");
+                        ui.text_edit_singleline(&mut f.rule);
+                    }
+                    ui.label("Plik docelowy");
+                    ui.text_edit_singleline(&mut f.file);
+                    if let Some(columns) = &mut f.columns {
+                        ui.label("Kolumny (każda w osobnym wierszu)");
+                        ui.text_edit_multiline(columns);
+                    }
+                    if ui.button("Zapisz").clicked() {
+                        command = Some(Command::EditTask { kind: self.kind, id: self.id.into(),
+                            name: f.name.clone(), rule: f.rule.clone(), file: f.file.clone(),
+                            columns: f.columns.as_ref().map(|cols| cols.lines().map(str::to_owned).collect()), every_min: f.every_min });
+                    }
+                }
+                if ui.button(if f.delete { "Anuluj" } else { "Zamknij edycję" }).clicked() || close {
+                    *form = None;
+                }
+            } else {
+                ui.add(egui::Label::new(self.rule).wrap());
+                ui.add(egui::Label::new(self.file).wrap().selectable(true));
+                if let Some(mut enabled) = self.notify {
+                    if ui.checkbox(&mut enabled, "Powiadomienia o nowych wpisach").changed() {
+                        command = Some(Command::SetOrderNotifications { id: self.id.into(), enabled });
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(if self.enabled { "Wstrzymaj" } else { "Wznów" }).clicked() {
+                        command = Some(Command::SetTaskEnabled { kind: self.kind, id: self.id.into(), enabled: !self.enabled });
+                    }
+                    let edit = ui.button("Edytuj").clicked();
+                    let delete = ui.button("Usuń").clicked();
+                    if edit || delete {
+                        *form = Some(TaskForm { kind: self.kind, id: self.id.into(), delete,
+                            name: self.name.into(), rule: self.rule.into(), file: self.file.into(),
+                            columns: self.columns.map(|cols| cols.join("\n")), every_min: self.every_min });
+                    }
+                });
+            }
+        }));
+        ui.add_space(6.0);
+        command
+    }
+}
+
 /// (strona, nazwa, ikona z `look::draw_icon`, podtytuł)
 const PAGES: [(Page, &str, &str, &str); 9] = [
     (Page::Assistant, "Asystent", "voice", "Mózg, głos i to, co Wigner może robić na Twoim komputerze."),
@@ -25,7 +123,7 @@ const PAGES: [(Page, &str, &str, &str); 9] = [
     (Page::Personal, "Personalizacja", "person", "Jak Wigner ma z Tobą rozmawiać. Zawsze, w Claude i w Codexie, od następnego pytania."),
     (Page::Now, "Teraz", "clock", "Chwilowy kontekst. Wigner ustawia go sam, gdy coś się zaczyna, i sam go zamyka. Tu możesz go poprawić."),
     (Page::Reminders, "Przypomnienia", "bell", "Minutniki i przypomnienia. Przeżyją restart komputera."),
-    (Page::Watchers, "Strażnicy", "ear", "Reguły zapisu słów z rozmowy do plików."),
+    (Page::Watchers, "Zadania", "ear", "Reguły zapisu zdarzeń i cykliczne zlecenia na podstawie rozmów."),
     (Page::Integrations, "Integracje", "plug", "Co jeszcze Wigner potrafi obsłużyć: światła, dom, pamięć, pliki."),
     (Page::Look, "Wygląd", "spark", "Chmura na pulpicie: styl, wielkość i kiedy jest na wierzchu. Podgląd w kuli po lewej."),
     (Page::System, "System", "sliders", "Aktualizacje i diagnostyka."),
@@ -38,7 +136,7 @@ impl Page {
             Ok("personalizacja") => Page::Personal,
             Ok("sluch") => Page::Hearing,
             Ok("teraz") => Page::Now,
-            Ok("straznicy") => Page::Watchers,
+            Ok("zadania" | "straznicy") => Page::Watchers,
             Ok("przypomnienia") => Page::Reminders,
             Ok("integracje") => Page::Integrations,
             Ok("wyglad") => Page::Look,
@@ -467,6 +565,10 @@ impl State {
         let gap = 34.0;
         if let Some(current) = self.model.mic_processing.filter(|_| self.model.devices_switchable && self.model.connected.is_some()) {
             look::section(ui, "mikrofon");
+            let mut listening = self.model.listening.unwrap_or(true);
+            if self.model.listening.is_some() && ui.add_enabled(!self.listening_change, egui::Checkbox::new(&mut listening, "Nasłuchuj")).changed() {
+                self.set_listening(listening);
+            }
             if self.mic_draft.is_some_and(|(value, sent)| value == current || sent.elapsed().as_secs() >= 2) {
                 self.mic_draft = None;
             }
@@ -493,7 +595,9 @@ impl State {
             if self.studio.as_ref().and_then(|s| s.as_ref().ok()).is_some_and(|s| s.device != device) {
                 self.studio = None;
             }
-            if self.model.muted {
+            if !listening || self.listening_change {
+                self.studio = None;
+            } else if self.model.muted {
                 self.studio = None;
                 ui.colored_label(look::DIM, "Mikrofon wyciszony");
             } else if self.model.connected.is_some_and(|addr| addr.ip().is_loopback()) {
@@ -508,6 +612,72 @@ impl State {
                     Ok(()) => self.mic_draft = Some((draft, Instant::now())),
                     Err(msg) => { self.cmd_status = Some((now_unix(), Err(msg))); }
                 }
+            }
+            ui.add_space(gap);
+        }
+        if let Some(current) = self.model.transcript_privacy.clone() {
+            look::section(ui, "ochrona transkrypcji");
+            if current.0 {
+                ui.colored_label(look::GREEN, format!("Ochrona włączona · ostatnie {} s", current.2));
+            } else {
+                ui.colored_label(look::DIM, "Ochrona wyłączona");
+            }
+            let mut draft = self.privacy_draft.take().unwrap_or_else(|| current.clone());
+            ui.checkbox(&mut draft.0, "Włącz kasowanie na hasło");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Hasło");
+                ui.add(egui::TextEdit::singleline(&mut draft.1).desired_width(280.0).hint_text("Słowo lub całe zdanie"));
+                ui.label("Kasuj ostatnie");
+                ui.add(egui::DragValue::new(&mut draft.2).range(1..=300).suffix(" s"));
+            });
+            ui.colored_label(look::DIM, "Powiedz całe hasło przed kolejnym poleceniem do Wignera.");
+            let has_phrase = !draft.1.trim().is_empty();
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(draft != current && (!draft.0 || has_phrase), egui::Button::new("Zapisz")).clicked() {
+                    if let Err(msg) = self.commander.send(&Command::SetTranscriptPrivacy {
+                        enabled: draft.0, word: draft.1.trim().into(), seconds: draft.2,
+                    }) {
+                        self.cmd_status = Some((now_unix(), Err(msg)));
+                    }
+                }
+                if ui.add_enabled(has_phrase && self.model.listening != Some(false) && !self.model.muted,
+                                  egui::Button::new("Przetestuj hasło")).clicked() {
+                    if let Err(msg) = self.commander.send(&Command::TestTranscriptPrivacy { word: draft.1.trim().into() }) {
+                        self.cmd_status = Some((now_unix(), Err(msg)));
+                    }
+                }
+            });
+            if let Some(result) = self.model.privacy_test.as_deref() {
+                let (message, color) = match result {
+                    "listening" => ("Próba trwa. Powiedz całe hasło.", look::ACCENT),
+                    "matched" => ("Próba zaliczona. Historia zachowana.", look::GREEN),
+                    "timeout" => ("Próba zakończona bez dopasowania.", look::AMBER),
+                    _ => ("", look::DIM),
+                };
+                ui.colored_label(color, message);
+                if let Some((text, partial)) = &self.model.privacy_test_preview {
+                    if text.is_empty() {
+                        ui.colored_label(look::DIM, "Whisper nie rozpoznał tekstu w ostatniej wypowiedzi.");
+                    } else {
+                        ui.colored_label(look::DIM, if *partial { "Whisper · wynik wstępny" } else { "Whisper · ostatnia wypowiedź" });
+                        ui.label(text);
+                    }
+                } else if result == "listening" {
+                    ui.colored_label(look::DIM, if self.model.vad { "Słyszę mowę…" } else { "Czekam na rozpoznany tekst…" });
+                }
+            }
+            if let Some((at, outcome)) = self.model.last_transcript_erase {
+                let (title, color) = transcript_feedback(outcome);
+                let at = chrono::DateTime::from_timestamp(at as i64, 0)
+                    .map(|date| date.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+                    .unwrap_or_default();
+                ui.colored_label(color, format!("{title} · {at}"));
+                if let TranscriptEraseOutcome::Done { seconds, deleted } = outcome {
+                    ui.label(format!("Zakres: ostatnie {seconds} s · usunięte wpisy: {deleted}"));
+                }
+            }
+            if draft != current {
+                self.privacy_draft = Some(draft);
             }
             ui.add_space(gap);
         }
@@ -556,6 +726,24 @@ impl State {
         ui.add_space(gap);
 
         // ---------------- głos
+        look::section(ui, "wyjście głosowe");
+        let current = self.model.current_output;
+        let mut picked = current;
+        let default = "Domyślne urządzenie systemowe";
+        ui.add_enabled_ui(self.model.connected.is_some(), |ui| {
+            let label = self.model.outputs.iter().find(|d| Some(d.index) == current)
+                .map_or(default, |d| d.name.as_str());
+            egui::ComboBox::from_id_salt("voice_output").selected_text(label).show_ui(ui, |ui| {
+                ui.selectable_value(&mut picked, None, default);
+                for d in &self.model.outputs {
+                    ui.selectable_value(&mut picked, Some(d.index), &d.name);
+                }
+            });
+        });
+        if picked != current {
+            self.send(Command::SetOutputDevice { index: picked }, "zmień wyjście głosowe");
+        }
+        ui.add_space(gap);
         match self.model.voice.clone() {
             Some(v) if v.available => {
                 let cur = v.voice.clone().unwrap_or_default();
@@ -1131,29 +1319,32 @@ impl State {
             return;
         }
         let Some(items) = &self.model.watchers else {
-            ui.label("Czekam na listę strażników.");
+            ui.label("Czekam na listę zadań.");
             return;
         };
-        if items.is_empty() {
-            ui.label("Nie masz jeszcze strażników. Powiedz Wignerowi, jakie słowa ma zapisywać i do którego pliku.");
+        let mut action = None;
+        look::section(ui, "Zadania zdarzeniowe");
+        if items.is_empty() { ui.label("Brak zadań zdarzeniowych."); }
+        for w in items {
+            let row = TaskRow { kind: TaskKind::Watcher, id: &w.id, name: &w.name, rule: &w.pattern,
+                file: &w.file, columns: Some(&w.columns), enabled: w.enabled, notify: None, every_min: None };
+            action = row.show(ui, &mut self.task_form).or(action);
         }
-        let mut change = None;
-        for watcher in items {
-            ui.push_id(&watcher.id, |ui| {
-                look::card().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let mut enabled = watcher.enabled;
-                    if ui.checkbox(&mut enabled, &watcher.name).changed() {
-                        change = Some((watcher.id.clone(), enabled));
-                    }
-                    ui.label(egui::RichText::new(&watcher.pattern).monospace());
-                    ui.add(egui::Label::new(&watcher.file).wrap().selectable(true));
-                });
-            });
-            ui.add_space(6.0);
+        ui.add_space(12.0);
+        look::section(ui, "Zadania cykliczne");
+        if self.model.standing_orders.is_empty() { ui.label("Brak zadań cyklicznych."); }
+        for o in &self.model.standing_orders {
+            let row = TaskRow { kind: TaskKind::Order, id: &o.id, name: &o.name, rule: &o.task,
+                file: &o.file, columns: None, enabled: o.enabled, notify: Some(o.notify), every_min: Some(o.every_min) };
+            action = row.show(ui, &mut self.task_form).or(action);
         }
-        if let Some((id, enabled)) = change {
-            self.send(Command::SetWatcherEnabled { id, enabled }, "stan strażnika");
+        if let Some(command) = action {
+            self.send(command, "zmiana zadania");
+        }
+        if let Some((t, msg)) = &self.model.last_error {
+            if now_unix() - t < 30.0 && ["edit_task", "remove_task", "set_task_enabled", "set_order_notifications"].iter().any(|c| msg.contains(c)) {
+                ui.colored_label(look::AMBER, msg);
+            }
         }
     }
 
