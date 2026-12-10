@@ -40,7 +40,7 @@
       "repo": "CohereLabs/cohere-transcribe-2.0-nano",
       "weights": "model.safetensors",
       "size_gb": 0.9,
-      "vram_gb": 1.2,
+      "vram_gb": 1.0,
       "license": "Apache 2.0",
       "note": "Lekki i bardzo szybki (WER ~5%). 450M parametrów."
     },

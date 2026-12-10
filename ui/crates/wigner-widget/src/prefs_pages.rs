@@ -404,7 +404,12 @@ impl State {
         };
         if let Some(sw) = &asr.switching {
             let name = asr.models.iter().find(|m| &m.id == sw).map(|m| m.name.as_str()).unwrap_or(sw);
-            look::dot_chip(ui, &format!("ładuję {name}…"), true, look::VIOLET, false);
+            let text = match asr.warming {
+                // stary silnik dalej słucha — nowy przejmie po rozgrzewce
+                Some([done, total]) => format!("rozgrzewam {name} {done}/{total}"),
+                None => format!("ładuję {name}…"),
+            };
+            look::dot_chip(ui, &text, true, look::VIOLET, false);
             ui.add_space(10.0);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
         } else if let Some([done, total]) = asr.warming {
@@ -423,6 +428,7 @@ impl State {
             installed: m.installed,
             active: m.active,
             progress: asr.busy.as_ref().filter(|b| b.id == m.id).map(|b| (b.frac, b.done_gb, b.total_gb)),
+            vram_short: m.vram_short,
         }).collect();
         if asr.busy.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));

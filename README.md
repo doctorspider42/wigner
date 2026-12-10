@@ -193,7 +193,7 @@ Model, który zamienia mowę na tekst, to zwykłe ustawienie, a nie zmiana w kod
 | model | pobranie | VRAM | dla kogo |
 |---|---|---|---|
 | ⭐ **Cohere Transcribe 2.0** (2B, Apache 2.0) | 4,3 GB + silnik 4,6 GB | ~4,5 GB | najcelniejszy po polsku, nie zmyśla w ciszy |
-| Cohere Transcribe 2.0 nano (450M) | 0,9 GB + silnik | ~1,2 GB | słabsze GPU, obok bramki bez ścisku |
+| Cohere Transcribe 2.0 nano (450M) | 0,9 GB + silnik | ~1 GB | słabsze GPU, obok bramki bez ścisku |
 | Whisper large-v3-turbo | 1,6 GB | ~1 GB | domyślny, szybki, lepiej łapie obce nazwy |
 | Whisper large-v3 | 3,1 GB | ~2 GB | dokładniejszy Whisper |
 
@@ -208,10 +208,10 @@ Model, który zamienia mowę na tekst, to zwykłe ustawienie, a nie zmiana w kod
 
 Jak to jest poskładane:
 - **[asr_models.json](asr_models.json)** to lista modeli: id, silnik, repo na Hugging Face, rozmiar, VRAM, licencja, opis. Nowy model = nowy wpis.
-- **[asr.py](asr.py)** to wspólny interfejs (`Engine.segments(audio)`), instalacja i usuwanie. Whisper chodzi w procesie asystenta (faster-whisper). Cohere potrzebuje torcha z CUDA i świeżego transformers, więc ma własny venv `.venv-asr` (na Pythonie od uv, bo torch z pipa na Pythonie z Condy pada na DLL-ach) i serwer [asr_server.py](asr_server.py) na `127.0.0.1:47803`. Asystent sam go odpala i zamyka, a przy powrocie na Whispera zwalnia VRAM.
+- **[asr.py](asr.py)** to wspólny interfejs (`Engine.segments(audio)`), instalacja i usuwanie. Whisper chodzi w procesie asystenta (faster-whisper). Cohere potrzebuje torcha z CUDA i świeżego transformers, więc ma własny venv `.venv-asr` (na Pythonie od uv, bo torch z pipa na Pythonie z Condy pada na DLL-ach) i serwer [asr_server.py](asr_server.py) (pierwszy wolny port od `127.0.0.1:47803`). Asystent sam go odpala i zamyka, a przy powrocie na Whispera albo wyłączeniu słuchu zwalnia VRAM. Serwer pilnuje procesu asystenta (`--parent`) i kończy się razem z nim, więc po wywrotce nie zostaje sierota trzymająca kartę.
 - **Szybkość Cohere:** zwykłe `generate()` daje ~2,5 s na 10-sekundowe zdanie (narzut Pythona w dekoderze). Statyczny cache + `torch.compile` (`triton-windows`) i dopełnianie audio do kubełków po 5 s dają **0,43–0,47 s** na 8–12 s prawdziwej mowy z mikrofonu Wignera (RTX 2070; Whisper turbo na tych samych nagraniach: 0,35–0,46 s). Cała robota na GPU idzie jednym wątkiem serwera: skompilowany graf jest związany z wątkiem, który go nagrał, a wątek na żądanie HTTP dawał 1,5 s zamiast 0,45 s.
-- **Rozgrzewka w tle:** model słucha od razu po wczytaniu wag (~25 s od kliknięcia), najpierw bez kompilacji (~1,7 s na zdanie na nano). Kubełki 5–35 s kompilują się po jednym, gdy przez 5 s nikt nic nie mówi; zdania mają pierwszeństwo, ale zdanie, które trafi w trwającą kompilację, czeka na jej koniec (do ~25 s za pierwszym razem). W **Preferencje → Słuch** widać wtedy `rozgrzewam 3/7`. Skompilowane grafy lądują w `.venv-asr/compile-cache` zamiast w `%TEMP%`, więc kolejny start jest krótszy: na nano cała rozgrzewka 90 → 66 s, najdłuższy kubełek 28 → 12 s. Resztę czasu zjada śledzenie dynamo i nagrywanie grafów CUDA, których cache nie przechowuje. Osobny wątek bez kompilacji obok rozgrzewki odpadł w testach: bił się z inductorem o GIL i stan `generate()` (zdania po 10–45 s, wywrotki dynamo).
-- **VRAM:** 2B w fp16 to ~4,5 GB. Na 8-gigowym RTX 2070 z działającą bramką basal i diaryzacją (~5 GB) się nie mieści i wylewa do pamięci współdzielonej (zdania po kilka–kilkanaście sekund). Tam lepiej nano albo Whisper.
+- **Rozgrzewka obok, nie zamiast:** skompilowany silnik rozgrzewa kubełki 5–35 s w drugim procesie, a stary dalej słucha. Przy zmianie z Whispera na Cohere słucha Whisper; przy starcie od razu na Cohere słucha tymczasowy serwer bez kompilacji (~1,7 s na zdanie na nano). Podmiana następuje dopiero, gdy wszystkie kubełki są gotowe, więc żadne zdanie nie trafia w trwającą kompilację. W **Preferencje → Słuch** widać wtedy `rozgrzewam nano 3/7`. Skompilowane grafy lądują w `.venv-asr/compile-cache`, więc kolejny start jest krótszy (na nano 90 → 66 s), ale resztę czasu zjada śledzenie dynamo i nagrywanie grafów CUDA, których cache nie przechowuje. Odpadły: wątek bez kompilacji w tym samym procesie (bił się z inductorem o GIL i stan `generate()`, zdania po 10–45 s) i Whisper na CPU jako zastępca (17 s na zdanie).
+- **VRAM:** przed każdym wczytaniem asystent sprawdza wolną pamięć karty (`nvidia-smi`). Gdy dwie kopie się nie zmieszczą, stary silnik idzie w odstawkę i nowy rozgrzewa się w przerwach między zdaniami (wtedy zdanie trafiające w kompilację czeka). Gdy model nie zmieści się nawet po zwolnieniu obecnego, Słuch pokazuje żółty trójkąt z brakującymi GB i nie da go wybrać, a zapisany w ustawieniach model, który nie wchodzi, przy starcie zastępuje Whisper z komunikatem. Bez cichego wylewania do pamięci współdzielonej Windowsa, przy którym zdania trwały kilka–kilkanaście sekund. 2B w fp16 to ~4,5 GB, więc na 8-gigowym RTX 2070 obok bramki basal i diaryzacji wchodzi tylko nano (~1 GB).
 - **Bez „yyy”:** przełącznik w Preferencje → Słuch włącza tryb `clean` Cohere (wycina wtrącenia i powtórzenia).
 - Cohere nie zwraca czasów słów ani `no_speech_prob`, więc dopasowanie odgłosów do słów i podział długiej wypowiedzi między mówców są przy nim grubsze.
 
@@ -260,7 +260,9 @@ Czasem gadać się nie da (dziecko śpi, open space, call), a czasem chcesz zoba
 - Twoje zdania po prawej (szare = powiedziane, z ikonką mikrofonu i imieniem z diaryzacji; niebieskie = napisane), Wigner po lewej w ramce. Trzy bursztynowe kropki = myśli, odpowiedź rośnie zdanie po zdaniu. Po przerwie > 15 min stoi separator z godziną.
 - **Tylko rozmowa z Wignerem.** W wątku są zdania z jego imieniem, napisane w czacie i te, na które naprawdę odpowiedział albo coś zrobił. Przepuszczone przez bramkę, ale przemilczane przez mózg ([CISZA]), zostają gadaniem w pokoju. Ikonka 👥 w nagłówku odsłania resztę (zwinięte pigułki do rozwinięcia). Asystent filtruje już w bazie (kolumna `to_me`), więc doczytywanie nie przewala gadania pod nosem.
 - **Pisanie:** `Enter` wysyła, `Shift+Enter` to nowa linia. Tekst idzie do mózgu **bez bramki**, jak „Wigner, …”, a mózg widzi go jako `CZŁOWIEK (napisał w czacie)`. Szybkie komendy („zgaś światło”) działają tak samo jak głosem.
-- **🔊 / 🔇** obok pola to ten sam przełącznik co „Odpowiadaj głosem” w trayu: wyłączony = odpowiedź tylko na ekranie.
+- **Mikrofon** uruchamia dyktowanie do pola wiadomości. Whisper dopisuje krótkie fragmenty podczas mówienia. Kliknij stop, popraw tekst i wyślij go Enterem.
+- **🔊 / 🔇** obok imienia Wignera to ten sam przełącznik co „Odpowiadaj głosem” w trayu: wyłączony = odpowiedź tylko na ekranie.
+- **Ikona mikrofonu** obok głośnika w nagłówku czatu albo **Nasłuchuj** w trayu i w **Preferencje → Asystent → Mikrofon**. Wyłączenie zamyka wejście audio, zwalnia Whispera i wstrzymuje bramkę, w tym jej rozgrzewanie. Przy lokalnej bramce w Ollamie zwalnia też jej model. Nadal można pisać w czacie. Ustawienie przeżywa restart, a powrót do nasłuchu wymaga ponownego załadowania Whispera.
 
 Zaznacz fragment wiadomości myszą albo kliknij słowo dwukrotnie. Prawy klik → **Kopiuj** lub **Ctrl+C** skopiuje zaznaczony tekst.
 
@@ -648,6 +650,8 @@ Mózg (Claude albo Codex) dostaje **własny serwer narzędzi** [pc_tools.py](pc_
 | **`office`** | **Excel i Word bez okna i bez focusu**: czytanie, wpisywanie (z formułami), czyszczenie, nowe arkusze i pliki, zamiana tekstu w Wordzie. Szczegóły niżej ⬇️ |
 | **`powershell`** | **dowolne polecenie**, gdy nie ma gotowego narzędzia |
 
+W zadaniach cyklicznych opcja **Powiadomienia o nowych wpisach** włącza dymek Windows po każdym zapisanym wierszu. Możesz też poprosić Wignera o zmianę tej opcji dla istniejącego zlecenia.
+
 **Bezpiecznik jest w prompcie, nie w kodzie:** przed rzeczami nieodwracalnymi (wyłączenie / uśpienie / restart, zamknięcie programu, kasowanie, zmiany w systemie) asystent **pyta głosem** („Na pewno wyłączyć komputer?”) i wykonuje dopiero po „tak”. Tryb rozmowy łapie odpowiedź bez imienia. Test: „wyłącz komputer” → pytanie i zero wywołań narzędzi; „nie” → „Spokojnie, nic nie wyłączam.”
 
 Odpowiedź zaczyna się od krótkiego „Już sprawdzam.” (pierwsze słowo ~0,8 s), a narzędzie działa w tle; cała tura z narzędziem trwa ~4–5 s. Każde wywołanie trafia do logu sesji (`tool_call` / `tool_result`) i do `data/logs/tools.jsonl`. Claude dostaje serwer przez `--mcp-config`. Codex przez `mcp_servers`, a jego prośby o zgodę akceptujemy **tylko dla serwera `pc`** (własny shell Codexa dalej jest zablokowany). Ręczny test narzędzia:
@@ -706,6 +710,8 @@ Bramka basala słusznie uznaje „kurwa mać” za zdanie nie do asystenta, wię
 
 Mózg sam wybiera narzędzie i zapisuje je w `data/watchers.json` / `data/orders.json`. Asystent przeładowuje je po zmianie pliku, bez restartu. Wiersze trafiają do **.xlsx** (przez `office`, w tle, także do skoroszytu otwartego u ciebie, pod ostatnim zajętym wierszem), **.csv** albo **.txt**. Zapisy idą przez jeden wątek z kolejką: kilka przekleństw z jednego zdania to jedno otwarcie pliku, a Excel z otwartym oknem dialogowym dostaje ponowną próbę za 20 s. Zestaw `@wulgaryzmy` łapie rdzenie z odmianami i przedrostkami („zajebisty”, „spierdalaj”, „chujowym”), ale nie „duplikat”, „principal” ani „Kurdystan”. Tekst od `=`/`-` nie zamienia się w formułę.
 
+W zadaniu cyklicznym układ raportu możesz wpisać w treści polecenia. Do **.txt** i **.md** model przygotowuje blok tekstu. Do **.csv** i **.xlsx** dobiera kolumny przy pierwszym zapisie nowego raportu, a kolejne wpisy trzymają układ tabeli. Żeby zacząć raport z innym układem, wskaż nowy plik.
+
 Test bez asystenta: `python tools/test_standing.py` (zdania-pułapki + prawdziwe zlecenie na Haiku: z rozmowy o urodzinach wyciąga „słuchawki do biegania” i „kurs sushi” dla Marka w ~5 s).
 
 ### 👀 Co mam na ekranie?
@@ -724,6 +730,10 @@ Test bez asystenta: `python tools/test_standing.py` (zdania-pułapki + prawdziwe
 ```powershell
 .venv\Scripts\python pc_tools.py call office '{"app": "excel", "action": "read", "file": "budzet.xlsx"}'
 ```
+
+### Kasowanie transkrypcji na hasło
+
+W **Preferencje → Asystent → Ochrona transkrypcji** wpisz słowo lub całe zdanie i wybierz, ile ostatnich sekund usunąć. **Przetestuj hasło** przez 20 sekund pokazuje na żywo tekst rozpoznany przez Whispera. Liczy się kolejność słów, a wielkość liter i interpunkcja są pomijane. Podgląd jest tylko w ustawieniach, a próba zachowuje historię. Po zapisaniu włączonej opcji wypowiedz hasło w jednej wypowiedzi przed kolejnym poleceniem. Wigner pomija wypowiedź zawierającą hasło, usuwa zakres z bieżącej historii i jej eksportu oraz zaczyna nową sesję modelu. Następne polecenie działa od razu. Kasowanie dotyczy historii Wignera. Dane już wysłane do modelu, zapisane w osobnych raportach lub logach sprzed kasowania pozostają tam.
 
 ### Lokalne skille Wignera
 

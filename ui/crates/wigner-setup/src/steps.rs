@@ -326,6 +326,7 @@ pub fn asr_rows(root: &Path) -> Vec<crate::asr_picker::Row> {
             installed: have && engine_ok,
             active: false,
             progress: None,
+            vram_short: None,   // instalator ostrzega o VRAM osobnym chipem (Wigner jeszcze nie zajmuje karty)
         }
     }).collect()
 }

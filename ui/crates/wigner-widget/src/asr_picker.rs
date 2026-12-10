@@ -24,6 +24,8 @@ pub struct Row {
     pub active: bool,
     /// (ułamek, pobrane GB, razem GB), gdy właśnie się pobiera
     pub progress: Option<(f32, f32, f32)>,
+    /// Brakujące GB wolnego VRAM — wtedy zamiast „Użyj” jest ostrzeżenie (bez cichego wylewania do RAM-u)
+    pub vram_short: Option<f32>,
 }
 
 /// Jak lista się zachowuje.
@@ -173,6 +175,12 @@ pub fn list(ui: &mut Ui, rows: &[Row], mode: Mode, checked: &[String]) -> Option
         if r.recommended {
             icon(&p, pos2(ix, cy), 15.0, "star", GREEN);
             ui.interact(Rect::from_center_size(pos2(ix, cy), vec2(18.0, 18.0)), ui.scope_id().with(("rec", i)), Sense::hover()).on_hover_text("polecany po polsku");
+            ix += 22.0;
+        }
+        if let (Some(short), false) = (r.vram_short, on) {
+            icon(&p, pos2(ix, cy), 15.0, "warn", AMBER);
+            ui.interact(Rect::from_center_size(pos2(ix, cy), vec2(18.0, 18.0)), ui.scope_id().with(("vram", i)), Sense::hover())
+                .on_hover_text(format!("Za mało wolnej pamięci karty: brakuje ~{} GB.\nZwolnij GPU albo wybierz mniejszy model.", gb(short)));
         }
         if !r.note.is_empty() {
             ui.interact(Rect::from_min_size(pos2(x, cy - 10.0), vec2(gw, 20.0)), ui.scope_id().with(("note", i)), Sense::hover())
@@ -203,7 +211,11 @@ pub fn list(ui: &mut Ui, rows: &[Row], mode: Mode, checked: &[String]) -> Option
                 } else if r.installed {
                     if !on {
                         action(ui, "trash", "Usuń", RED, false, Action::Remove(r.id.clone()));
-                        action(ui, "check", "Użyj", TEXT, true, Action::Use(r.id.clone()));
+                        if r.vram_short.is_none() {
+                            action(ui, "check", "Użyj", TEXT, true, Action::Use(r.id.clone()));
+                        } else {
+                            ax -= 44.0;   // puste miejsce po „Użyj” — ostrzeżenie jest przy nazwie
+                        }
                     }
                 } else {
                     action(ui, "down", "Pobierz", ACCENT, false, Action::Get(r.id.clone()));

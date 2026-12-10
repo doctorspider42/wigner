@@ -69,8 +69,6 @@ class GpuThread:
                 f.set_result(fn(*args))
             except BaseException as e:
                 f.set_exception(e)
-            if not prio:
-                self.last = time.monotonic()
 
 
 class Model:
@@ -182,18 +180,46 @@ class Model:
             raise RuntimeError("brak załadowanego modelu")
         t = time.perf_counter()
         text, lp = self._run(y, lang, mode, static)
+        self.gpu.last = time.monotonic()   # cisza liczy się od końca zdania, nie od początku
         return {"text": text, "lp": round(lp, 3), "ms": round((time.perf_counter() - t) * 1000), "fast": static}
 
     def health(self) -> dict:
-        return {"ready": self.model is not None, "repo": self.repo, "device": self.device, "compiled": self.compiled,
+        vram = None
+        if self.device == "cuda":
+            import torch
+            vram = round(torch.cuda.memory_reserved() / 2**30, 2)
+        return {"ready": self.model is not None, "repo": self.repo, "device": self.device, "compiled": self.compiled, "vram_gb": vram,
                 "warming": self.warming, "warm": len(self.warm), "warm_total": len(WARM_ORDER) if self.compiled else 0}
+
+
+def watch_parent(pid: int):
+    """Sierota trzymałaby VRAM do restartu komputera — wychodzimy, gdy asystent zniknie (też po kill -9)."""
+    if sys.platform == "win32":
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x00100000, False, pid)   # SYNCHRONIZE
+        if not h:
+            os._exit(0)
+        k.WaitForSingleObject(h, 0xFFFFFFFF)
+    else:
+        while True:
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                break
+            time.sleep(2)
+    log(f"asystent (pid {pid}) zniknął — kończę")
+    os._exit(0)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=47803)
     ap.add_argument("--no-compile", action="store_true")
+    ap.add_argument("--parent", type=int, default=0, help="PID asystenta — gdy padnie, serwer kończy się razem z nim")
     a = ap.parse_args()
+    if a.parent:
+        threading.Thread(target=watch_parent, args=(a.parent,), daemon=True, name="parent").start()
     M = Model()
 
     class H(BaseHTTPRequestHandler):
@@ -239,7 +265,7 @@ def main():
                 self.reply(500, {"error": str(e)})
 
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), H)
-    log(f"asr_server na 127.0.0.1:{a.port}")
+    log(f"asr_server na 127.0.0.1:{a.port}" + (" (bez kompilacji)" if a.no_compile else ""))
     srv.serve_forever()
 
 

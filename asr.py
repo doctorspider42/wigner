@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -32,8 +33,7 @@ import numpy as np
 ROOT = Path(__file__).parent
 MANIFEST = ROOT / "asr_models.json"
 SR = 16000
-SERVER_PORT = 47803
-SERVER_URL = f"http://127.0.0.1:{SERVER_PORT}"
+SERVER_PORT = 47803   # pierwszy próbowany port serwera Cohere; każdy silnik ma własny proces i port
 NO_WINDOW = 0x0800_0000 if sys.platform == "win32" else 0
 
 
@@ -109,10 +109,61 @@ def engine_installed(engine: str) -> bool:
     return engine_python(engine).is_file() and engine_marker(engine).is_file()
 
 
+VRAM_MARGIN_GB = 0.2   # zapas na bufory CUDA i skoki przy kompilacji
+_gpu_cache: tuple[float, float | None] = (0.0, None)
+
+
+def gpu_free_gb() -> float | None:
+    """Wolny VRAM całej karty (wszystkie procesy) z nvidia-smi; None bez karty NVIDIA.
+    Na Windows (WDDM) przepełniona karta nie zgłasza błędu, tylko po cichu wylewa się do RAM-u
+    i model zwalnia kilkanaście razy, więc pilnujemy tego sami przed ładowaniem."""
+    global _gpu_cache
+    if time.time() - _gpu_cache[0] < 2.0:
+        return _gpu_cache[1]
+    free = None
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=5, creationflags=NO_WINDOW)
+        if r.returncode == 0 and r.stdout.strip():
+            free = int(r.stdout.split()[0]) / 1024
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
+    _gpu_cache = (time.time(), free)
+    return free
+
+
+def switch_plan(m: dict, active: dict | None = None, free: float | None = None) -> tuple[str, float | None]:
+    """Jak przejść na `m` przy tym, co już siedzi na karcie:
+    parallel   — nowy rozgrzewa się obok (przy starcie: obok tymczasowego serwera bez kompilacji),
+                 słuchacz działa do podmiany i żadne zdanie nie czeka na kompilację;
+    sequential — starczy dopiero po zwolnieniu starego: nowy słucha od razu bez kompilacji
+                 i rozgrzewa się w przerwach między zdaniami (zdanie w trakcie kompilacji czeka);
+    blocked    — nie wejdzie nawet po zwolnieniu starego; drugi element to brakujące GB."""
+    free = gpu_free_gb() if free is None else free
+    if free is None or (active and active["id"] == m["id"]):
+        return "parallel", None
+    need = m["vram_gb"] + VRAM_MARGIN_GB
+    twin = m["vram_gb"] if (active is None and m["engine"] == "cohere") else 0.0
+    if free >= need + twin:
+        return "parallel", None
+    freed = active["vram_gb"] if active else 0.0
+    if free + freed >= need:
+        return "sequential", None
+    return "blocked", max(0.1, math.ceil((need - free - freed) * 10) / 10)
+
+
+def vram_short(m: dict, active: dict | None = None, free: float | None = None) -> float | None:
+    """Ile GB brakuje, żeby `m` w ogóle wstał (None = wejdzie, choćby po zwolnieniu obecnego)."""
+    how, short = switch_plan(m, active, free)
+    return short if how == "blocked" else None
+
+
 def status(active: str | None = None) -> list[dict]:
     """Stan każdego modelu do UI."""
     man = manifest()
     out = []
+    act = next((x for x in man["models"] if x["id"] == active), None)
+    free = gpu_free_gb()
     for m in man["models"]:
         inst = model_installed(m)
         out.append({
@@ -122,6 +173,8 @@ def status(active: str | None = None) -> list[dict]:
             "engine_gb": 0.0 if engine_installed(m["engine"]) else man["engines"][m["engine"]]["size_gb"],
             "disk_gb": round(dir_gb(repo_dir(m["repo"])), 2) if inst else 0.0,
             "active": m["id"] == active,
+            "vram_short": vram_short(m, act, free),
+            "vram_free": round(free, 1) if free is not None else None,
         })
     return out
 
@@ -325,43 +378,67 @@ class WhisperEngine(Engine):
         self.model = None
 
 
-class CohereEngine(Engine):
-    """Klient asr_server.py (osobny proces w .venv-asr). Serwer trzyma jeden model na GPU."""
+def _free_port() -> int:
+    import socket
+    for port in range(SERVER_PORT, SERVER_PORT + 20):
+        with socket.socket() as sk:
+            try:
+                sk.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    with socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0))
+        return sk.getsockname()[1]
 
-    def __init__(self, m: dict, device="auto", log=print, clean=False):
+
+class CohereEngine(Engine):
+    """Klient asr_server.py (osobny proces w .venv-asr, własny port). Każdy silnik ma swój proces:
+    przy przełączaniu nowy rozgrzewa się obok, a stary słucha do chwili podmiany.
+    `compile_=False` to serwer tymczasowy — od razu 1–2 s na zdanie, bez kompilacji, która blokuje GPU."""
+
+    def __init__(self, m: dict, device="auto", log=print, clean=False, compile_=True):
         import httpx
         self.id, self.name, self.repo = m["id"], m["name"], m["repo"]
         self.clean = clean
+        self.compiled = compile_
         self.http = httpx.Client(timeout=httpx.Timeout(60.0, connect=2.0))
-        self.proc = None
-        if not self._health():
-            py = engine_python("cohere")
-            if not py.is_file():
-                raise RuntimeError("silnik Cohere nie jest zainstalowany (.venv-asr) — pobierz model w ustawieniach")
-            logs = ROOT / "data"
-            logs.mkdir(exist_ok=True)
-            # skompilowane grafy trzymamy obok silnika, nie w %TEMP% (sprzątanie dysku by je zjadło):
-            # kolejny start nie kompiluje od zera, a usunięcie silnika czyści je razem z venvem
-            cache = py.parent.parent / "compile-cache"
-            env = dict(os.environ, PYTHONIOENCODING="utf-8", TQDM_DISABLE="1",
-                       TORCHINDUCTOR_CACHE_DIR=str(cache / "inductor"), TRITON_CACHE_DIR=str(cache / "triton"))
-            self.proc = subprocess.Popen([str(py), str(ROOT / "asr_server.py"), "--port", str(SERVER_PORT)], cwd=ROOT, env=env,
-                                         stdout=open(logs / "asr_server.log", "ab"), stderr=subprocess.STDOUT,
-                                         stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        py = engine_python("cohere")
+        if not py.is_file():
+            raise RuntimeError("silnik Cohere nie jest zainstalowany (.venv-asr) — pobierz model w ustawieniach")
+        logs = ROOT / "data"
+        logs.mkdir(exist_ok=True)
+        # skompilowane grafy trzymamy obok silnika, nie w %TEMP% (sprzątanie dysku by je zjadło):
+        # kolejny start nie kompiluje od zera, a usunięcie silnika czyści je razem z venvem
+        cache = py.parent.parent / "compile-cache"
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", TQDM_DISABLE="1",
+                   TORCHINDUCTOR_CACHE_DIR=str(cache / "inductor"), TRITON_CACHE_DIR=str(cache / "triton"))
+        port = _free_port()
+        self.url = f"http://127.0.0.1:{port}"
+        cmd = [str(py), str(ROOT / "asr_server.py"), "--port", str(port), "--parent", str(os.getpid())]
+        if not compile_:
+            cmd.append("--no-compile")
+        self.proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=open(logs / "asr_server.log", "ab"),
+                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        try:
             t0 = time.time()
             while not self._health():
                 if self.proc.poll() is not None:
                     raise RuntimeError(f"asr_server.py padł przy starcie (kod {self.proc.returncode}) — patrz data/asr_server.log")
-                if time.time() - t0 > 120:
-                    raise RuntimeError("asr_server.py nie wstał w 2 min")
+                if time.time() - t0 > 180:
+                    raise RuntimeError("asr_server.py nie wstał w 3 min")
                 time.sleep(0.5)
-        t0 = time.perf_counter()
-        r = self.http.post(f"{SERVER_URL}/load", json={"repo": self.repo, "device": device}, timeout=900)
-        if r.status_code != 200:
-            raise RuntimeError(f"Cohere nie wstał: {r.text[:200]}")
+            t0 = time.perf_counter()
+            r = self.http.post(f"{self.url}/load", json={"repo": self.repo, "device": device}, timeout=900)
+            if r.status_code != 200:
+                raise RuntimeError(f"Cohere nie wstał: {r.text[:200]}")
+        except BaseException:
+            self.close()
+            raise
         h = r.json()
         self.device = h.get("device", "?")
-        log(f"{self.name} na {self.device} (załadowany w {time.perf_counter() - t0:.1f} s, rozgrzewka w tle)")
+        kind = "rozgrzewka w tle" if compile_ else "bez kompilacji, tymczasowo"
+        log(f"{self.name} na {self.device} (załadowany w {time.perf_counter() - t0:.1f} s, {kind})")
 
     def warmup(self) -> tuple[int, int] | None:
         """(gotowe, wszystkie) kubełki rozgrzewki albo None, gdy już po wszystkim."""
@@ -370,14 +447,14 @@ class CohereEngine(Engine):
 
     def _health(self) -> dict | None:
         try:
-            r = self.http.get(f"{SERVER_URL}/health", timeout=1.0)
+            r = self.http.get(f"{self.url}/health", timeout=1.0)
             return r.json() if r.status_code == 200 else None
         except Exception:
             return None
 
     def segments(self, audio, *, language="pl", context=None, word_times=False, quick=False):
         audio = np.ascontiguousarray(audio, dtype=np.float32)
-        r = self.http.post(f"{SERVER_URL}/transcribe", content=audio.tobytes(),
+        r = self.http.post(f"{self.url}/transcribe", content=audio.tobytes(),
                            params={"lang": language, "mode": "clean" if self.clean else "verbatim"})
         r.raise_for_status()
         j = r.json()
@@ -388,7 +465,7 @@ class CohereEngine(Engine):
 
     def close(self):
         try:
-            self.http.post(f"{SERVER_URL}/shutdown", timeout=5)   # zwalnia VRAM — przy przełączaniu na Whispera
+            self.http.post(f"{self.url}/shutdown", timeout=5)   # zwalnia VRAM
         except Exception:
             pass
         if self.proc is not None:
@@ -399,10 +476,10 @@ class CohereEngine(Engine):
         self.http.close()
 
 
-def load(model: str | None, device="auto", log=print, clean=False) -> Engine:
+def load(model: str | None, device="auto", log=print, clean=False, compile_=True) -> Engine:
     m = resolve(model)
     if m["engine"] == "cohere":
-        return CohereEngine(m, device, log, clean=clean)
+        return CohereEngine(m, device, log, clean=clean, compile_=compile_)
     return WhisperEngine(m, device, log)
 
 

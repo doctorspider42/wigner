@@ -542,6 +542,7 @@ class Assistant:
         self.asr_busy = None            # postęp pobierania modelu mowy do UI
         self.asr_job = None
         self.asr_switching = None
+        self.asr_pending = None         # Cohere rozgrzewający się obok słuchającego silnika
         self.whisper = self.load_speech_model()   # aktywny silnik mowy (asr.Engine — Whisper albo Cohere)
         events.bus.emit("status", msg="rozgrzewam basala")
         gate.judge([], gate.Line(t=time.time(), text="test"), client=self.http)  # rozgrzej basala
@@ -2362,9 +2363,65 @@ class Assistant:
 
     # --- komendy z UI (wątek szyny zdarzeń)
     def load_speech_model(self):
+        """Silnik na start (i po włączeniu nasłuchu). Cohere bez czekania na kompilację: jeśli karta
+        zmieści dwie kopie, słucha tymczasowy serwer bez kompilacji, a skompilowany rozgrzewa się obok
+        i przejmuje dopiero gotowy (żadne zdanie nie trafia w kompilację)."""
         m = asr.resolve(self.args.whisper)
+        clean = bool(load_settings().get("asr_clean", False))
         events.bus.emit("status", msg=f"ładuję {m['name']}")
-        return load_whisper(self.args.whisper, self.args.whisper_device, clean=bool(load_settings().get("asr_clean", False)))
+        if m["engine"] != "cohere" or self.args.wav:
+            return load_whisper(self.args.whisper, self.args.whisper_device, clean=clean)
+        how, short = asr.switch_plan(m)
+        if how == "blocked":
+            fb = next((x for x in asr.status() if x["engine"] == "faster-whisper" and x["installed"]), None)
+            msg = f"Za mało wolnej pamięci karty na {m['name']} (brakuje ~{short} GB)"
+            if fb is not None:
+                log("⚠️", f"{msg} — słucham przez {fb['name']}")
+                events.bus.emit("error", msg=f"{msg} — słucham przez {fb['name']}. Wybierz mniejszy model w Preferencjach → Słuch.")
+                return load_whisper(fb["id"], self.args.whisper_device, clean=clean)
+            log("⚠️", f"{msg} — próbuję mimo to, będzie wolno")
+        if how == "parallel":
+            try:
+                temp = asr.load(m["id"], self.args.whisper_device, log=lambda s: log("🧠", s), clean=clean, compile_=False)
+            except Exception as e:
+                raise SystemExit(f"Model mowy nie wstał: {e}")
+            self.asr_switching = m["id"]
+            threading.Thread(target=self._bring_up, args=(m,), daemon=True, name="asr-bring-up").start()
+            return temp
+        eng = load_whisper(m["id"], self.args.whisper_device, clean=clean)
+        threading.Thread(target=lambda: (time.sleep(1), self.watch_warmup()), daemon=True).start()
+        return eng
+
+    def _bring_up(self, m: dict) -> bool:
+        """Skompilowany silnik rozgrzewa się obok słuchającego i podmienia go dopiero gotowy."""
+        try:
+            new = asr.load(m["id"], self.args.whisper_device, log=lambda s: log("🧠", s),
+                           clean=bool(load_settings().get("asr_clean", False)))
+        except Exception as e:
+            log("⚠️", f"{m['name']} (skompilowany) nie wstał: {e} — zostaje obecny silnik")
+            events.bus.emit("error", msg=f"{m['name']} nie wstał: {e}")
+            self.asr_switching = None
+            self.emit_asr()
+            return False
+        self.asr_pending = new
+        t0 = time.time()
+        try:
+            while new.warmup() is not None and time.time() - t0 < 900:
+                if not self.listening:
+                    new.close()
+                    return False
+                self.emit_asr()
+                time.sleep(2)
+            with self.asr_lock:
+                old, self.whisper = self.whisper, new
+            if old is not None:
+                old.close()
+            log("👂", f"{m['name']} rozgrzany ({time.time() - t0:.0f} s) — przejmuje słuchanie")
+            return True
+        finally:
+            self.asr_pending = None
+            self.asr_switching = None
+            self.emit_asr()
 
     # --- modele mowy (asr_models.json): pobieranie, usuwanie, przełączanie bez restartu
     def emit_asr(self):
@@ -2373,7 +2430,7 @@ class Assistant:
         except Exception as e:
             models = []
             log("⚠️", f"Lista modeli mowy: {e}")
-        eng = getattr(self, "whisper", None)
+        eng = getattr(self, "asr_pending", None) or getattr(self, "whisper", None)
         try:
             w = eng.warmup() if eng is not None else None
         except Exception:
@@ -2466,22 +2523,47 @@ class Assistant:
         if not asr.status() or not next(x for x in asr.status() if x["id"] == model_id)["installed"]:
             events.bus.emit("error", msg=f"{m['name']} nie jest pobrany")
             return
+        cur = getattr(self.whisper, "id", "") if self.whisper is not None else ""
+        try:
+            active = asr.find(cur) if cur else None
+        except KeyError:
+            active = None
+        how, short = asr.switch_plan(m, active)
+        if how == "blocked":
+            events.bus.emit("error", msg=f"Za mało wolnej pamięci karty na {m['name']} (brakuje ~{short} GB). Wybierz mniejszy model.")
+            return
         prev = self.args.whisper
         self.asr_switching = model_id
         self.emit_asr()
+        clean = bool(load_settings().get("asr_clean", False))
         try:
             if getattr(self, "listening", True) and not self.args.wav:
-                new = asr.load(model_id, self.args.whisper_device, log=lambda s: log("🧠", s),
-                               clean=bool(load_settings().get("asr_clean", False)))
-                with self.asr_lock:
-                    old, self.whisper = self.whisper, new
-                # dwa modele Cohere dzielą jeden serwer — wtedy nie zamykamy go razem ze starym
-                if old is not None and not (isinstance(old, asr.CohereEngine) and isinstance(new, asr.CohereEngine)):
-                    old.close()
+                if how == "parallel" and m["engine"] == "cohere":
+                    # obecny silnik słucha, aż nowy skończy rozgrzewkę
+                    if not self._bring_up(m):
+                        raise RuntimeError("nie wstał")
+                elif how == "parallel":
+                    new = asr.load(model_id, self.args.whisper_device, log=lambda s: log("🧠", s), clean=clean)
+                    with self.asr_lock:
+                        old, self.whisper = self.whisper, new
+                    if old is not None:
+                        old.close()
+                else:
+                    # dwa się nie zmieszczą: zdania czekają w kolejce, aż nowy wstanie, potem rozgrzewa się w ciszy
+                    log("👂", f"{m['name']}: karta nie zmieści dwóch modeli naraz — przełączam bez nakładki")
+                    with self.asr_lock:
+                        old, self.whisper = self.whisper, None
+                        if old is not None:
+                            old.close()
+                        try:
+                            self.whisper = asr.load(model_id, self.args.whisper_device, log=lambda s: log("🧠", s), clean=clean)
+                        except Exception:
+                            self.whisper = asr.load(prev, self.args.whisper_device, log=lambda s: log("🧠", s), clean=clean)
+                            raise
+                    self.watch_warmup()
             self.args.whisper = model_id
             save_settings(asr_model=model_id)
             log("👂", f"Słucham teraz przez {m['name']}")
-            self.watch_warmup()
         except Exception as e:
             self.args.whisper = prev
             log("⚠️", f"Przełączenie na {m['name']} nie wyszło: {e}")
