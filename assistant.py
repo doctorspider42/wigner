@@ -25,6 +25,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
+import asr
 import brain
 from sound_events import SoundDetector, TimedSound, align_sounds, marked_text
 import fast
@@ -69,41 +70,19 @@ def log(icon: str, msg: str):
 
 
 # ---------------------------------------------------------------- ASR
-def _add_cuda_dlls():
-    """cuBLAS/cuDNN z pip-owych paczek nvidia-* — na Windows CTranslate2 sam ich nie znajdzie."""
-    import site
-    for sp in site.getsitepackages():
-        for sub in ("cublas", "cudnn", "cuda_nvrtc"):
-            d = Path(sp) / "nvidia" / sub / "bin"
-            if d.is_dir():
-                os.add_dll_directory(str(d))
-                os.environ["PATH"] = str(d) + os.pathsep + os.environ["PATH"]
-
-
-def load_whisper(name: str, device: str):
-    _add_cuda_dlls()
-    from faster_whisper import WhisperModel
-    tries = [("cuda", "int8_float16"), ("cpu", "int8")] if device == "auto" else \
-            [(device, "int8_float16" if device == "cuda" else "int8")]
-    for dev, ct in tries:
-        try:
-            t0 = time.perf_counter()
-            m = WhisperModel(name, device=dev, compute_type=ct, cpu_threads=8)
-            list(m.transcribe(np.zeros(SR, dtype=np.float32), language="pl")[0])  # sprawdź, czy naprawdę działa
-            log("🧠", f"Whisper {name} na {dev}/{ct} (załadowany w {time.perf_counter() - t0:.1f} s)")
-            return m
-        except Exception as e:  # np. brak cuBLAS/cuDNN na Windows
-            log("⚠️", f"Whisper na {dev} nie wstał: {str(e)[:120]}")
-    raise SystemExit("Whisper nie wstał nigdzie")
+def load_whisper(name: str, device: str, clean: bool = False) -> asr.Engine:
+    """Model mowy z asr_models.json (Whisper albo Cohere) — nazwa to id z manifestu albo stara nazwa Whispera."""
+    try:
+        return asr.load(name, device, log=lambda m: log("🧠", m), clean=clean)
+    except Exception as e:
+        raise SystemExit(f"Model mowy nie wstał: {e}")
 
 
 def transcribe(model, audio: np.ndarray, context: str | None = None, *, word_times=False) -> str:
     """`context` — podpowiedź dla Whispera (ostatnia odpowiedź asystenta) TYLKO w trybie rozmowy:
     pomaga rozpoznać krótkie kontynuacje („a teraz zapal”). Na stałe by szkodziła — hotwords=imię
     sprawiało, że Whisper wstawiał imię wszędzie."""
-    segs, _ = model.transcribe(audio, language="pl", beam_size=1, condition_on_previous_text=False,
-                               no_speech_threshold=0.6, initial_prompt=context or None, word_timestamps=word_times)
-    segs = list(segs)
+    segs = model.segments(audio, language="pl", context=context if model.supports_context else None, word_times=word_times)
     # pewność Whispera (najsłabszy kawałek): bełkot ma ~-1, wyraźna mowa ~-0,3 — patrz UNSURE_LP
     transcribe.last_lp = min((s.avg_logprob for s in segs), default=0.0)
     text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.8).strip()
@@ -560,8 +539,10 @@ class Assistant:
         from silero_vad import VADIterator, load_silero_vad
         self.vad = VADIterator(load_silero_vad(onnx=True), threshold=0.5, sampling_rate=SR,
                                min_silence_duration_ms=args.silence_ms, speech_pad_ms=200)
-        events.bus.emit("status", msg=f"ładuję Whispera {args.whisper}")
-        self.whisper = load_whisper(args.whisper, args.whisper_device)
+        self.asr_busy = None            # postęp pobierania modelu mowy do UI
+        self.asr_job = None
+        self.asr_switching = None
+        self.whisper = self.load_speech_model()   # aktywny silnik mowy (asr.Engine — Whisper albo Cohere)
         events.bus.emit("status", msg="rozgrzewam basala")
         gate.judge([], gate.Line(t=time.time(), text="test"), client=self.http)  # rozgrzej basala
         self.gate_at = time.time()
@@ -1627,7 +1608,7 @@ class Assistant:
             with self.asr_lock:
                 if not self.barge_active or self.played is not played or stop.is_set():
                     continue
-                segs, _ = self.whisper.transcribe(audio, language="pl", beam_size=1, condition_on_previous_text=False)
+                segs = self.whisper.segments(audio, language="pl", quick=True)
                 heard = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.7).strip()
             if not heard or not self.barge_active or self.played is not played or stop.is_set():
                 continue
@@ -2380,6 +2361,116 @@ class Assistant:
         self.emit_brain()
 
     # --- komendy z UI (wątek szyny zdarzeń)
+    def load_speech_model(self):
+        m = asr.resolve(self.args.whisper)
+        events.bus.emit("status", msg=f"ładuję {m['name']}")
+        return load_whisper(self.args.whisper, self.args.whisper_device, clean=bool(load_settings().get("asr_clean", False)))
+
+    # --- modele mowy (asr_models.json): pobieranie, usuwanie, przełączanie bez restartu
+    def emit_asr(self):
+        try:
+            models = asr.status(asr.resolve(self.args.whisper)["id"])
+        except Exception as e:
+            models = []
+            log("⚠️", f"Lista modeli mowy: {e}")
+        events.bus.emit("asr_models", models=models, active=asr.resolve(self.args.whisper)["id"], busy=self.asr_busy,
+                        switching=self.asr_switching, clean=bool(load_settings().get("asr_clean", False)))
+
+    def asr_install(self, model_id: str):
+        if self.asr_job is not None:
+            events.bus.emit("error", msg="Już coś pobieram — poczekaj albo anuluj")
+            return
+        try:
+            asr.find(model_id)
+        except KeyError as e:
+            events.bus.emit("error", msg=str(e))
+            return
+        self.asr_busy = {"id": model_id, "stage": "start", "frac": 0.0, "done_gb": 0.0, "total_gb": 0.0}
+        self.emit_asr()
+        log("⬇️", f"Pobieram model mowy {model_id}")
+        p = subprocess.Popen([sys.executable, str(Path(__file__).parent / "asr.py"), "install", model_id, "--json"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             creationflags=asr.NO_WINDOW, text=True, encoding="utf-8", errors="replace")
+        self.asr_job = p
+        err = None
+        last = 0.0
+        for line in p.stdout:
+            try:
+                j = json.loads(line)
+            except ValueError:
+                continue
+            if j.get("event") == "progress":
+                self.asr_busy = {k: j.get(k) for k in ("id", "stage", "frac", "done_gb", "total_gb")}
+                if time.time() - last > 0.5:
+                    last = time.time()
+                    events.bus.emit("asr_progress", **self.asr_busy)
+            elif j.get("event") == "error":
+                err = j.get("msg")
+        code = p.wait()
+        cancelled = self.asr_job is None
+        self.asr_job = None
+        self.asr_busy = None
+        if cancelled:
+            log("⏹️", f"Pobieranie {model_id} anulowane")
+        elif code or err:
+            log("⚠️", f"Pobieranie {model_id} nie wyszło: {err or code}")
+            events.bus.emit("error", msg=f"Pobieranie modelu mowy: {err or code}")
+        else:
+            log("✅", f"Model mowy {model_id} zainstalowany")
+        self.emit_asr()
+
+    def asr_cancel(self):
+        p, self.asr_job = self.asr_job, None
+        if p is not None and p.poll() is None:
+            # całe drzewo — uv i hf odpalają własne podprocesy
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, creationflags=asr.NO_WINDOW)
+
+    def asr_remove(self, model_id: str):
+        if model_id == asr.resolve(self.args.whisper)["id"]:
+            events.bus.emit("error", msg="Nie usunę modelu, którego teraz używam — najpierw przełącz na inny")
+            return
+        asr.remove(model_id, log=lambda m: log("🗑️", m))
+        self.emit_asr()
+
+    def asr_use(self, model_id: str):
+        """Nowy model wstaje obok starego; stary słucha do chwili podmiany."""
+        try:
+            m = asr.find(model_id)
+        except KeyError as e:
+            events.bus.emit("error", msg=str(e))
+            return
+        if not asr.status() or not next(x for x in asr.status() if x["id"] == model_id)["installed"]:
+            events.bus.emit("error", msg=f"{m['name']} nie jest pobrany")
+            return
+        prev = self.args.whisper
+        self.asr_switching = model_id
+        self.emit_asr()
+        try:
+            if getattr(self, "listening", True) and not self.args.wav:
+                new = asr.load(model_id, self.args.whisper_device, log=lambda s: log("🧠", s),
+                               clean=bool(load_settings().get("asr_clean", False)))
+                with self.asr_lock:
+                    old, self.whisper = self.whisper, new
+                # dwa modele Cohere dzielą jeden serwer — wtedy nie zamykamy go razem ze starym
+                if old is not None and not (isinstance(old, asr.CohereEngine) and isinstance(new, asr.CohereEngine)):
+                    old.close()
+            self.args.whisper = model_id
+            save_settings(asr_model=model_id)
+            log("👂", f"Słucham teraz przez {m['name']}")
+        except Exception as e:
+            self.args.whisper = prev
+            log("⚠️", f"Przełączenie na {m['name']} nie wyszło: {e}")
+            events.bus.emit("error", msg=f"{m['name']} nie wstał: {e}")
+        finally:
+            self.asr_switching = None
+            self.emit_asr()
+
+    def asr_set_clean(self, on: bool):
+        save_settings(asr_clean=on)
+        if isinstance(self.whisper, asr.CohereEngine):
+            self.whisper.clean = on
+        self.emit_asr()
+
     def on_command(self, cmd: dict):
         c = cmd.get("cmd")
         if c == "list_devices":
@@ -2544,6 +2635,19 @@ class Assistant:
             save_settings(fast_actions=self.fast_on)
             log("⚡", f"Szybkie komendy: {'włączone' if self.fast_on else 'wyłączone'}")
             events.bus.emit("fast_config", enabled=self.fast_on)
+        elif c == "asr_list":
+            self.emit_asr()
+        elif c == "asr_install":
+            threading.Thread(target=self.asr_install, args=(str(cmd.get("id", "")),), daemon=True, name="asr-install").start()
+        elif c == "asr_cancel":
+            self.asr_cancel()
+        elif c == "asr_remove":
+            threading.Thread(target=self.asr_remove, args=(str(cmd.get("id", "")),), daemon=True, name="asr-remove").start()
+        elif c == "asr_use":
+            if self.asr_switching is None:
+                threading.Thread(target=self.asr_use, args=(str(cmd.get("id", "")),), daemon=True, name="asr-use").start()
+        elif c == "asr_clean":
+            self.asr_set_clean(bool(cmd.get("enabled")))
         elif c == "set_name":
             name = str(cmd.get("name", "")).strip()
             if not name or len(name) > 40:
@@ -2585,7 +2689,7 @@ def main():
     ap.add_argument("--device", type=int, default=None, help="indeks mikrofonu z --list-devices")
     ap.add_argument("--wav", help="zamiast mikrofonu: plik WAV 16 kHz mono")
     ap.add_argument("--no-tts", action="store_true")
-    ap.add_argument("--whisper", default="large-v3-turbo")
+    ap.add_argument("--whisper", help="model mowy: id z asr_models.json (domyślnie z data/settings.json albo z manifestu)")
     ap.add_argument("--whisper-device", default="auto", choices=["auto", "cuda", "cpu"])
     ap.add_argument("--silence-ms", type=int, default=700, help="ile ciszy kończy wypowiedź")
     ap.add_argument("--brain", choices=["claude", "codex"], help="mózg (domyślnie z data/settings.json albo claude)")
@@ -2611,6 +2715,7 @@ def main():
         args.brain = st.get("brain") or "claude"
         args.model = args.model or (st.get("model") if st.get("brain", "claude") == args.brain else None)
         args.effort = args.effort or st.get("effort")
+    args.whisper = args.whisper or st.get("asr_model") or asr.manifest()["default"]
     if args.thinking is None:
         args.thinking = bool(st.get("thinking", False))
     if args.brain == "claude" and args.model:
@@ -2655,6 +2760,7 @@ def main():
     threading.Thread(target=a._orders_loop, daemon=True, name="standing-orders").start()
     a.emit_mcp()
     a.emit_hue()
+    a.emit_asr()
     try:
         a.run_wav(args.wav) if args.wav else a.run_mic()
     except KeyboardInterrupt:

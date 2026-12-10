@@ -24,6 +24,7 @@ BACKLOG = 500
 NOISY = {"level", "voice"}  # nie trzymamy w powtórce — byłby to tylko szum
 SAMPLED = {"level": 1.0, "voice": 0.5}  # do pliku sesji: najwyżej raz na tyle sekund
 STICKY = {"watchers", "devices", "name", "brain_config", "voice_config", "reminders", "mcp", "fast_config", "overlay_config", "voice_replies_config", "chat_mic", "operator_config", "brain_perms", "situation", "profile", "speakers"}  # ostatnia wersja zawsze leci nowemu klientowi, nawet jak wypadła z powtórki
+STICKY.add("asr_models")
 
 
 class Bus:

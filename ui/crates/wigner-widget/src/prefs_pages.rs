@@ -8,6 +8,7 @@ use wigner_proto::event::{Profile, SituationAction};
 pub enum Page {
     #[default]
     Assistant,
+    Hearing,
     Personal,
     Now,
     Reminders,
@@ -18,8 +19,9 @@ pub enum Page {
 }
 
 /// (strona, nazwa, ikona z `look::draw_icon`, podtytuł)
-const PAGES: [(Page, &str, &str, &str); 8] = [
+const PAGES: [(Page, &str, &str, &str); 9] = [
     (Page::Assistant, "Asystent", "voice", "Mózg, głos i to, co Wigner może robić na Twoim komputerze."),
+    (Page::Hearing, "Słuch", "wave", "Model, który zamienia mowę na tekst."),
     (Page::Personal, "Personalizacja", "person", "Jak Wigner ma z Tobą rozmawiać. Zawsze, w Claude i w Codexie, od następnego pytania."),
     (Page::Now, "Teraz", "clock", "Chwilowy kontekst. Wigner ustawia go sam, gdy coś się zaczyna, i sam go zamyka. Tu możesz go poprawić."),
     (Page::Reminders, "Przypomnienia", "bell", "Minutniki i przypomnienia. Przeżyją restart komputera."),
@@ -34,6 +36,7 @@ impl Page {
     pub fn from_env() -> Page {
         match std::env::var("WIGNER_PAGE").as_deref() {
             Ok("personalizacja") => Page::Personal,
+            Ok("sluch") => Page::Hearing,
             Ok("teraz") => Page::Now,
             Ok("straznicy") => Page::Watchers,
             Ok("przypomnienia") => Page::Reminders,
@@ -320,6 +323,7 @@ impl State {
                     let wide = ui.available_width() >= 520.0;
                     match self.page {
                         Page::Assistant => self.page_assistant(ui, wide),
+                        Page::Hearing => self.page_hearing(ui),
                         Page::Personal => self.page_personal(ui),
                         Page::Now => self.page_now(ui),
                         Page::Watchers => self.page_watchers(ui),
@@ -343,12 +347,18 @@ impl State {
             let sit_badge = self.model.situation.as_ref().filter(|s| s.1 > now).map(|s| format!("{} min", ((s.1 - now) / 60.0).ceil().max(1.0) as u64));
             let rem_n = self.model.reminders.as_ref().map(|r| r.len()).unwrap_or(0);
             let rem_badge = (rem_n > 0).then(|| rem_n.to_string());
+            // plakietka „Słuchu”: postęp pobierania albo silnik aktywnego modelu
+            let asr_badge = self.model.asr.as_ref().and_then(|a| match &a.busy {
+                Some(b) => Some(format!("{:.0}%", b.frac * 100.0)),
+                None => a.models.iter().find(|m| m.active).map(|m| if m.engine == "cohere" { "cohere" } else { "whisper" }.to_owned()),
+            });
             let mut go = None;
             for (p, label, icon, _) in PAGES {
                 let badge = match p {
                     Page::Now => sit_badge.as_deref().map(|t| (t, look::VIOLET, true)),
                     Page::Reminders => rem_badge.as_deref().map(|t| (t, look::FAINT, false)),
                     Page::Assistant if self.model.operating => Some(("steruje", look::RED, true)),
+                    Page::Hearing => asr_badge.as_deref().map(|t| (t, look::ACCENT, true)),
                     _ => None,
                 };
                 if look::nav_item(ui, icon, label, self.page == p, badge, compact).clicked() {
@@ -374,6 +384,71 @@ impl State {
                     });
                 });
             }
+        });
+    }
+
+    // ------------------------------------------------------------------ Słuch
+
+    fn page_hearing(&mut self, ui: &mut egui::Ui) {
+        use crate::asr_picker::{self, Action, Mode, Row};
+        let Some(asr) = self.model.asr.clone() else {
+            // starszy asystent nie wysłał listy sam — poproś (najwyżej co 3 s)
+            let id = ui.scope_id().with("asr-asked");
+            let now = now_unix();
+            if ui.ctx().data(|d| d.get_temp::<f64>(id)).is_none_or(|t| now - t > 3.0) {
+                ui.ctx().data_mut(|d| d.insert_temp(id, now));
+                self.send(Command::AsrList, "lista modeli mowy");
+            }
+            look::centered_small(ui, "…", look::FAINT);
+            return;
+        };
+        if let Some(sw) = &asr.switching {
+            let name = asr.models.iter().find(|m| &m.id == sw).map(|m| m.name.as_str()).unwrap_or(sw);
+            look::dot_chip(ui, &format!("ładuję {name}…"), true, look::VIOLET, false);
+            ui.add_space(10.0);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+        }
+        let rows: Vec<Row> = asr.models.iter().map(|m| Row {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            size_gb: m.size_gb,
+            vram_gb: m.vram_gb,
+            note: m.note.clone(),
+            engine: m.engine.clone(),
+            engine_gb: m.engine_gb,
+            recommended: m.recommended,
+            installed: m.installed,
+            active: m.active,
+            progress: asr.busy.as_ref().filter(|b| b.id == m.id).map(|b| (b.frac, b.done_gb, b.total_gb)),
+        }).collect();
+        if asr.busy.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        match asr_picker::list(ui, &rows, Mode::Manage, &[]) {
+            Some(Action::Use(id)) => self.send(Command::AsrUse { id }, "przełączam model mowy"),
+            Some(Action::Get(id)) => {
+                if asr.busy.is_some() {
+                    self.cmd_status = Some((now_unix(), Err("już coś pobieram — poczekaj".into())));
+                } else {
+                    self.send(Command::AsrInstall { id }, "pobieram model mowy");
+                }
+            }
+            Some(Action::Cancel(_)) => self.send(Command::AsrCancel, "anuluję pobieranie"),
+            Some(Action::Remove(id)) => self.send(Command::AsrRemove { id }, "usuwam model mowy"),
+            _ => {}
+        }
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            let cohere = rows.iter().any(|r| r.active && r.engine == "cohere");
+            if look::switch(ui, asr.clean, "Bez „yyy”")
+                .on_hover_text(if cohere { "bez yyy, eee i powtórzeń" } else { "bez yyy, eee i powtórzeń — tylko Cohere" })
+                .clicked()
+            {
+                self.send(Command::AsrClean { enabled: !asr.clean }, "tryb bez yyy");
+            }
+            ui.add_space(18.0);
+            let disk: f32 = asr.models.iter().map(|m| m.disk_gb).sum();
+            asr_picker::icon_chip(ui, "disk", &format!("{} GB", asr_picker::gb(disk)), look::FAINT, "modele mowy na dysku");
         });
     }
 

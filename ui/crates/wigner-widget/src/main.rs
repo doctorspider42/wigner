@@ -12,6 +12,7 @@ mod prof;
 #[cfg(feature = "prof")]
 mod prof_scopes;
 mod look;
+mod asr_picker;
 mod prefs;
 mod mic_studio;
 mod tray;

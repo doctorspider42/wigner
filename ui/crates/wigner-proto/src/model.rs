@@ -192,6 +192,8 @@ pub struct AssistantModel {
     pub reminders: Option<Vec<crate::event::Reminder>>,
     pub mcp: Vec<crate::event::McpServer>,
     pub hue: Option<crate::event::HueState>,
+    /// Modele mowy (strona „Słuch”).
+    pub asr: Option<crate::event::AsrModels>,
     pub events: VecDeque<Event>,
     pub log: VecDeque<LogLine>,
     pub bad_lines: VecDeque<(String, String)>,
@@ -502,6 +504,12 @@ impl AssistantModel {
             EventKind::Reminders { items } => self.reminders = Some(items.clone()),
             EventKind::Mcp { servers, .. } => self.mcp = servers.clone(),
             EventKind::HueState(h) => self.hue = Some(h.clone()),
+            EventKind::AsrModels(a) => self.asr = Some(a.clone()),
+            EventKind::AsrProgress(p) => {
+                if let Some(a) = &mut self.asr {
+                    a.busy = Some(p.clone());
+                }
+            }
             EventKind::ChatLine(item) => self.chat_merge(std::slice::from_ref(item)),
             EventKind::ChatMark { t } => {
                 if let Some(l) = self.chat.iter_mut().rev().find(|l| (l.t - t).abs() < 1e-6) {

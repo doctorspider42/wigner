@@ -178,6 +178,64 @@ pub struct LatencyStage {
     pub note: String,
 }
 
+/// Model mowy z asr_models.json i jego stan na tym komputerze.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct AsrModel {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub size_gb: f32,
+    #[serde(default)]
+    pub vram_gb: f32,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub recommended: bool,
+    #[serde(default)]
+    pub installed: bool,
+    /// Ile dojdzie za silnik (Cohere: osobny venv z PyTorchem), gdy jeszcze go nie ma.
+    #[serde(default)]
+    pub engine_gb: f32,
+    #[serde(default)]
+    pub disk_gb: f32,
+    #[serde(default)]
+    pub active: bool,
+}
+
+/// Postęp pobierania modelu mowy.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct AsrProgress {
+    pub id: String,
+    /// start / engine / model / done
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub frac: f32,
+    #[serde(default)]
+    pub done_gb: f32,
+    #[serde(default)]
+    pub total_gb: f32,
+}
+
+/// Wszystkie modele mowy, aktywny, trwające pobieranie i przełączanie.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct AsrModels {
+    #[serde(default)]
+    pub models: Vec<AsrModel>,
+    #[serde(default)]
+    pub active: String,
+    #[serde(default)]
+    pub busy: Option<AsrProgress>,
+    #[serde(default)]
+    pub switching: Option<String>,
+    #[serde(default)]
+    pub clean: bool,
+}
+
 /// Stan Philips Hue: sparowanie z UI (wyszukiwanie mostka, czekanie na przycisk).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct HueState {
@@ -260,6 +318,13 @@ pub enum Command {
     RemoveIntegration { name: String },
     /// Philips Hue: szukaj mostka w sieci / sparuj (czeka na przycisk) / odłącz.
     HueDiscover,
+    /// Modele mowy: lista, pobranie, anulowanie, usunięcie, przełączenie, tryb „bez yyy” (Cohere).
+    AsrList,
+    AsrInstall { id: String },
+    AsrCancel,
+    AsrRemove { id: String },
+    AsrUse { id: String },
+    AsrClean { enabled: bool },
     HuePair { ip: String },
     HueRemove,
     /// Zamknij cały stos (asystent + jego procesy, serwer głosu, bramka) — „Zakończ” w trayu.
@@ -349,6 +414,9 @@ pub enum EventKind {
     Watchers { items: Vec<Watcher>, #[serde(default)] orders: Vec<StandingOrder> },
     /// Philips Hue: sparowane? i stan parowania z UI.
     HueState(HueState),
+    /// Modele mowy (asr_models.json) i ich stan.
+    AsrModels(AsrModels),
+    AsrProgress(AsrProgress),
     /// Nowa linia w buforze transkrypcji (czat w widgecie).
     ChatLine(ChatItem),
     /// Linia o czasie `t` okazała się „do asystenta”.
@@ -533,6 +601,8 @@ impl EventKind {
             EventKind::Reminders { .. } => "reminders",
             EventKind::Mcp { .. } => "mcp",
             EventKind::HueState(_) => "hue_state",
+            EventKind::AsrModels(_) => "asr_models",
+            EventKind::AsrProgress(_) => "asr_progress",
             EventKind::Latency { .. } => "latency",
             EventKind::FastConfig { .. } => "fast_config",
             EventKind::OverlayConfig { .. } => "overlay_config",
@@ -630,6 +700,9 @@ mod tests {
         assert!(matches!(&e.kind, EventKind::Mcp { servers, .. } if servers[0].tools == 17));
         let e = Event::parse(r#"{"t":7,"type":"hue_state","paired":true,"ip":"10.0.0.2","lights":7,"rooms":["Salon"],"state":"paired"}"#).unwrap();
         assert!(matches!(&e.kind, EventKind::HueState(h) if h.lights == 7 && h.paired));
+        let e = Event::parse(r#"{"t":7,"type":"asr_models","models":[{"id":"cohere-transcribe-2","name":"Cohere","size_gb":4.3,"vram_gb":4.5,"installed":true,"active":true}],"active":"cohere-transcribe-2","busy":{"id":"x","stage":"model","frac":0.5,"done_gb":1.0,"total_gb":2.0},"switching":null,"clean":true}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::AsrModels(a) if a.models[0].installed && a.busy.as_ref().is_some_and(|b| b.frac == 0.5) && a.clean));
+        assert_eq!(serde_json::to_string(&Command::AsrUse { id: "x".into() }).unwrap(), r#"{"cmd":"asr_use","id":"x"}"#);
         let e = Event::parse(r#"{"t":6,"type":"timer_ring","what":"makaron","id":"x1","kind":"minutnik","late_s":0}"#).unwrap();
         assert!(matches!(e.kind, EventKind::TimerRing { .. }));
         let e = Event::parse(r#"{"t":7,"type":"latency","text":"zgaś światło","total_s":14.6,"silent":false,"stages":[{"name":"bramka","s":4.17,"slow":true,"note":"zimna"},{"name":"whisper","s":0.57}]}"#).unwrap();

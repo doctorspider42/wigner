@@ -1,6 +1,7 @@
 .venv/
 .venv-tts/
 .venv-diar/
+.venv-asr/
 __pycache__/
 models/
 data/*

@@ -10,7 +10,7 @@
 
 ![python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![basal](https://img.shields.io/badge/bramka-basal--2.0%204.5B-8A2BE2)
-![whisper](https://img.shields.io/badge/ASR-whisper%20large--v3--turbo-00A67E)
+![asr](https://img.shields.io/badge/ASR-Cohere%20Transcribe%202.0%20%7C%20Whisper-00A67E)
 ![claude](https://img.shields.io/badge/m%C3%B3zg-Claude-D97757)
 ![status](https://img.shields.io/badge/status-POC-orange)
 ![gate](https://img.shields.io/badge/trafno%C5%9B%C4%87%20bramki-96%E2%80%9398%25%20(46%20scen.)-brightgreen)
@@ -125,12 +125,13 @@ cargo build --release --manifest-path ui\Cargo.toml -p wigner-setup; ui\target\r
 
 Potrzebujesz Gita, [Rusta](https://rustup.rs) i Pythona 3.12. Resztę instalator dociąga sam.
 
-Zamiast paska postępu jest chmura cząstek: na starcie to rozsypany pył, a z każdym pobranym modułem kolejne drobiny lecą na swoje miejsce. Pięć ekranów:
+Zamiast paska postępu jest chmura cząstek: na starcie to rozsypany pył, a z każdym pobranym modułem kolejne drobiny lecą na swoje miejsce. Sześć ekranów:
 1. **Powitanie**: imię asystenta (to, na które będzie reagował) i folder.
-2. **Moduły** na orbicie kuli: Słuch (Whisper), Bramka (basal + Ollama), Mózg (Claude albo Codex), Głos (Supertonic), Chmura. Wykrywa, co już jest (ptaszek zamiast rozmiaru), liczy, ile zostało do pobrania, i pokazuje GPU.
-3. **Mikrofon**: żywy poziom w pierścieniu słupków wokół kuli (WASAPI). Mikrofon zapisuje się po nazwie (`device_name`), a asystent sam dopasuje go do swojego indeksu MME.
-4. **Instalacja**: Wigner mówi, co robi („Uczę się słuchać…”), a postęp to przyrost katalogów, więc działa z uv, hf i ollamą. Każdy krok najpierw sprawdza, czy już stoi, dlatego instalator można puścić drugi raz „na naprawę”. Log idzie do `data\setup.log`, a przy błędzie jest „Ponów”.
-5. **Gotowe**: z Windows (skrót w Autostarcie), chmura na pulpicie, na wierzchu, gdy mówi. Do tego skrót **Wigner** w menu Start (`start.ps1 -Widget [-Tts]`).
+2. **Moduły** na orbicie kuli: Słuch, Bramka (basal + Ollama), Mózg (Claude albo Codex), Głos (Supertonic), Chmura. Wykrywa, co już jest (ptaszek zamiast rozmiaru), liczy, ile zostało do pobrania, i pokazuje GPU.
+3. **Słuch**: które modele mowy pobrać i którego używać (ta sama lista co w Preferencje → Słuch, [niżej](#-słuch-wymienne-modele-mowy-whisper-albo-cohere)).
+4. **Mikrofon**: żywy poziom w pierścieniu słupków wokół kuli (WASAPI). Mikrofon zapisuje się po nazwie (`device_name`), a asystent sam dopasuje go do swojego indeksu MME.
+5. **Instalacja**: Wigner mówi, co robi („Uczę się słuchać…”), a postęp to przyrost katalogów, więc działa z uv, hf i ollamą. Każdy krok najpierw sprawdza, czy już stoi, dlatego instalator można puścić drugi raz „na naprawę”. Log idzie do `data\setup.log`, a przy błędzie jest „Ponów”.
+6. **Gotowe**: z Windows (skrót w Autostarcie), chmura na pulpicie, na wierzchu, gdy mówi. Do tego skrót **Wigner** w menu Start (`start.ps1 -Widget [-Tts]`).
 
 **Ile to zajmuje:** ok. 15 GB w folderze aplikacji i ok. 5 GB współdzielone z resztą komputera:
 
@@ -140,14 +141,15 @@ Zamiast paska postępu jest chmura cząstek: na starcie to rozsypany pył, a z k
 | `.venv-tts` (głos: torch cu124 + Supertonic) | ~5,7 GB | folder aplikacji |
 | build widgetu (`ui\target\release`) | ~2,2 GB | folder aplikacji (same exe to 50 MB, reszta przyspiesza przebudowę przy aktualizacji) |
 | Supertonic 3 + pliki basala | ~0,4 GB | folder aplikacji |
-| Whisper large-v3-turbo | 1,6 GB | cache Hugging Face, wspólny |
+| model mowy: Whisper large-v3-turbo / Cohere 2.0 | 1,6 / 4,3 GB | cache Hugging Face, wspólny |
+| `.venv-asr` (silnik Cohere: torch cu126 + transformers), tylko z Cohere | ~4,6 GB | folder aplikacji |
 | bramka basal (wagi) | 3,4 GB | Ollama, wspólna |
 
 GGUF bramki (3,4 GB) jest pobierany tylko po to, żeby wczytać go do Ollamy, i zaraz potem idzie do kosza. W trybie Ollamy basal czyta z dysku tylko tokenizer, szablon i kalibrację. Sprawdzone: bramka bez tego pliku daje identyczne p na wszystkich 46 scenach (różnica ≤ 0,01, tyle samo co między dwoma przebiegami z plikiem). Druga instalacja na tym samym komputerze w ogóle go nie pobiera, bo Ollama już ma model.
 
 **Dev bez instalowania:** `ui\target\release\wigner-setup.exe --shortcut` robi sam skrót **Wigner** w menu Start, wskazujący na to repo. PowerToys Run (Alt+Space) i wyszukiwarka Windows od razu go widzą. Gdy Wigner już chodzi, ten sam skrót nie odpala drugiej kopii, tylko otwiera ustawienia.
 
-Bez okna: `wigner-setup --check` wypisuje, co jest, a `--auto` instaluje z obecnymi ustawieniami. Zrzuty bez klikania: `--screen 0..4 [--progress 0.6] --shot plik.pam`. Potrzebny jest Python 3.12 (`py -3.12`), resztę (uv, Ollamę przez winget) instalator dociąga sam.
+Bez okna: `wigner-setup --check` wypisuje, co jest, a `--auto` instaluje z obecnymi ustawieniami. Zrzuty bez klikania: `--screen 0..5 [--progress 0.6] --shot plik.pam`. Potrzebny jest Python 3.12 (`py -3.12`), resztę (uv, Ollamę przez winget) instalator dociąga sam.
 
 ### 🔄 Aktualizacje same z siebie
 
@@ -183,6 +185,39 @@ cd models\basal-2.0-4.5B-GGUF; ollama create basal-2.0-4.5b:q5_k_m -f Modelfile.
 ```
 
 Wymaga zalogowanego [Claude Code](https://claude.com/claude-code) (albo [Codexa](https://github.com/openai/codex), jeśli wybierzesz go jako mózg). Leci na subskrypcji, bez klucza API.
+
+## 👂 Słuch: wymienne modele mowy (Whisper albo Cohere)
+
+Model, który zamienia mowę na tekst, to zwykłe ustawienie, a nie zmiana w kodzie. Wybierasz go w instalatorze (krok **Słuch**) albo później w **Preferencje → Słuch**: ✓ przełącza od razu, bez restartu (nowy model wstaje obok starego i dopiero wtedy go podmienia), ↓ pobiera z paskiem postępu, kosz usuwa. Instalator niczego nie pakuje, tylko pobiera to, co zaznaczysz.
+
+| model | pobranie | VRAM | dla kogo |
+|---|---|---|---|
+| ⭐ **Cohere Transcribe 2.0** (2B, Apache 2.0) | 4,3 GB + silnik 4,6 GB | ~4,5 GB | najcelniejszy po polsku, nie zmyśla w ciszy |
+| Cohere Transcribe 2.0 nano (450M) | 0,9 GB + silnik | ~1,2 GB | słabsze GPU, obok bramki bez ścisku |
+| Whisper large-v3-turbo | 1,6 GB | ~1 GB | domyślny, szybki, lepiej łapie obce nazwy |
+| Whisper large-v3 | 3,1 GB | ~2 GB | dokładniejszy Whisper |
+
+**Benchmark na RTX 2070 (ok. 3 h polskiego audio na model), WER:**
+
+| zbiór | Cohere 2.0 | Whisper large-v3 | Whisper turbo |
+|---|---|---|---|
+| FLEURS | **2,51%** | 4,62% | 5,31% |
+| MLS | **3,27%** | 4,91% | 4,69% |
+| TEDx | **4,71%** | 5,76% | 5,88% |
+| nagranie 33 min | **3,04%** | 5,63% | 7,40% |
+
+Jak to jest poskładane:
+- **[asr_models.json](asr_models.json)** to lista modeli: id, silnik, repo na Hugging Face, rozmiar, VRAM, licencja, opis. Nowy model = nowy wpis.
+- **[asr.py](asr.py)** to wspólny interfejs (`Engine.segments(audio)`), instalacja i usuwanie. Whisper chodzi w procesie asystenta (faster-whisper). Cohere potrzebuje torcha z CUDA i świeżego transformers, więc ma własny venv `.venv-asr` (na Pythonie od uv, bo torch z pipa na Pythonie z Condy pada na DLL-ach) i serwer [asr_server.py](asr_server.py) na `127.0.0.1:47803`. Asystent sam go odpala i zamyka, a przy powrocie na Whispera zwalnia VRAM.
+- **Szybkość Cohere:** zwykłe `generate()` daje ~2,5 s na 10-sekundowe zdanie (narzut Pythona w dekoderze). Statyczny cache + `torch.compile` (`triton-windows`) i dopełnianie audio do kubełków po 5 s dają **0,43–0,47 s** na 8–12 s prawdziwej mowy z mikrofonu Wignera (RTX 2070; Whisper turbo na tych samych nagraniach: 0,35–0,46 s). Kubełki 5, 10 i 15 s kompilują się przy ładowaniu: pierwsze przełączenie na Cohere trwa ok. 50 s, a przejście 2B ↔ nano kilka sekund, bo serwer zostaje. Cała robota na GPU idzie jednym wątkiem serwera: skompilowany graf jest związany z wątkiem, który go nagrał, a wątek na żądanie HTTP dawał 1,5 s zamiast 0,45 s.
+- **Bez „yyy”:** przełącznik w Preferencje → Słuch włącza tryb `clean` Cohere (wycina wtrącenia i powtórzenia).
+- Cohere nie zwraca czasów słów ani `no_speech_prob`, więc dopasowanie odgłosów do słów i podział długiej wypowiedzi między mówców są przy nim grubsze.
+
+```powershell
+.venv\Scripts\python asr.py list                                   # co jest na dysku
+.venv\Scripts\python asr.py install cohere-transcribe-2-nano       # pobierz (też silnik, jeśli go nie ma)
+.venv\Scripts\python asr.py transcribe cohere-transcribe-2 nagranie.wav
+```
 
 ## 🌫️ Chmura prosto na pulpicie (widget + tray)
 

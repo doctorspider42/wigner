@@ -8,6 +8,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+#[path = "../../wigner-widget/src/asr_picker.rs"]
+mod asr_picker;
 mod dust;
 mod gfx;
 #[allow(dead_code)]
@@ -98,7 +100,12 @@ fn headless(install: bool) -> eframe::Result {
     for m in steps::Module::ALL {
         println!("  {:<7} {}", m.name(), if d.has(m) { "jest" } else { "BRAK" });
     }
-    println!("do pobrania: {:.1} GB", steps::download_gb(&d, true));
+    let asr = steps::asr_rows(&root);
+    for r in &asr {
+        println!("  mowa    {:<28} {}", r.id, if r.installed { "jest" } else { "BRAK" });
+    }
+    let want = [steps::asr_default(&root, d.gpu.is_some())];
+    println!("do pobrania: {:.1} GB (model mowy: {})", steps::download_gb(&d, true, steps::asr_gb(&asr, &want)), want[0]);
     if install {
         let c = steps::Choices {
             root: root.clone(),
@@ -106,6 +113,8 @@ fn headless(install: bool) -> eframe::Result {
             voice: true,
             brain: d.brain.clone().unwrap_or_else(|| "claude".into()),
             mic: None,
+            asr_active: steps::asr_default(&root, d.gpu.is_some()),
+            asr: vec![steps::asr_default(&root, d.gpu.is_some())],
         };
         let job = steps::start(c, &d);
         loop {

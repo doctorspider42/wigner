@@ -94,6 +94,9 @@ pub struct Choices {
     pub voice: bool,
     pub brain: String,
     pub mic: Option<String>,
+    /// Modele mowy do pobrania (id z asr_models.json) i ten, którego używać.
+    pub asr: Vec<String>,
+    pub asr_active: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -230,7 +233,7 @@ fn py_ok(python: &Path, code: &str) -> bool {
 pub fn is_present(root: &Path, m: Module) -> bool {
     match m {
         Module::Core => root.join(".venv/Scripts/basal-serve.exe").is_file() && py_ok(&py(root), "import faster_whisper, silero_vad, sounddevice, httpx"),
-        Module::Ear => py_ok(&py(root), "from faster_whisper.utils import download_model; download_model('large-v3-turbo', local_files_only=True)"),
+        Module::Ear => asr_rows(root).iter().any(|r| r.installed),
         // wagi siedzą w Ollamie; w katalogu wystarczą tokenizer, szablon i kalibracja (GGUF idzie do kosza po `ollama create`)
         Module::Gate => basal_meta_ok(&root.join(BASAL_DIR)) && ollama_has(BASAL_OLLAMA),
         Module::Voice => {
@@ -291,6 +294,69 @@ pub fn dir_size(p: &Path) -> u64 {
         .sum()
 }
 
+// ------------------------------------------------------------------------------------ modele mowy
+
+/// Modele z asr_models.json i co z nich już jest na dysku (wagi w cache HF, silnik w swoim venvie).
+pub fn asr_rows(root: &Path) -> Vec<crate::asr_picker::Row> {
+    let man: serde_json::Value = std::fs::read_to_string(root.join("asr_models.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({"models": [{"id": "whisper-large-v3-turbo", "name": "Whisper large-v3-turbo", "engine": "faster-whisper",
+            "repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo", "weights": "model.bin", "size_gb": 1.6, "vram_gb": 1.0}]}));
+    let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
+    let f = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
+    let engines = man.get("engines").cloned().unwrap_or_default();
+    man.get("models").and_then(|m| m.as_array()).cloned().unwrap_or_default().iter().map(|m| {
+        let engine = s(m, "engine");
+        let eng = engines.get(&engine).cloned().unwrap_or_default();
+        let venv = s(&eng, "venv");
+        let engine_ok = engine == "faster-whisper" || venv.is_empty() || root.join(&venv).join("wigner-engine.json").is_file();
+        let snaps = hf_hub().join(format!("models--{}", s(m, "repo").replace('/', "--"))).join("snapshots");
+        let weights = s(m, "weights");
+        let have = std::fs::read_dir(&snaps).map(|rd| rd.flatten().any(|e| e.path().join(&weights).is_file())).unwrap_or(false);
+        crate::asr_picker::Row {
+            id: s(m, "id"),
+            name: s(m, "name"),
+            size_gb: f(m, "size_gb"),
+            vram_gb: f(m, "vram_gb"),
+            note: s(m, "note"),
+            engine,
+            engine_gb: if engine_ok { 0.0 } else { f(&eng, "size_gb") },
+            recommended: m.get("recommended").and_then(|x| x.as_bool()).unwrap_or(false),
+            installed: have && engine_ok,
+            active: false,
+            progress: None,
+        }
+    }).collect()
+}
+
+/// Domyślny model mowy: z settings.json, a na świeżo — polecany, jeśli jest GPU (inaczej domyślny z manifestu).
+pub fn asr_default(root: &Path, gpu: bool) -> String {
+    let st: Option<serde_json::Value> = std::fs::read_to_string(root.join("data/settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok());
+    if let Some(id) = st.as_ref().and_then(|v| v.get("asr_model")).and_then(|x| x.as_str()) {
+        return id.to_owned();
+    }
+    let man: Option<serde_json::Value> = std::fs::read_to_string(root.join("asr_models.json")).ok().and_then(|s| serde_json::from_str(&s).ok());
+    let rec = man.as_ref().and_then(|m| m.get("models")?.as_array()?.iter().find(|x| x.get("recommended").and_then(|r| r.as_bool()) == Some(true))?.get("id")?.as_str().map(str::to_owned));
+    let def = man.as_ref().and_then(|m| m.get("default")?.as_str().map(str::to_owned)).unwrap_or_else(|| "whisper-large-v3-turbo".into());
+    // istniejąca instalacja bez wyboru = słuchała domyślnym (Whisperem) — nie podmieniamy jej po cichu
+    if gpu && st.is_none() { rec.unwrap_or(def) } else { def }
+}
+
+/// Ile GB pobiorą zaznaczone modele (silnik liczony raz).
+pub fn asr_gb(rows: &[crate::asr_picker::Row], get: &[String]) -> f32 {
+    let mut engines: Vec<&str> = Vec::new();
+    rows.iter().filter(|r| get.contains(&r.id) && !r.installed).map(|r| {
+        let e = if r.engine_gb > 0.0 && !engines.contains(&r.engine.as_str()) {
+            engines.push(&r.engine);
+            r.engine_gb
+        } else {
+            0.0
+        };
+        r.size_gb + e
+    }).sum()
+}
+
 fn hf_hub() -> PathBuf {
     match std::env::var_os("HF_HOME") {
         Some(h) => PathBuf::from(h).join("hub"),
@@ -316,8 +382,11 @@ pub fn start(c: Choices, det: &Detected) -> Job {
         if m == Module::Voice && !c.voice {
             continue;
         }
-        let done = det.has(m);
-        rows.push(Row { module: m, frac: if done { 1.0 } else { 0.0 }, state: if done { RowState::Done } else { RowState::Waiting }, weight: if done { 0.0 } else { m.gb() } });
+        // słuch: gotowe dopiero, gdy są wszystkie zaznaczone modele
+        let ear_gb = if m == Module::Ear { asr_gb(&asr_rows(&c.root), &c.asr) } else { 0.0 };
+        let done = if m == Module::Ear { ear_gb <= 0.0 } else { det.has(m) };
+        let weight = if m == Module::Ear { ear_gb } else { m.gb() };
+        rows.push(Row { module: m, frac: if done { 1.0 } else { 0.0 }, state: if done { RowState::Done } else { RowState::Waiting }, weight: if done { 0.0 } else { weight } });
     }
     let progress = Arc::new(Mutex::new(Progress { rows, ..Default::default() }));
     let job = Job { progress: progress.clone(), cancel: Arc::new(AtomicBool::new(false)), child: Arc::new(AtomicU32::new(0)) };
@@ -505,13 +574,31 @@ impl Worker {
         )
     }
 
+    /// Zaznaczone modele mowy przez `asr.py install` — ten sam kod co „Pobierz” w ustawieniach.
     fn ear(&mut self, root: &Path) -> R {
-        let tick = Self::watch(Module::Ear, hf_hub(), Module::Ear.gb(), 0.0, 0.99);
-        self.run_cmd(
-            "Whisper large-v3-turbo",
-            Command::new(py(root)).args(["-c", "from faster_whisper.utils import download_model; download_model('large-v3-turbo')"]).current_dir(root),
-            tick,
-        )
+        let rows = asr_rows(root);
+        let todo: Vec<_> = rows.iter().filter(|r| self.c.asr.contains(&r.id) && !r.installed).cloned().collect();
+        let total = asr_gb(&rows, &self.c.asr).max(0.1);
+        let mut done = 0.0;
+        for r in todo {
+            let left = asr_gb(&asr_rows(root), std::slice::from_ref(&r.id));
+            let (lo, hi) = (done / total, (done + left) / total);
+            // postęp: przyrost cache HF i venvu silnika
+            let dirs = [hf_hub(), root.join(".venv-asr")];
+            let base: u64 = dirs.iter().map(|d| dir_size(d)).sum();
+            let mut last = Instant::now() - Duration::from_secs(5);
+            let tick = move |w: &Self| {
+                if last.elapsed() < Duration::from_millis(1500) {
+                    return;
+                }
+                last = Instant::now();
+                let grown = dirs.iter().map(|d| dir_size(d)).sum::<u64>().saturating_sub(base) as f32 / (left.max(0.1) * 1e9);
+                w.frac(Module::Ear, lo + (hi - lo) * grown.min(1.0));
+            };
+            self.run_cmd(&r.name, Command::new(py(root)).arg(root.join("asr.py")).args(["install", &r.id]).current_dir(root), tick)?;
+            done += left;
+        }
+        Ok(())
     }
 
     fn gate(&mut self, root: &Path) -> R {
@@ -622,6 +709,9 @@ impl Worker {
             o.remove("effort");
         }
         o.insert("brain".into(), self.c.brain.clone().into());
+        if !self.c.asr_active.is_empty() {
+            o.insert("asr_model".into(), self.c.asr_active.clone().into());
+        }
         if let Some(mic) = &self.c.mic {
             o.insert("device_name".into(), mic.clone().into());
             o.remove("device");
@@ -640,7 +730,7 @@ impl Worker {
 pub fn refresh(root: &Path, python: bool, ui: bool) -> R {
     let progress = Arc::new(Mutex::new(Progress::default()));
     let log = std::fs::OpenOptions::new().create(true).append(true).open(root.join("data/update.log")).ok();
-    let c = Choices { root: root.to_path_buf(), name: String::new(), voice: false, brain: String::new(), mic: None };
+    let c = Choices { root: root.to_path_buf(), name: String::new(), voice: false, brain: String::new(), mic: None, asr: Vec::new(), asr_active: String::new() };
     let mut w = Worker { c, progress, cancel: Arc::new(AtomicBool::new(false)), child: Arc::new(AtomicU32::new(0)), log };
     if python {
         w.core(root)?;
@@ -723,6 +813,6 @@ pub fn launch(root: &Path, tts: bool, prefs: bool) -> Result<(), String> {
 }
 
 /// Ile GB do pobrania przy tych wyborach.
-pub fn download_gb(det: &Detected, voice: bool) -> f32 {
-    Module::ALL.iter().filter(|m| !det.has(**m) && (**m != Module::Voice || voice)).map(|m| m.gb()).sum::<f32>().max(0.0)
+pub fn download_gb(det: &Detected, voice: bool, asr_gb: f32) -> f32 {
+    Module::ALL.iter().filter(|m| **m != Module::Ear && !det.has(**m) && (**m != Module::Voice || voice)).map(|m| m.gb()).sum::<f32>().max(0.0) + asr_gb
 }

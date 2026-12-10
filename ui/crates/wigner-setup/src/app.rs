@@ -8,12 +8,14 @@ use crate::dust::{Dust, Target};
 use crate::gfx::{self, H, W, a, mono, sans, text};
 use crate::look::{self, ACCENT, AMBER, BG, DIM, FAINT, GREEN, LINE, RED, TEXT, TEXT2, VIOLET};
 use crate::mic::Mic;
+use crate::asr_picker::{self, Action, Mode, Row as AsrRow};
 use crate::steps::{self, Choices, Detected, Job, Module, RowState};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Welcome,
     Modules,
+    Hearing,
     Mic,
     Install,
     Done,
@@ -51,6 +53,11 @@ pub struct Setup {
     brain: String,
     mic: Option<Mic>,
 
+    /// Modele mowy (asr_models.json): wszystkie, zaznaczone do pobrania, aktywny.
+    asr: Vec<AsrRow>,
+    asr_get: Vec<String>,
+    asr_active: String,
+
     job: Option<Job>,
     rate: f32,
     rate_at: (Instant, f32),
@@ -80,6 +87,9 @@ impl Setup {
             cloud: true,
             brain: "claude".into(),
             mic: None,
+            asr: Vec::new(),
+            asr_get: Vec::new(),
+            asr_active: String::new(),
             job: None,
             rate: 0.0,
             rate_at: (Instant::now(), 0.0),
@@ -89,7 +99,7 @@ impl Setup {
         };
         s.redetect();
         if let Some(i) = demo.screen {
-            let scr = [Screen::Welcome, Screen::Modules, Screen::Mic, Screen::Install, Screen::Done][i.min(4)];
+            let scr = [Screen::Welcome, Screen::Modules, Screen::Hearing, Screen::Mic, Screen::Install, Screen::Done][i.min(5)];
             if scr == Screen::Install {
                 s.job = Some(Job::demo(demo.progress));
             }
@@ -107,6 +117,12 @@ impl Setup {
         });
         self.detected = None;
         self.detect_rx = Some(rx);
+        self.asr = steps::asr_rows(&self.root);
+        self.asr_active = steps::asr_default(&self.root, steps::which("nvidia-smi").is_some());
+        if !self.asr.iter().any(|r| r.id == self.asr_active) {
+            self.asr_active = self.asr.first().map(|r| r.id.clone()).unwrap_or_default();
+        }
+        self.asr_get = self.asr.iter().filter(|r| r.id == self.asr_active && !r.installed).map(|r| r.id.clone()).collect();
     }
 
     fn go(&mut self, s: Screen) {
@@ -134,6 +150,8 @@ impl Setup {
             voice: self.voice,
             brain: self.brain.clone(),
             mic: self.mic.as_ref().and_then(|m| m.name().map(str::to_owned)),
+            asr: self.asr_get.clone(),
+            asr_active: self.asr_active.clone(),
         };
         self.rate = 0.0;
         self.rate_at = (Instant::now(), 0.0);
@@ -150,6 +168,7 @@ fn target(s: Screen, p: f32) -> Target {
     match s {
         Screen::Welcome => Target { t: 0.16, center: pos2(640.0, 330.0), size: 620.0, energy: 0.6 },
         Screen::Modules => Target { t: 0.42, center: pos2(320.0, 360.0), size: 300.0, energy: 0.5 },
+        Screen::Hearing => Target { t: 0.6, center: pos2(820.0, 470.0), size: 150.0, energy: 0.6 },
         Screen::Mic => Target { t: 0.82, center: pos2(650.0, 340.0), size: 220.0, energy: 0.9 },
         Screen::Install => Target { t: 0.05 + 0.95 * p.powf(0.85), center: pos2(268.0, 340.0), size: 400.0, energy: 0.7 },
         Screen::Done => Target { t: 1.0, center: pos2(480.0, 204.0), size: 380.0, energy: 1.0 },
@@ -212,10 +231,11 @@ impl eframe::App for Setup {
             }
             self.dust.paint(ui.painter(), time);
             let done = self.screen == Screen::Done;
-            gfx::title_bar(ui, self.screen.index(), 5, done);
+            gfx::title_bar(ui, self.screen.index(), 6, done);
             match self.screen {
                 Screen::Welcome => self.welcome(ui),
                 Screen::Modules => self.modules(ui),
+                Screen::Hearing => self.hearing(ui),
                 Screen::Mic => self.mic_screen(ui),
                 Screen::Install => self.install_screen(ui, p),
                 Screen::Done => self.done_screen(ui),
@@ -365,7 +385,7 @@ impl Setup {
                 text(ui, pos2(x, 262.0), Align2::LEFT_CENTER, "…", look::light(64.0), DIM);
             }
             Some(d) => {
-                let total = steps::download_gb(d, self.voice);
+                let total = steps::download_gb(d, self.voice, steps::asr_gb(&self.asr, &self.asr_get));
                 if total < 0.01 {
                     gfx::check(ui.painter(), pos2(x + 24.0, 262.0), 22.0);
                 } else {
@@ -388,6 +408,61 @@ impl Setup {
             self.go(Screen::Welcome);
         }
         if gfx::pill(ui, Rect::from_min_size(pos2(x + 112.0, 384.0), vec2(136.0, 52.0)), "Dalej", true, self.detected.is_some()).clicked() {
+            self.go(Screen::Hearing);
+        }
+    }
+
+    /// Krok „Słuch”: które modele mowy pobrać i którego używać. Ta sama lista co w ustawieniach widgetu.
+    fn hearing(&mut self, ui: &mut egui::Ui) {
+        text(ui, pos2(56.0, 104.0), Align2::LEFT_CENTER, "Jak mam słuchać?", look::light(40.0), TEXT);
+        let rows: Vec<AsrRow> = self.asr.iter().map(|r| AsrRow { active: r.id == self.asr_active, ..r.clone() }).collect();
+        let list = Rect::from_min_size(pos2(56.0, 150.0), vec2(584.0, H - 180.0));
+        let act = ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| asr_picker::list(ui, &rows, Mode::Install, &self.asr_get)).inner;
+        match act {
+            Some(Action::Pick(id)) => {
+                if self.asr.iter().any(|r| r.id == id && !r.installed) && !self.asr_get.contains(&id) {
+                    self.asr_get.push(id.clone());
+                }
+                self.asr_active = id;
+            }
+            Some(Action::Toggle(id)) if id != self.asr_active => {
+                if let Some(i) = self.asr_get.iter().position(|x| *x == id) {
+                    self.asr_get.remove(i);
+                } else {
+                    self.asr_get.push(id);
+                }
+            }
+            _ => {}
+        }
+        // prawa kolumna: ile pobrać, GPU, VRAM
+        let x = 680.0;
+        asr_picker::icon(ui.painter(), pos2(x + 10.0, 162.0), 20.0, "down", FAINT);
+        let total = steps::asr_gb(&self.asr, &self.asr_get);
+        if total < 0.01 {
+            gfx::check(ui.painter(), pos2(x + 24.0, 220.0), 22.0);
+        } else {
+            let r = text(ui, pos2(x, 220.0), Align2::LEFT_CENTER, &asr_picker::gb(total), look::light(64.0), TEXT);
+            text(ui, pos2(r.right() + 10.0, 230.0), Align2::LEFT_CENTER, "GB", sans(24.0), DIM);
+        }
+        let gpu = self.detected.as_ref().and_then(|d| d.gpu.clone());
+        let mut y = 272.0;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, y), vec2(240.0, 32.0))), |ui| {
+            match &gpu {
+                Some(g) => asr_picker::icon_chip(ui, "chip", g, GREEN, "karta graficzna"),
+                None => asr_picker::icon_chip(ui, "chip", "CPU", AMBER, "bez GPU — wolniej; Whisper da radę, Cohere będzie się wlókł"),
+            }
+        });
+        y += 42.0;
+        // Cohere 2B + bramka w Ollamie (~3,7 GB) = na styk na 8 GB
+        if rows.iter().any(|r| r.active && r.vram_gb >= 4.0) {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, y), vec2(240.0, 32.0))), |ui| {
+                asr_picker::icon_chip(ui, "warn", "VRAM", AMBER, "z bramką (~3,7 GB) będzie na styk przy 8 GB — jak się dławi, weź nano albo Whispera");
+            });
+        }
+        if gfx::pill(ui, Rect::from_min_size(pos2(x, H - 92.0), vec2(64.0, 52.0)), "←", false, true).on_hover_text("Wstecz").clicked() {
+            self.go(Screen::Modules);
+        }
+        if gfx::pill(ui, Rect::from_min_size(pos2(x + 76.0, H - 92.0), vec2(136.0, 52.0)), "→", true, !self.asr_active.is_empty()).on_hover_text("Dalej").clicked() {
             self.go(Screen::Mic);
         }
     }
@@ -446,7 +521,7 @@ impl Setup {
         let skip = text(ui, pos2(540.0, H - 66.0), Align2::LEFT_CENTER, "pomiń", sans(14.0), ACCENT);
         let skip_clicked = ui.interact(skip.expand(10.0), ui.scope_id().with("skip"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
         if gfx::pill(ui, Rect::from_min_size(pos2(668.0, H - 92.0), vec2(100.0, 52.0)), "Wstecz", false, true).clicked() {
-            self.go(Screen::Modules);
+            self.go(Screen::Hearing);
         }
         if gfx::pill(ui, Rect::from_min_size(pos2(780.0, H - 92.0), vec2(140.0, 52.0)), "Instaluj", true, true).clicked() || skip_clicked {
             if skip_clicked {

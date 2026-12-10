@@ -556,6 +556,12 @@ pub fn draw_icon(p: &egui::Painter, c: egui::Pos2, size: f32, kind: &str, color:
         }).collect()
     };
     match kind {
+        "wave" => {
+            // fala dźwięku: pięć pionowych kresek
+            for (x, h) in [(-0.36, 0.1), (-0.18, 0.24), (0.0, 0.38), (0.18, 0.24), (0.36, 0.1)] {
+                p.line_segment([pt(x, -h), pt(x, h)], st);
+            }
+        }
         "ear" => {
             // ucho: łuk z „ogonkiem” i mały zawijas w środku
             let mut v = arc(0.0, -0.08, 0.26, std::f32::consts::PI * 1.05, std::f32::consts::PI * 2.15);
