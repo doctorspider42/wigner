@@ -90,8 +90,8 @@ def type_text(text):
 
 def youtube_search(query):
     """Otwórz wyniki wyszukiwania YouTube na TV przez deep link."""
-    from urllib.parse import quote_plus
-    url = "https://www.youtube.com/results?search_query=" + quote_plus(query)
+    from urllib.parse import quote
+    url = "https://www.youtube.com/results?search_query=" + quote(query)
     output = adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"'{url}'",
                  ALIASES["youtube"]).decode(errors="replace")
     if "Error" in output or "Exception" in output:
