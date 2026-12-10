@@ -275,6 +275,10 @@ class Engine:
     def close(self):
         pass
 
+    def warmup(self) -> tuple[int, int] | None:
+        """Postęp rozgrzewki w tle (gotowe, wszystkie) albo None, gdy silnik działa już pełną parą."""
+        return None
+
 
 def _add_cuda_dlls():
     """cuBLAS/cuDNN z pakietów nvidia-* w venvie — bez nich CTranslate2 na Windows nie widzi GPU."""
@@ -336,7 +340,11 @@ class CohereEngine(Engine):
                 raise RuntimeError("silnik Cohere nie jest zainstalowany (.venv-asr) — pobierz model w ustawieniach")
             logs = ROOT / "data"
             logs.mkdir(exist_ok=True)
-            env = dict(os.environ, PYTHONIOENCODING="utf-8", TQDM_DISABLE="1")
+            # skompilowane grafy trzymamy obok silnika, nie w %TEMP% (sprzątanie dysku by je zjadło):
+            # kolejny start nie kompiluje od zera, a usunięcie silnika czyści je razem z venvem
+            cache = py.parent.parent / "compile-cache"
+            env = dict(os.environ, PYTHONIOENCODING="utf-8", TQDM_DISABLE="1",
+                       TORCHINDUCTOR_CACHE_DIR=str(cache / "inductor"), TRITON_CACHE_DIR=str(cache / "triton"))
             self.proc = subprocess.Popen([str(py), str(ROOT / "asr_server.py"), "--port", str(SERVER_PORT)], cwd=ROOT, env=env,
                                          stdout=open(logs / "asr_server.log", "ab"), stderr=subprocess.STDOUT,
                                          stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
@@ -353,7 +361,12 @@ class CohereEngine(Engine):
             raise RuntimeError(f"Cohere nie wstał: {r.text[:200]}")
         h = r.json()
         self.device = h.get("device", "?")
-        log(f"{self.name} na {self.device} (załadowany i rozgrzany w {time.perf_counter() - t0:.1f} s)")
+        log(f"{self.name} na {self.device} (załadowany w {time.perf_counter() - t0:.1f} s, rozgrzewka w tle)")
+
+    def warmup(self) -> tuple[int, int] | None:
+        """(gotowe, wszystkie) kubełki rozgrzewki albo None, gdy już po wszystkim."""
+        h = self._health() or {}
+        return (h.get("warm", 0), h.get("warm_total", 0)) if h.get("warming") else None
 
     def _health(self) -> dict | None:
         try:

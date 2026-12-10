@@ -2373,8 +2373,32 @@ class Assistant:
         except Exception as e:
             models = []
             log("⚠️", f"Lista modeli mowy: {e}")
+        eng = getattr(self, "whisper", None)
+        try:
+            w = eng.warmup() if eng is not None else None
+        except Exception:
+            w = None
         events.bus.emit("asr_models", models=models, active=asr.resolve(self.args.whisper)["id"], busy=self.asr_busy,
-                        switching=self.asr_switching, clean=bool(load_settings().get("asr_clean", False)))
+                        switching=self.asr_switching, clean=bool(load_settings().get("asr_clean", False)),
+                        warming=list(w) if w else None)
+
+    def watch_warmup(self):
+        """Cohere rozgrzewa kubełki w tle (do kilku minut przy pustym cache) — pokazujemy postęp w UI."""
+        if getattr(self, "_warm_watch", False):
+            return
+        self._warm_watch = True
+
+        def run():
+            try:
+                while (eng := self.whisper) is not None and eng.warmup() is not None:
+                    self.emit_asr()
+                    time.sleep(3)
+                self.emit_asr()
+            except Exception:
+                pass
+            finally:
+                self._warm_watch = False
+        threading.Thread(target=run, daemon=True, name="asr-warmup").start()
 
     def asr_install(self, model_id: str):
         if self.asr_job is not None:
@@ -2457,6 +2481,7 @@ class Assistant:
             self.args.whisper = model_id
             save_settings(asr_model=model_id)
             log("👂", f"Słucham teraz przez {m['name']}")
+            self.watch_warmup()
         except Exception as e:
             self.args.whisper = prev
             log("⚠️", f"Przełączenie na {m['name']} nie wyszło: {e}")
@@ -2761,6 +2786,7 @@ def main():
     a.emit_mcp()
     a.emit_hue()
     a.emit_asr()
+    a.watch_warmup()
     try:
         a.run_wav(args.wav) if args.wav else a.run_mic()
     except KeyboardInterrupt:

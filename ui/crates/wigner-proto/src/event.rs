@@ -234,6 +234,9 @@ pub struct AsrModels {
     pub switching: Option<String>,
     #[serde(default)]
     pub clean: bool,
+    /// Cohere kompiluje kubełki długości w tle: [gotowe, wszystkie]; do tego czasu zdania idą wolniejszą ścieżką
+    #[serde(default)]
+    pub warming: Option<[u32; 2]>,
 }
 
 /// Stan Philips Hue: sparowanie z UI (wyszukiwanie mostka, czekanie na przycisk).
@@ -700,8 +703,8 @@ mod tests {
         assert!(matches!(&e.kind, EventKind::Mcp { servers, .. } if servers[0].tools == 17));
         let e = Event::parse(r#"{"t":7,"type":"hue_state","paired":true,"ip":"10.0.0.2","lights":7,"rooms":["Salon"],"state":"paired"}"#).unwrap();
         assert!(matches!(&e.kind, EventKind::HueState(h) if h.lights == 7 && h.paired));
-        let e = Event::parse(r#"{"t":7,"type":"asr_models","models":[{"id":"cohere-transcribe-2","name":"Cohere","size_gb":4.3,"vram_gb":4.5,"installed":true,"active":true}],"active":"cohere-transcribe-2","busy":{"id":"x","stage":"model","frac":0.5,"done_gb":1.0,"total_gb":2.0},"switching":null,"clean":true}"#).unwrap();
-        assert!(matches!(&e.kind, EventKind::AsrModels(a) if a.models[0].installed && a.busy.as_ref().is_some_and(|b| b.frac == 0.5) && a.clean));
+        let e = Event::parse(r#"{"t":7,"type":"asr_models","models":[{"id":"cohere-transcribe-2","name":"Cohere","size_gb":4.3,"vram_gb":4.5,"installed":true,"active":true}],"active":"cohere-transcribe-2","busy":{"id":"x","stage":"model","frac":0.5,"done_gb":1.0,"total_gb":2.0},"switching":null,"clean":true,"warming":[3,7]}"#).unwrap();
+        assert!(matches!(&e.kind, EventKind::AsrModels(a) if a.models[0].installed && a.busy.as_ref().is_some_and(|b| b.frac == 0.5) && a.clean && a.warming == Some([3, 7])));
         assert_eq!(serde_json::to_string(&Command::AsrUse { id: "x".into() }).unwrap(), r#"{"cmd":"asr_use","id":"x"}"#);
         let e = Event::parse(r#"{"t":6,"type":"timer_ring","what":"makaron","id":"x1","kind":"minutnik","late_s":0}"#).unwrap();
         assert!(matches!(e.kind, EventKind::TimerRing { .. }));

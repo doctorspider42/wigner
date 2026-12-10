@@ -407,6 +407,9 @@ impl State {
             look::dot_chip(ui, &format!("ładuję {name}…"), true, look::VIOLET, false);
             ui.add_space(10.0);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+        } else if let Some([done, total]) = asr.warming {
+            look::dot_chip(ui, &format!("rozgrzewam {done}/{total}"), true, look::AMBER, false);
+            ui.add_space(10.0);
         }
         let rows: Vec<Row> = asr.models.iter().map(|m| Row {
             id: m.id.clone(),
