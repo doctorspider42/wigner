@@ -77,6 +77,28 @@ def remote(key):
     return adb("shell", "input", "keyevent", str(KEYS[key])).decode().strip() or f"Wysłano {key}"
 
 
+def type_text(text):
+    """Wpisz tekst w aktywne pole TV. adb input text nie przyjmuje polskich znaków ani niektórych symboli."""
+    import unicodedata
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().replace("ł", "l")
+    plain = re.sub(r"[^A-Za-z0-9 .,\-_]", "", plain).strip()
+    if not plain:
+        raise ValueError("Nic do wpisania po usunięciu nieobsługiwanych znaków.")
+    adb("shell", "input", "text", plain.replace(" ", "%s"))
+    return f"Wpisano: {plain}"
+
+
+def youtube_search(query):
+    """Otwórz wyniki wyszukiwania YouTube na TV przez deep link."""
+    from urllib.parse import quote_plus
+    url = "https://www.youtube.com/results?search_query=" + quote_plus(query)
+    output = adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"'{url}'",
+                 ALIASES["youtube"]).decode(errors="replace")
+    if "Error" in output or "Exception" in output:
+        raise RuntimeError(output.strip())
+    return f"Otwarto wyszukiwanie YouTube: {query}"
+
+
 def status():
     data = adb("shell", "dumpsys", "activity", "activities").decode(errors="replace")
     return "\n".join(line.strip() for line in data.splitlines()
@@ -104,6 +126,10 @@ TOOLS = {
                      "jeśli odbiega od żądania, zgłoś to człowiekowi.",
                      S({"action": {"type": "string", "enum": ["on", "off", "status", "styles", "set_style"]},
                         "style": {"type": "string"}, "preset": {"type": "string"}}, ["action"])),
+    "tv_type_text": (type_text, "Wpisz tekst w aktywne pole tekstowe na TV (np. wyszukiwarka). "
+                     "Polskie znaki zamieniane na łacińskie.", S({"text": {"type": "string"}}, ["text"])),
+    "tv_youtube_search": (youtube_search, "Wyszukaj na YouTube na TV i pokaż wyniki. Potem tv_screen i "
+                          "strzałki + ok, żeby odpalić film.", S({"query": {"type": "string"}}, ["query"])),
     "tv_status": (status, "Sprawdź, jaka aplikacja lub okno jest teraz na wierzchu na TV.", S({})),
     "tv_picture_style": (picture, "Tryb obrazu samego telewizora. Użyj dla „tryb gry”, „obraz standardowy”. "
                          "Bez argumentu odczytuje bieżący tryb i dostępne presety dla aktualnego źródła. "
