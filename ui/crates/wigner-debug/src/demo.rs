@@ -74,7 +74,7 @@ impl Demo {
                 self.emit(json!({"t": now, "type": "log", "icon": "🎙️", "msg": format!("Demo: mikrofon → {index:?}")}));
                 self.emit_devices();
             }
-            Command::SetVoice { voice, speed, steps } => {
+            Command::SetVoice { voice, speed, steps, .. } => {
                 if let Some(v) = voice {
                     self.voice.0 = v.clone();
                 }

@@ -305,8 +305,14 @@ pub enum Command {
     RemovePermRule { index: usize },
     /// Mózg: "claude" albo "codex", model z listy, effort (tylko Codex).
     SetBrain { brain: String, model: Option<String>, effort: Option<String>, thinking: Option<bool> },
-    /// Głos syntezatora: styl (np. "F3"), tempo 0,7–2,0, jakość (kroki syntezy 5–12). Wszystko opcjonalne.
-    SetVoice { voice: Option<String>, speed: Option<f32>, steps: Option<u32> },
+    /// Głos syntezatora: styl (np. "F3"), tempo 0,7–2,0, jakość (kroki syntezy 5–12), głośność 0–100 %. Wszystko opcjonalne.
+    SetVoice {
+        voice: Option<String>,
+        speed: Option<f32>,
+        steps: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume: Option<u32>,
+    },
     /// Powiedz zdanie próbne aktualnym głosem.
     PreviewVoice,
     /// Dodaj przypomnienie: `at` = "GG:MM" (najbliższa taka godzina) albo "RRRR-MM-DD GG:MM";
@@ -592,6 +598,9 @@ pub enum EventKind {
         speed: f32,
         #[serde(default)]
         steps: u32,
+        /// Głośność mowy w procentach; starszy asystent jej nie wysyła = 100.
+        #[serde(default = "full_volume")]
+        volume: u32,
     },
     /// Aktualny mózg + co można wybrać (modele Codexa pochodzą z konta użytkownika).
     BrainConfig {
@@ -719,6 +728,10 @@ pub fn now_unix() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+fn full_volume() -> u32 {
+    100
 }
 
 #[cfg(test)]

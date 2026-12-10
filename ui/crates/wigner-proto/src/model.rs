@@ -84,6 +84,8 @@ pub struct VoiceInfo {
     pub voice: Option<String>,
     pub speed: f32,
     pub steps: u32,
+    /// Głośność mowy, 0–100 %.
+    pub volume: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -634,7 +636,7 @@ impl AssistantModel {
                 self.devices_switchable = *switchable;
             }
             EventKind::Name { name } => self.name = Some(name.clone()),
-            EventKind::VoiceConfig { engine, available, voices, voice, speed, steps } => {
+            EventKind::VoiceConfig { engine, available, voices, voice, speed, steps, volume } => {
                 self.voice = Some(VoiceInfo {
                     engine: engine.clone(),
                     available: *available,
@@ -642,6 +644,7 @@ impl AssistantModel {
                     voice: voice.clone(),
                     speed: *speed,
                     steps: *steps,
+                    volume: *volume,
                 });
             }
             EventKind::BrainConfig { brain, model, effort, thinking, options, efforts } => {

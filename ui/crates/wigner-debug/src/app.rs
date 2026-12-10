@@ -950,7 +950,7 @@ pub fn voice_picker(ui: &mut egui::Ui, info: Option<&wigner_proto::model::VoiceI
             }
         });
         if pick != cur {
-            out.push(Command::SetVoice { voice: Some(pick), speed: None, steps: None });
+            out.push(Command::SetVoice { voice: Some(pick), speed: None, steps: None, volume: None });
         }
         if ui.button("🔊 posłuchaj").clicked() {
             out.push(Command::PreviewVoice);
@@ -965,10 +965,10 @@ pub fn voice_picker(ui: &mut egui::Ui, info: Option<&wigner_proto::model::VoiceI
     let r2 = ui.add(egui::Slider::new(&mut steps, 5..=12).text("jakość (kroki)"));
     ui.data_mut(|d| d.insert_temp(id, (speed, steps)));
     if (r1.drag_stopped() || (r1.changed() && !r1.dragged())) && (speed - v.speed).abs() > 0.001 {
-        out.push(Command::SetVoice { voice: None, speed: Some(speed), steps: None });
+        out.push(Command::SetVoice { voice: None, speed: Some(speed), steps: None, volume: None });
     }
     if (r2.drag_stopped() || (r2.changed() && !r2.dragged())) && steps != v.steps {
-        out.push(Command::SetVoice { voice: None, speed: None, steps: Some(steps) });
+        out.push(Command::SetVoice { voice: None, speed: None, steps: Some(steps), volume: None });
     }
     out
 }

@@ -324,9 +324,11 @@ def queue_iter(q: queue.Queue):
 
 
 def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop: threading.Event | None = None,
-                     first_steps: int = 5, wait_for_voice=lambda: None, on_finished=lambda: None, device=None):
+                     first_steps: int = 5, wait_for_voice=lambda: None, on_finished=lambda: None, device=None,
+                     gain=lambda: 1.0):
     """Synteza zdanie po zdaniu w tle + odtwarzanie z amplitudą dla chmury (zdarzenia `voice`).
-    `sentences` może być generatorem, który dopiero się zapełnia (strumień od Claude'a)."""
+    `sentences` może być generatorem, który dopiero się zapełnia (strumień od Claude'a).
+    `gain()` = głośność 0–1, czytana co blok, więc suwak działa w trakcie zdania."""
     q: queue.Queue = queue.Queue(maxsize=2)
 
     def enqueue(item):
@@ -384,7 +386,8 @@ def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop
                     break
                 b = pcm[i:i + block]
                 events.bus.emit("voice", rms=round(float(np.sqrt(np.mean(b * b))), 5))
-                stream.write(b.reshape(-1, 1))   # blokuje w tempie odtwarzania
+                g = gain()
+                stream.write((b if g >= 0.999 else b * np.float32(g)).reshape(-1, 1))   # blokuje w tempie odtwarzania
             else:
                 on_finished()
     finally:
@@ -396,11 +399,11 @@ def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop
             stream.close()
 
 
-def speak_sapi(text: str, stop: threading.Event | None = None, device=None):
+def speak_sapi(text: str, stop: threading.Event | None = None, device=None, volume: int = 100):
     """Paulina z SAPI. Na `stop` ubijamy PowerShella — milknie od razu."""
     ps = ("$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.Encoding]::UTF8; "
           "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-          "try { $s.SelectVoice('Microsoft Paulina Desktop') } catch {}; $s.Rate = 1; ")
+          f"try {{ $s.SelectVoice('Microsoft Paulina Desktop') }} catch {{}}; $s.Rate = 1; $s.Volume = {max(0, min(100, int(volume)))}; ")
     if device:
         ps += "$wav = New-Object IO.MemoryStream; $s.SetOutputToWaveStream($wav); "
     ps += "$s.Speak([Console]::In.ReadToEnd()); $s.Dispose(); "
@@ -590,7 +593,7 @@ class Assistant:
         self.mcp_status: dict | None = None
         self.operator_task: str | None = None
         self.operating = False
-        self.voice_pref: dict = dict(load_settings().get("voice") or {})   # {"style","speed","steps"}
+        self.voice_pref: dict = dict(load_settings().get("voice") or {})   # {"style","speed","steps","volume"}
         # szybkie komendy (fast.py): proste polecenia od razu, bez mózgu — opcja, domyślnie wyłączona
         self.fast_on = bool(load_settings().get("fast_actions", False))
         self.voice_on = bool(load_settings().get("voice_replies", True))   # wył. = odpowiedzi tylko jako napisy
@@ -2219,7 +2222,8 @@ class Assistant:
                 health = self.sync_voice(health)
                 steps = int(self.voice_pref.get("steps") or health.get("steps") or 8)
                 speak_chatterbox(it, self.http, on_play, self.stop_speaking, first_steps=min(5, steps),
-                                 wait_for_voice=self.wait_for_voice, on_finished=on_finished, device=device)
+                                 wait_for_voice=self.wait_for_voice, on_finished=on_finished, device=device,
+                                 gain=self.voice_gain)
                 return
             except Exception as e:
                 log("⚠️", f"Serwer TTS padł ({e}) — resztę mówię SAPI")
@@ -2232,7 +2236,7 @@ class Assistant:
             if self.stop_speaking.is_set():
                 break
             on_play(s)
-            speak_sapi(s, self.stop_speaking, device=device)
+            speak_sapi(s, self.stop_speaking, device=device, volume=self.voice_volume())
             if not self.stop_speaking.is_set():
                 on_finished()
 
@@ -2896,7 +2900,8 @@ class Assistant:
         """Jeśli serwer TTS ma inne ustawienia niż wybrane przez usera (np. po restarcie) — wyrównaj."""
         if not health or not health.get("voices") or not self.voice_pref:
             return health
-        want = {k: v for k, v in self.voice_pref.items() if v is not None}
+        # głośność gramy sami (mnożnik próbek) — serwer TTS jej nie zna
+        want = {k: v for k, v in self.voice_pref.items() if v is not None and k != "volume"}
         have = {"style": health.get("voice"), "speed": health.get("speed"), "steps": health.get("steps")}
         if all(have.get(k) == v for k, v in want.items()):
             return health
@@ -2915,7 +2920,7 @@ class Assistant:
         events.bus.emit("voice_config", engine=(h or {}).get("engine", "sapi"), available=bool(h and h.get("voices")),
                         voices=(h or {}).get("voices") or [], voice=(h or {}).get("voice") or p.get("style"),
                         speed=(h or {}).get("speed") or p.get("speed") or 1.05,
-                        steps=(h or {}).get("steps") or p.get("steps") or 8)
+                        steps=(h or {}).get("steps") or p.get("steps") or 8, volume=self.voice_volume())
 
     def _voice_watch(self):
         """Serwer TTS żyje osobno — co 10 s sprawdzamy, czy wstał / się zrestartował, i wyrównujemy głos."""
@@ -2928,13 +2933,23 @@ class Assistant:
                 last = key
             time.sleep(10)
 
-    def set_voice(self, style: str | None, speed: float | None, steps: int | None):
+    def voice_volume(self) -> int:
+        """Głośność mowy asystenta w procentach (0–100), domyślnie 100."""
+        v = self.voice_pref.get("volume")
+        return 100 if v is None else max(0, min(100, int(v)))
+
+    def voice_gain(self) -> float:
+        return self.voice_volume() / 100.0
+
+    def set_voice(self, style: str | None, speed: float | None, steps: int | None, volume: int | None = None):
         if style is not None:
             self.voice_pref["style"] = str(style)
         if speed is not None:
             self.voice_pref["speed"] = round(float(speed), 2)
         if steps is not None:
             self.voice_pref["steps"] = int(steps)
+        if volume is not None:
+            self.voice_pref["volume"] = max(0, min(100, int(volume)))
         save_settings(voice=self.voice_pref)
         h = self.sync_voice(chatterbox_ok(self.http))
         log("🗣️", f"Głos: {self.voice_pref}")
@@ -2997,7 +3012,7 @@ class Assistant:
             self.output_pref = pref
             self.emit_devices()
         elif c == "set_voice":
-            self.set_voice(cmd.get("voice"), cmd.get("speed"), cmd.get("steps"))
+            self.set_voice(cmd.get("voice"), cmd.get("speed"), cmd.get("steps"), cmd.get("volume"))
         elif c == "preview_voice":
             sample = f"Cześć, jestem {gate.ASSISTANT_NAME}. Tak teraz brzmię — szybko, wyraźnie i po polsku."
             threading.Thread(target=self.say, args=(sample, True), daemon=True, name="preview").start()   # odsłuch: zawsze
