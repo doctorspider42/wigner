@@ -18,3 +18,4 @@ pillow
 winrt-Windows.UI.Notifications>=4!10.0 ; sys_platform == "win32"
 winrt-Windows.Data.Xml.Dom ; sys_platform == "win32"
 winrt-Windows.Foundation ; sys_platform == "win32"
+yt-dlp

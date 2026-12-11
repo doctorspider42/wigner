@@ -99,6 +99,90 @@ def youtube_search(query):
     return f"Otwarto wyszukiwanie YouTube: {query}"
 
 
+def youtube_play(video, start=0):
+    """Odpal film YouTube na TV od podanej sekundy (deep link watch?v=...&t=)."""
+    vid = _video_id(video)
+    url = f"https://www.youtube.com/watch?v={vid}&t={max(0, int(start))}s"
+    output = adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"'{url}'",
+                 ALIASES["youtube"]).decode(errors="replace")
+    if "Error" in output or "Exception" in output:
+        raise RuntimeError(output.strip())
+    return f"Gra {vid} od {_clock(start)}"
+
+
+def _clock(sec):
+    sec = int(sec)
+    return f"{sec // 3600}:{sec // 60 % 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60}:{sec % 60:02d}"
+
+
+def _video_id(video):
+    """ID z linku, gołe ID albo zapytanie — wtedy pierwszy wynik wyszukiwania YouTube."""
+    video = video.strip()
+    m = re.search(r"(?:v=|youtu\.be/|shorts/)([\w-]{11})", video)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"[\w-]{11}", video):
+        return video
+    import yt_dlp
+    with yt_dlp.YoutubeDL({"quiet": True, "extract_flat": True, "skip_download": True}) as ydl:
+        entries = ydl.extract_info("ytsearch1:" + video, download=False).get("entries") or []
+    if not entries:
+        raise ValueError("Nie znalazłam takiego filmu na YouTube.")
+    return entries[0]["id"]
+
+
+def _norm(text):
+    import unicodedata
+    text = unicodedata.normalize("NFKD", text.lower().replace("ł", "l")).encode("ascii", "ignore").decode()
+    return re.findall(r"[a-z0-9]+", text)
+
+
+def youtube_find_text(video, phrase, lang="pl"):
+    """Pobierz napisy (także automatyczne) filmu i znajdź momenty, w których pada fraza (dopasowanie rozmyte)."""
+    import difflib
+    import json
+    import urllib.request
+    import yt_dlp
+    vid = _video_id(video)
+    with yt_dlp.YoutubeDL({"quiet": True, "skip_download": True}) as ydl:
+        info = ydl.extract_info("https://www.youtube.com/watch?v=" + vid, download=False)
+    tracks = {**(info.get("automatic_captions") or {}), **(info.get("subtitles") or {})}
+    track = tracks.get(lang) or next((v for k, v in tracks.items() if k.startswith(lang)), None)
+    if not track:
+        raise RuntimeError(f"Film {vid} nie ma napisów w języku {lang}. Dostępne: {', '.join(list(tracks)[:15])}")
+    url = next((t["url"] for t in track if t.get("ext") == "json3"), None)
+    if not url:
+        raise RuntimeError("Brak napisów w formacie json3.")
+    events = json.loads(urllib.request.urlopen(url, timeout=30).read())["events"]
+    words = []  # (słowo, sekunda)
+    for ev in events:
+        t0 = ev.get("tStartMs", 0)
+        for seg in ev.get("segs") or []:
+            for w in _norm(seg.get("utf8", "")):
+                words.append((w, (t0 + seg.get("tOffsetMs", 0)) / 1000))
+    target = " ".join(_norm(phrase))
+    n = max(1, len(target.split()))
+    hits = []
+    for i in range(len(words)):
+        for size in {n - 1, n, n + 1} - {0}:
+            chunk = " ".join(w for w, _ in words[i:i + size])
+            score = difflib.SequenceMatcher(None, target, chunk).ratio()
+            if score >= 0.7:
+                hits.append((score, words[i][1]))
+    hits.sort(key=lambda h: -h[0])
+    best = []
+    for score, sec in hits:
+        if all(abs(sec - s) > 15 for _, s in best):
+            best.append((score, sec))
+    if not best:
+        return f"„{phrase}” nie pada w napisach filmu „{info.get('title')}” ({vid})."
+    lines = []
+    for score, sec in best[:5]:
+        ctx = " ".join(w for w, s in words if sec - 4 <= s <= sec + 6)
+        lines.append(f"{_clock(sec)} (sekunda {int(sec)}, zgodność {score:.0%}): …{ctx}…")
+    return f"Film „{info.get('title')}” ({vid}):\n" + "\n".join(lines)
+
+
 def status():
     data = adb("shell", "dumpsys", "activity", "activities").decode(errors="replace")
     return "\n".join(line.strip() for line in data.splitlines()
@@ -130,6 +214,13 @@ TOOLS = {
                      "Polskie znaki zamieniane na łacińskie.", S({"text": {"type": "string"}}, ["text"])),
     "tv_youtube_search": (youtube_search, "Wyszukaj na YouTube na TV i pokaż wyniki. Potem tv_screen i "
                           "strzałki + ok, żeby odpalić film.", S({"query": {"type": "string"}}, ["query"])),
+    "tv_youtube_find_text": (youtube_find_text, "Znajdź, w której minucie filmu YouTube pada dany tekst "
+                             "(z napisów, także automatycznych). video = link, ID albo tytuł do wyszukania. "
+                             "Potem tv_youtube_play, żeby przeskoczyć w to miejsce na TV.",
+                             S({"video": {"type": "string"}, "phrase": {"type": "string"},
+                                "lang": {"type": "string", "description": "Domyślnie pl."}}, ["video", "phrase"])),
+    "tv_youtube_play": (youtube_play, "Odpal film YouTube na TV od podanej sekundy. video = link, ID albo tytuł.",
+                        S({"video": {"type": "string"}, "start": {"type": "integer"}}, ["video"])),
     "tv_status": (status, "Sprawdź, jaka aplikacja lub okno jest teraz na wierzchu na TV.", S({})),
     "tv_picture_style": (picture, "Tryb obrazu samego telewizora. Użyj dla „tryb gry”, „obraz standardowy”. "
                          "Bez argumentu odczytuje bieżący tryb i dostępne presety dla aktualnego źródła. "
