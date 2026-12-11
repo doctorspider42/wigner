@@ -14,15 +14,48 @@ if ($busUp -and -not $Ui) {
 }
 
 $py = "$Venv\Scripts\python.exe"
-if (-not (Get-Process ollama -ErrorAction SilentlyContinue)) {
-    Start-Process ollama -ArgumentList serve -WindowStyle Hidden
-    Start-Sleep 2
+function Start-WignerOllama([int]$Port) {
+    $oldHost = $env:OLLAMA_HOST
+    $oldModels = $env:OLLAMA_MODELS
+    try {
+        $env:OLLAMA_HOST = "127.0.0.1:$Port"
+        $models = [Environment]::GetEnvironmentVariable("OLLAMA_MODELS", "User")
+        # Po przeniesieniu modeli launcher może nadal dziedziczyć starą ścieżkę.
+        if ($models -and (Test-Path -LiteralPath $models -PathType Container)) {
+            $env:OLLAMA_MODELS = $models
+        }
+        Start-Process ollama -ArgumentList serve -WindowStyle Hidden -ErrorAction Stop
+    } finally {
+        $env:OLLAMA_HOST = $oldHost
+        $env:OLLAMA_MODELS = $oldModels
+    }
+}
+
+function Get-WignerModels([int]$Port) {
+    $url = "http://127.0.0.1:$Port/api/tags"
+    try { return Invoke-RestMethod $url -TimeoutSec 5 -ErrorAction Stop }
+    catch {
+        Start-WignerOllama $Port
+        for ($attempt = 0; $attempt -lt 30; $attempt++) {
+            Start-Sleep -Seconds 1
+            try { return Invoke-RestMethod $url -TimeoutSec 2 -ErrorAction Stop } catch {}
+        }
+        throw "Ollama nie odpowiada na porcie $Port"
+    }
 }
 try { Invoke-RestMethod http://127.0.0.1:8000/health -TimeoutSec 2 | Out-Null }
 catch {
+    $basalModel = "basal-2.0-4.5b:q5_k_m"
+    $port = 11434
+    if ((Get-WignerModels $port).models.name -notcontains $basalModel) {
+        $port = 11439
+        if ((Get-WignerModels $port).models.name -notcontains $basalModel) {
+            throw "Ollama nie widzi modelu $basalModel. Sprawdź OLLAMA_MODELS."
+        }
+    }
     Start-Process "$Venv\Scripts\basal-serve.exe" -WindowStyle Hidden -ArgumentList @(
         "--model", "$PSScriptRoot\models\basal-2.0-4.5B-GGUF", "--mode", "ollama",
-        "--ollama-model", "basal-2.0-4.5b:q5_k_m", "--host", "127.0.0.1", "--port", "8000")
+        "--ollama-model", $basalModel, "--ollama-url", "http://127.0.0.1:$port", "--host", "127.0.0.1", "--port", "8000")
     do { Start-Sleep 1; try { $ok = Invoke-RestMethod http://127.0.0.1:8000/health -TimeoutSec 2 } catch { $ok = $null } } until ($ok)
 }
 if ($Tts) {
