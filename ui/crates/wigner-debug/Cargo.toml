@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 eframe.workspace = true
+egui-winit = { version = "0.37", default-features = false, features = ["clipboard", "links"] }
 chrono.workspace = true
 serde_json.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }

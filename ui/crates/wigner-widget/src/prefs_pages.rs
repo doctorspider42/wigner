@@ -438,7 +438,7 @@ fn templates() -> Vec<(&'static str, &'static str, &'static str, f32, Vec<Situat
 /// Wyszukiwarka ustawień: (napis, strona). Szukamy po napisie bez polskich znaków.
 const SEARCH: &[(&str, Page)] = &[
     ("Mózg · Claude albo Codex", Page::Assistant), ("Model mózgu", Page::Assistant), ("Myślenie i wysiłek", Page::Assistant),
-    ("Głos asystenta", Page::Assistant), ("Głośność mowy", Page::Assistant), ("Tempo mowy", Page::Assistant),
+    ("Głos asystenta", Page::Assistant), ("Syntezator mowy · Phonon, Supertonic", Page::Assistant), ("Głośność mowy", Page::Assistant), ("Tempo mowy", Page::Assistant),
     ("Jakość głosu", Page::Assistant), ("Wyjście głosowe · głośniki, słuchawki", Page::Assistant),
     ("Mów na głos · same napisy", Page::Assistant), ("Szybkie komendy", Page::Assistant), ("Ramka sterowania komputerem", Page::Assistant),
     ("Osobny operator pulpitu", Page::Assistant), ("Internet dla mózgu", Page::Assistant), ("Pełny agent · zgody · folder", Page::Assistant),
@@ -850,11 +850,14 @@ impl State {
     fn voice_card(&mut self, ui: &mut egui::Ui) {
         let v = self.model.voice.clone();
         let mut out = Vec::new();
-        let right = v.as_ref().filter(|v| v.available).and_then(|v| v.voice.clone())
+        let right = v.as_ref().filter(|v| v.available && v.engine == "supertonic").and_then(|v| v.voice.clone())
             .map(|c| format!("{c} · {}", if c.starts_with('M') { "męski" } else { "żeński" }));
         kit::card(ui, "wave", "Głos", right.as_deref(), |ui| {
+            if let Some(v) = &v {
+                crate::tts_picker::show(ui, v, &mut out);
+            }
             match &v {
-                Some(v) if v.available => {
+                Some(v) if v.available && v.engine == "supertonic" => {
                     let cur = v.voice.clone().unwrap_or_default();
                     ui.horizontal(|ui| {
                         let w = ui.available_width() - 52.0;
@@ -911,7 +914,17 @@ impl State {
                     }
                     ui.data_mut(|d| d.insert_temp(id, (speed, steps, vol, at)));
                 }
-                Some(v) => kit::note(ui, &format!("{} — serwer głosu nie działa", v.engine)),
+                Some(v) if v.engine != "sapi" => {
+                    if kit::round_btn(ui, "play", 40.0, "posłuchaj", true).clicked() {
+                        out.push(Command::PreviewVoice);
+                    }
+                    let mut volume = v.volume;
+                    let response = ui.add(egui::Slider::new(&mut volume, 0..=100).text("głośność mowy"));
+                    if response.changed() {
+                        out.push(Command::SetVoice { voice: None, speed: None, steps: None, volume: Some(volume) });
+                    }
+                }
+                Some(_) => kit::note(ui, "Głos systemowy SAPI"),
                 None => kit::note(ui, "czekam na asystenta"),
             }
             self.output_tiles(ui);

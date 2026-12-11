@@ -78,6 +78,9 @@ pub struct Line {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VoiceInfo {
+    pub engines: Vec<String>,
+    pub loading: Option<String>,
+    pub engine_error: Option<String>,
     pub engine: String,
     pub available: bool,
     pub voices: Vec<String>,
@@ -636,8 +639,11 @@ impl AssistantModel {
                 self.devices_switchable = *switchable;
             }
             EventKind::Name { name } => self.name = Some(name.clone()),
-            EventKind::VoiceConfig { engine, available, voices, voice, speed, steps, volume } => {
+            EventKind::VoiceConfig { engine, engines, loading, engine_error, available, voices, voice, speed, steps, volume } => {
                 self.voice = Some(VoiceInfo {
+                    engines: engines.clone(),
+                    loading: loading.clone(),
+                    engine_error: engine_error.clone(),
                     engine: engine.clone(),
                     available: *available,
                     voices: voices.clone(),

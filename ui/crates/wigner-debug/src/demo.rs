@@ -50,7 +50,9 @@ impl Demo {
 
     fn emit_voice(&mut self) {
         let (v, sp, st) = self.voice.clone();
-        self.emit(json!({"t": now_unix(), "type": "voice_config", "engine": "supertonic", "available": true,
+        let engine = self.model.voice.as_ref().map_or("supertonic", |v| v.engine.as_str());
+        self.emit(json!({"t": now_unix(), "type": "voice_config", "engine": engine, "available": engine == "supertonic",
+            "engines": ["supertonic", "phonon"],
             "voices": ["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"], "voice": v, "speed": sp, "steps": st}));
     }
 
@@ -69,6 +71,12 @@ impl Demo {
         match cmd {
             Command::ListDevices => self.emit_devices(),
             Command::SetOutputDevice { .. } => {}
+            Command::SetTtsEngine { engine, .. } => {
+                if let Some(v) = &mut self.model.voice {
+                    v.engine = engine.clone();
+                }
+                self.emit_voice();
+            }
             Command::SetDevice { index } => {
                 self.device = *index;
                 self.emit(json!({"t": now, "type": "log", "icon": "🎙️", "msg": format!("Demo: mikrofon → {index:?}")}));

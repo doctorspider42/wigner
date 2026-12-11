@@ -275,6 +275,16 @@ fn task_enabled() -> bool { true }
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind { Watcher, Order }
 
+#[derive(Clone, Serialize, PartialEq)]
+#[serde(transparent)]
+pub struct HuggingFaceToken(pub String);
+
+impl std::fmt::Debug for HuggingFaceToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[ukryty]")
+    }
+}
+
 /// Komendy UI → asystent (kanał zwrotny, ta sama linia JSON).
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -315,6 +325,11 @@ pub enum Command {
     },
     /// Powiedz zdanie próbne aktualnym głosem.
     PreviewVoice,
+    SetTtsEngine {
+        engine: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token: Option<HuggingFaceToken>,
+    },
     /// Dodaj przypomnienie: `at` = "GG:MM" (najbliższa taka godzina) albo "RRRR-MM-DD GG:MM";
     /// `repeat` = none / daily / weekdays / weekly.
     AddReminder { text: String, at: String, repeat: String },
@@ -587,6 +602,12 @@ pub enum EventKind {
     /// Głos syntezatora (Supertonic) — wybór i ustawienia.
     VoiceConfig {
         #[serde(default)]
+        engines: Vec<String>,
+        #[serde(default)]
+        loading: Option<String>,
+        #[serde(default)]
+        engine_error: Option<String>,
+        #[serde(default)]
         engine: String,
         #[serde(default)]
         available: bool,
@@ -797,6 +818,16 @@ mod tests {
         assert_eq!(serde_json::to_string(&Command::ClearSituation).unwrap(), r#"{"cmd":"clear_situation"}"#);
         let e = Event::parse(r#"{"t":8,"type":"warm","what":"bramka","ms":412}"#).unwrap();
         assert!(matches!(&e.kind, EventKind::Warm { what, ms: Some(_), .. } if what == "bramka"));
+    }
+
+    #[test]
+    fn phonon_token_is_sent_only_on_the_wire() {
+        let token = "hf_testToken";
+        let cmd = Command::SetTtsEngine { engine: "phonon".into(), token: Some(HuggingFaceToken(token.into())) };
+        assert_eq!(serde_json::to_value(&cmd).unwrap()["token"], token);
+        assert!(!format!("{cmd:?}").contains(token));
+        let offline = Command::SetTtsEngine { engine: "phonon".into(), token: None };
+        assert!(serde_json::to_value(offline).unwrap().get("token").is_none());
     }
 
     #[test]

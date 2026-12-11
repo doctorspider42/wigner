@@ -11,6 +11,8 @@ mod demo;
 #[cfg(windows)]
 mod recordings;
 mod widgets;
+#[path = "../../wigner-widget/src/tts_picker.rs"]
+mod tts_picker;
 
 use eframe::egui;
 

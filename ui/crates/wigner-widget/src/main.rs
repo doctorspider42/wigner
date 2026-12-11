@@ -14,6 +14,7 @@ mod prof_scopes;
 mod look;
 mod kit;
 mod asr_picker;
+mod tts_picker;
 mod prefs;
 mod mic_studio;
 mod tray;

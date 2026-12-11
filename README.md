@@ -545,6 +545,16 @@ Na CPU Supertonic robi RTF ~0,55, czyli też szybciej niż mowa.
 
 Dla prywatnego asystenta na własnym kompie te ograniczenia praktycznie nie przeszkadzają.
 
+### Phonon PL na CPU
+
+W **Ustawienia → Asystent → Głos → Syntezator** możesz przełączyć Supertonic 3 i Phonon PL podczas pracy. Przycisk odsłuchu używa aktywnego silnika. Wybór zapisuje się po udanym załadowaniu w `data/tts-engine.json`. Jawny parametr `tts_server.py --engine` ma pierwszeństwo przy starcie.
+
+Wybierz Phonon PL. Jeśli Hugging Face wymaga logowania, pod listą syntezatorów pojawią się dwa linki. Pierwszy prowadzi do [warunków modelu](https://huggingface.co/gradium/phonon-40m-pl), drugi do utworzenia tokenu z dostępem do odczytu na tym samym koncie. Wklej token w zamaskowane pole Wignera i kliknij **Pobierz i włącz Phonon PL**. Wigner używa tokenu do tego pobrania. Jeśli klient Hugging Face jest już zalogowany i ma dostęp, pobieranie rusza od razu.
+
+Wagi Q8, tokenizer i domyślny głos trafiają do `models/phonon-40m-pl`. Kolejne uruchomienia działają offline. Wigner buduje brakujący program `wigner-phonon` za pomocą Cargo przy pierwszym wyborze. Podczas pobierania i po błędzie nadal działa poprzedni głos.
+
+Polskie wagi mają licencję **CC BY-NC 4.0** (użytek niekomercyjny). Silnik korzysta z biblioteki Rust `ptts` (MIT lub Apache-2.0) z funkcją `hf` do tokenizacji i generuje bezpośrednio mono PCM. Oprócz głosu domyślnego Wigner pobiera z [katalogu Gradium](https://huggingface.co/gradium/phonon-voices) sześć polskich głosów (Karolina, Marta, Natalia, Paweł, Łukasz i Michał). Lista pokazuje głosy wczytane lokalnie. Każdy silnik pamięta swój wybór. Tempo i kroki jakości dotyczą Supertonica.
+
 ## 🗣️ Głos alternatywny: Chatterbox Q4 w ONNX (`--engine onnx`)
 
 [Chatterbox Multilingual](https://github.com/resemble-ai/chatterbox) (500M, polski), ale **bez torcha w inferencji**: ONNX Runtime na CUDA, z modelem językowym skwantyzowanym przez nas do **Q4**. Siedzi w osobnym procesie z osobnym venvem ([tts_server.py](tts_server.py) + [tts_onnx.py](tts_onnx.py)). Asystent gada z nim po HTTP (`127.0.0.1:47801`), a jak serwer nie stoi, mówi Paulina z SAPI.

@@ -1001,6 +1001,7 @@ fn human(c: &Command) -> String {
         Command::SetVoice { speed: Some(s), .. } => format!("tempo {s:.2}×"),
         Command::SetVoice { steps: Some(s), .. } => format!("jakość {s}"),
         Command::PreviewVoice => "odsłuch".into(),
+        Command::SetTtsEngine { engine, .. } => format!("wybór syntezatora {engine}"),
         Command::SetMcp { name, enabled } => format!("{name} {}", if *enabled { "włączony" } else { "wyłączony" }),
         other => format!("{other:?}"),
     }

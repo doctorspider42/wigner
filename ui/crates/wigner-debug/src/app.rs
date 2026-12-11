@@ -931,8 +931,12 @@ pub fn voice_picker(ui: &mut egui::Ui, info: Option<&wigner_proto::model::VoiceI
         ui.label(egui::RichText::new("głos: czekam na asystenta…").small().weak());
         return out;
     };
-    if !v.available {
-        ui.label(egui::RichText::new(format!("głos: {} (serwer TTS nie działa — bez wyboru głosu)", v.engine)).small().weak());
+    crate::tts_picker::show(ui, v, &mut out);
+    if !v.available || v.engine == "phonon" {
+        ui.label(egui::RichText::new(format!("głos: {}", v.engine)).small().weak());
+        if ui.button("🔊 posłuchaj").clicked() {
+            out.push(Command::PreviewVoice);
+        }
         return out;
     }
     let label = |s: &str| match s.chars().next() {

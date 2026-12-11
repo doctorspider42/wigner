@@ -1,0 +1,9 @@
+[package]
+name = "wigner-phonon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ptts = { version = "=0.8.4", default-features = false, features = ["hf"] }
+serde_json.workspace = true

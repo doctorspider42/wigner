@@ -594,6 +594,7 @@ class Assistant:
         self.operator_task: str | None = None
         self.operating = False
         self.voice_pref: dict = dict(load_settings().get("voice") or {})   # {"style","speed","steps","volume"}
+        self.voice_refresh = threading.Event()
         # szybkie komendy (fast.py): proste polecenia od razu, bez mózgu — opcja, domyślnie wyłączona
         self.fast_on = bool(load_settings().get("fast_actions", False))
         self.voice_on = bool(load_settings().get("voice_replies", True))   # wył. = odpowiedzi tylko jako napisy
@@ -2901,7 +2902,13 @@ class Assistant:
         if not health or not health.get("voices") or not self.voice_pref:
             return health
         # głośność gramy sami (mnożnik próbek) — serwer TTS jej nie zna
-        want = {k: v for k, v in self.voice_pref.items() if v is not None and k != "volume"}
+        if health.get("engine") == "phonon":
+            name = self.voice_pref.get("phonon_style")
+            if name not in health["voices"]:
+                return health
+            want = {"style": name}
+        else:
+            want = {k: self.voice_pref[k] for k in ("style", "speed", "steps") if self.voice_pref.get(k) is not None}
         have = {"style": health.get("voice"), "speed": health.get("speed"), "steps": health.get("steps")}
         if all(have.get(k) == v for k, v in want.items()):
             return health
@@ -2918,6 +2925,8 @@ class Assistant:
         h = health if health is not None else chatterbox_ok(self.http)
         p = self.voice_pref
         events.bus.emit("voice_config", engine=(h or {}).get("engine", "sapi"), available=bool(h and h.get("voices")),
+                        engines=(h or {}).get("engines", []) if self.args.tts != "sapi" else [],
+                        loading=(h or {}).get("loading"), engine_error=(h or {}).get("engine_error"),
                         voices=(h or {}).get("voices") or [], voice=(h or {}).get("voice") or p.get("style"),
                         speed=(h or {}).get("speed") or p.get("speed") or 1.05,
                         steps=(h or {}).get("steps") or p.get("steps") or 8, volume=self.voice_volume())
@@ -2931,7 +2940,9 @@ class Assistant:
             if key != last:
                 self.emit_voice(h)
                 last = key
-            time.sleep(10)
+            if self.voice_refresh.wait(1 if h and h.get("loading") else 10):
+                self.voice_refresh.clear()
+                last = object()
 
     def voice_volume(self) -> int:
         """Głośność mowy asystenta w procentach (0–100), domyślnie 100."""
@@ -2943,7 +2954,11 @@ class Assistant:
 
     def set_voice(self, style: str | None, speed: float | None, steps: int | None, volume: int | None = None):
         if style is not None:
-            self.voice_pref["style"] = str(style)
+            health = chatterbox_ok(self.http)
+            if not health or style not in health.get("voices", []):
+                raise ValueError("Wybrany głos jest niedostępny w aktywnym syntezatorze")
+            key = "phonon_style" if health["engine"] == "phonon" else "style"
+            self.voice_pref[key] = str(style)
         if speed is not None:
             self.voice_pref["speed"] = round(float(speed), 2)
         if steps is not None:
@@ -3011,6 +3026,14 @@ class Assistant:
             save_settings(output_device=pref)
             self.output_pref = pref
             self.emit_devices()
+        elif c == "set_tts_engine":
+            payload = {"engine": cmd["engine"]}
+            if cmd.get("token"):
+                payload["token"] = cmd["token"]
+            r = self.http.post(f"{TTS_URL}/engine", json=payload, timeout=3)
+            r.raise_for_status()
+            self.emit_voice(r.json())
+            self.voice_refresh.set()
         elif c == "set_voice":
             self.set_voice(cmd.get("voice"), cmd.get("speed"), cmd.get("steps"), cmd.get("volume"))
         elif c == "preview_voice":

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import sys
 import threading
 import time
@@ -53,6 +54,7 @@ class SupertonicEngine:
     """Supertonic 3 (Supertone, ONNX). SDK domyślnie bierze tylko CPU — dopinamy CUDA."""
 
     STYLES = ["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"]
+    QUOTES = str.maketrans({ch: '"' for ch in "„“”«»"})
 
     def __init__(self, device: str, style: str, steps: int, speed: float):
         import os
@@ -87,7 +89,7 @@ class SupertonicEngine:
     def say(self, text: str, steps: int | None = None) -> np.ndarray:
         """`steps` na zapytanie: pierwsze zdanie odpowiedzi szybciej (5), reszta w pełnej jakości."""
         with self.lock:
-            wav, _ = self.tts.synthesize(text, voice_style=self.style, lang="pl",
+            wav, _ = self.tts.synthesize(text.translate(self.QUOTES), voice_style=self.style, lang="pl",
                                          total_steps=int(steps or self.steps), speed=self.speed)
         return np.asarray(wav, dtype=np.float32).squeeze()
 
@@ -178,7 +180,68 @@ class TorchEngine:
         return d
 
 
-def make_handler(engine):
+ENGINE_PREF = Path(__file__).resolve().parent / "data" / "tts-engine.json"
+MENU_ENGINES = ("supertonic", "phonon")
+
+
+def load_engine(name, a, token=None):
+    if name == "phonon":
+        from phonon import PhononEngine
+        return PhononEngine(token)
+    if name == "supertonic":
+        return SupertonicEngine(a.device, a.style, a.steps, a.speed)
+    if name == "onnx":
+        return OnnxEngine(a.device, a.voice, a.exaggeration, a.lm)
+    return TorchEngine(a.device, a.voice, a.exaggeration, a.cfg_weight, half=not a.fp32)
+
+
+class EngineSelection:
+    def __init__(self, engine, args):
+        self.active = engine
+        self.args = args
+        self.lock = threading.Lock()
+        self.loading = None
+        self.error = None
+
+    def info(self):
+        with self.lock:
+            return dict(self.active.info(), engines=MENU_ENGINES, loading=self.loading, engine_error=self.error)
+
+    def select(self, name, token=None):
+        if name not in MENU_ENGINES:
+            raise ValueError("Nieznany syntezator")
+        if token is not None and (name != "phonon" or not isinstance(token, str)
+                                  or not token.startswith("hf_") or not token.isascii()
+                                  or not token[3:].isalnum()):
+            raise ValueError("Podaj osobisty token Hugging Face zaczynający się od hf_.")
+        with self.lock:
+            if self.loading:
+                raise ValueError("Trwa już zmiana syntezatora")
+            if name == self.active.info()["engine"] and not self.error:
+                return
+            self.loading, self.error = name, None
+        threading.Thread(target=self._load, args=(name, token), daemon=True).start()
+
+    def _load(self, name, token):
+        try:
+            candidate = load_engine(name, self.args, token)
+            ENGINE_PREF.parent.mkdir(parents=True, exist_ok=True)
+            temp = ENGINE_PREF.with_suffix(".tmp")
+            temp.write_text(json.dumps(name), encoding="utf-8")
+            temp.replace(ENGINE_PREF)
+            with self.lock:
+                self.active = candidate
+        except Exception as exc:
+            message = str(exc).replace(token, "[ukryty]") if token else str(exc)
+            with self.lock:
+                self.error = message
+            log(f"Zmiana syntezatora: {message}")
+        finally:
+            with self.lock:
+                self.loading = None
+
+
+def make_handler(selection):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):  # cicho
             pass
@@ -193,11 +256,19 @@ def make_handler(engine):
 
         def do_GET(self):
             if self.path == "/health":
-                self._json(200, engine.info())
+                self._json(200, selection.info())
             else:
                 self._json(404, {"error": "nie ma"})
 
         def do_POST(self):
+            if self.path == "/engine":
+                try:
+                    req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                    selection.select(req["engine"], req.get("token"))
+                    return self._json(202, selection.info())
+                except (KeyError, ValueError) as exc:
+                    return self._json(400, {"error": str(exc)})
+            engine = selection.active  # jedno żądanie używa jednego modelu, nawet podczas przełączania
             if self.path == "/voice":  # {"style": "F3", "speed": 1.1, "steps": 8} — wszystko opcjonalne, w locie
                 try:
                     req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
@@ -216,8 +287,8 @@ def make_handler(engine):
                             if not 2 <= st <= 16:
                                 raise ValueError("kroki 2–16")
                             engine.steps = st
-                    log(f"głos -> {engine.style_name}, tempo {engine.speed}, kroki {engine.steps}")
-                    return self._json(200, engine.info())
+                    log(f"głos -> {engine.style_name}")
+                    return self._json(200, selection.info())
                 except Exception as e:
                     return self._json(400, {"error": str(e)})
             if self.path != "/tts":
@@ -251,7 +322,7 @@ def make_handler(engine):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=47801)
-    ap.add_argument("--engine", default="supertonic", choices=["supertonic", "onnx", "torch"])
+    ap.add_argument("--engine", choices=[*MENU_ENGINES, "onnx", "torch"])
     ap.add_argument("--style", default="M1", help="Supertonic: głos M1–M5 / F1–F5")
     ap.add_argument("--steps", type=int, default=8, help="Supertonic: kroki syntezy 5–12 (więcej = lepiej, wolniej)")
     ap.add_argument("--speed", type=float, default=1.05, help="Supertonic: tempo mowy 0,7–2,0")
@@ -263,12 +334,23 @@ def main():
     ap.add_argument("--fp32", action="store_true", help="bez fp16 na GPU (więcej VRAM)")
     ap.add_argument("--bench", help="tylko zsyntetyzuj ten tekst, zmierz i wyjdź")
     a = ap.parse_args()
-    if a.engine == "supertonic":
-        engine = SupertonicEngine(a.device, a.style, a.steps, a.speed)
-    elif a.engine == "onnx":
-        engine = OnnxEngine(a.device, a.voice, a.exaggeration, a.lm)
-    else:
-        engine = TorchEngine(a.device, a.voice, a.exaggeration, a.cfg_weight, half=not a.fp32)
+    name = a.engine or "supertonic"
+    if not a.engine and ENGINE_PREF.is_file():
+        try:
+            saved = json.loads(ENGINE_PREF.read_text(encoding="utf-8"))
+            if saved in MENU_ENGINES:
+                name = saved
+        except (ValueError, OSError) as exc:
+            log(f"Nie udało się odczytać wyboru syntezatora: {exc}")
+    try:
+        selection = EngineSelection(load_engine(name, a), a)
+    except Exception as exc:
+        if a.engine or name == "supertonic":
+            raise
+        selection = EngineSelection(load_engine("supertonic", a), a)
+        selection.error = f"Nie udało się przywrócić {name}: {exc}"
+        log(selection.error)
+    engine = selection.active
     if a.bench:
         for i in range(2):  # pierwszy przebieg rozgrzewa
             t0 = time.perf_counter()
@@ -278,7 +360,7 @@ def main():
         log(json.dumps(engine.info(), ensure_ascii=False))
         return
     try:
-        srv = ExclusiveServer(("127.0.0.1", a.port), make_handler(engine))
+        srv = ExclusiveServer(("127.0.0.1", a.port), make_handler(selection))
     except OSError as e:
         raise SystemExit(f"Port {a.port} zajęty ({e}) — serwer TTS już chodzi?")
     log(f"Słucham na 127.0.0.1:{a.port}")
