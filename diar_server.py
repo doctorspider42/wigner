@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -75,6 +76,7 @@ class Diarizer:
         dtype = torch.float16 if fp16 and self.device == "cuda" else torch.float32
         self.model = AutoModelForAudioFrameClassification.from_pretrained(MODEL_ID, dtype=dtype).to(self.device).eval()
         self.lock = threading.Lock()
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="diar")
         self.memory_path = memory_path
         self.reset()
         log(f"{MODEL_ID} na {self.device}/{str(dtype).split('.')[-1]}, tryb {mode} ({self.processor.streaming_latency_ms} ms), "
@@ -117,6 +119,7 @@ class Diarizer:
         self.first = True
         self.cache = None
         self.frames: list[np.ndarray] = []   # prawdopodobieństwa (ramki × 8), od ramki `self.frame0`
+        self.frame0 = 0              # globalny numer pierwszej ramki w `self.frames`
         self.frame_done = 0          # ile ramek wyniku mamy (globalnie)
         self.frame_s = None
 
@@ -142,6 +145,12 @@ class Diarizer:
             self.next_start = p.audio_chunk_start(self.mel_idx)
 
     def diarize(self, seg: np.ndarray, remember: bool = True) -> list[list]:
+        """Model liczy zawsze ten sam, stały wątek. ThreadingHTTPServer obsługuje każde zapytanie w nowym wątku,
+        a torch/CUDA zakłada stan per wątek (uchwyty cuBLAS/cuDNN, workspace), którego po śmierci wątku nie oddaje:
+        ~7 MB na zapytanie, po kilku godzinach dziesiątki GB commitu."""
+        return self.worker.submit(self._diarize, seg, remember).result()
+
+    def _diarize(self, seg: np.ndarray, remember: bool) -> list[list]:
         with self.lock:
             gap = np.zeros(int(GAP_S * SR), np.float32) if self.total else np.zeros(0, np.float32)
             seg_start = self.total + len(gap)
@@ -172,7 +181,7 @@ class Diarizer:
     def _turns(self, t0: float, t1: float) -> list[list]:
         probs = np.concatenate(self.frames) if self.frames else np.zeros((0, 8))
         fs = self.frame_s
-        a, b = int(t0 / fs), min(len(probs), int(np.ceil(t1 / fs)))
+        a, b = int(t0 / fs) - self.frame0, min(len(probs), int(np.ceil(t1 / fs)) - self.frame0)
         win = probs[a:b]
         out = []
         for spk in range(win.shape[1] if len(win) else 0):
@@ -193,13 +202,15 @@ class Diarizer:
 
     def _trim(self):
         """Stary dźwięk wyrzucamy (zostaje KEEP_S przed miejscem, skąd tniemy następny kawałek). Ramki wyniku
-        trzymamy całe w jednym bloku — to tylko 8 liczb na 10 ms, a segment liczymy od początku osi."""
+        sprzed końca strumienia też: następny segment zaczyna się dopiero za nim, starsze nikomu nie są potrzebne."""
         keep_from = max(self.base, self.next_start - int(KEEP_S * SR))
         if keep_from > self.base:
             self.audio = self.audio[keep_from - self.base:]
             self.base = keep_from
-        if len(self.frames) > 64:
-            self.frames = [np.concatenate(self.frames)]
+        drop = min(self.frame_done, int(self.total / SR / self.frame_s)) - self.frame0
+        if drop > 0 and self.frames:
+            self.frames = [np.concatenate(self.frames)[drop:]]
+            self.frame0 += drop
 
 
 def main():
@@ -209,8 +220,10 @@ def main():
     ap.add_argument("--mode", default="low_latency", choices=["low_latency", "very_low_latency", "ultra_low_latency"],
                     help="dłuższy podgląd w przód = celniej; segment i tak liczymy po jego końcu, równolegle z Whisperem")
     ap.add_argument("--fp32", action="store_true", help="pełna precyzja na GPU (domyślnie fp16 — szybciej, mniej VRAM)")
+    ap.add_argument("--memory", type=Path, default=Path(__file__).resolve().parent / "data" / "speaker-cache.pt",
+                    help="plik pamięci głosów (druga instancja, np. do testów, niech ma własny)")
     args = ap.parse_args()
-    d = Diarizer(args.device, args.mode, fp16=not args.fp32)
+    d = Diarizer(args.device, args.mode, fp16=not args.fp32, memory_path=args.memory)
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
