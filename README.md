@@ -767,6 +767,14 @@ Każdy wpis ma przełącznik „asystent może używać bez pytania”. Klik w i
 
 ### 🔌 Własne serwery MCP
 
+**Filmy z subskrypcji Gemini (Windows, Edge).** Włącz wpis `gemini-video` z przykładu poniżej, ustawiając ścieżki do Pythona Wignera i `gemini_video.py`. Serwer potrzebuje pakietu `playwright` z `requirements.txt` i zainstalowanego Edge. Przy ręcznej zmianie konfiguracji uruchom Wignera ponownie.
+
+Z katalogu projektu uruchom `.\.venv\Scripts\python.exe gemini_video.py login`. W otwartym oknie zaloguj się na konto z generowaniem filmów, sprawdź opcję „Utwórz film”, a następnie zamknij okno. Profil sesji znajduje się w `%LOCALAPPDATA%\Wigner\GeminiEdge`. Powtórz logowanie, jeśli sesja wygaśnie.
+
+Powiedz np. „Wigner, wygeneruj film z kotem za kierownicą malucha”. `generuj_film(opis)` zwraca ID, a `status_filmu(id)` podaje stan i ścieżkę do MP4 w `data/gemini_video`. Generowanie działa w tle, po jednym filmie naraz, i zużywa limit konta Gemini. Jeśli pobieranie się nie uda po wysłaniu opisu, sprawdź historię Gemini przed ponowieniem.
+
+Po zapisaniu MP4 Wigner sam dodaje do czatu ścieżkę i ID filmu. Przy włączonym głosie mówi też, że film jest gotowy. Jeśli zadanie się nie uda, w czacie pojawi się przyczyna. Wigner odbiera zaległe wyniki również po ponownym uruchomieniu.
+
 Każdy serwer MCP, który działa z Claude Code, podepniesz do Wignera. Skopiuj [mcp_servers.example.json](mcp_servers.example.json) do `data/mcp_servers.json` (plik jest w `.gitignore`, więc tokeny nie pojadą do repo) i dopisz swoje:
 
 ```json

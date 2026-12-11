@@ -32,6 +32,7 @@ import brain
 from sound_events import SoundDetector, TimedSound, align_sounds, marked_text
 import fast
 import integrations
+import gemini_video
 import reminders
 import situation
 import speakers
@@ -2641,6 +2642,19 @@ class Assistant:
     def emit_reminders(self):
         events.bus.emit("reminders", items=[{**r, "label": reminders.describe(r)} for r in reminders.load()])
 
+    def _announce_video(self, spoken, message):
+        with self.busy:
+            line = self.store.add(message, who="asystent")
+            self.say(spoken, chat_t=line.t)
+
+    def _video_results_loop(self):
+        while True:
+            try:
+                gemini_video.deliver_results(self._announce_video)
+            except Exception as e:
+                log("💥", f"Wynik filmu Gemini: {e}")
+            time.sleep(3)
+
     def _fire_reminder(self, r: dict, late_s: float):
         what = r["text"]
         if late_s > self.MISSED_S:
@@ -3339,6 +3353,7 @@ def main():
     a.emit_brain()
     threading.Thread(target=a._voice_watch, daemon=True, name="voice-watch").start()
     threading.Thread(target=a._reminder_loop, daemon=True, name="reminders").start()
+    threading.Thread(target=a._video_results_loop, daemon=True, name="gemini-video-results").start()
     threading.Thread(target=a._orders_loop, daemon=True, name="standing-orders").start()
     a.emit_mcp()
     a.emit_hue()

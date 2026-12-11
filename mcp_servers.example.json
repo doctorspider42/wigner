@@ -1,5 +1,11 @@
 {
   "mcpServers": {
+    "gemini-video": {
+      "description": "Tworzenie filmów przez subskrypcję Gemini. generuj_film zwraca ID, status_filmu podaje wynik i lokalną ścieżkę.",
+      "command": "C:/sciezka/do/wigner/.venv/Scripts/python.exe",
+      "args": ["C:/sciezka/do/wigner/gemini_video.py"],
+      "disabled": true
+    },
     "tv": {
       "description": "Android TV: aplikacje, pilot, wejścia HDMI, ekran. Ambilight Philips przez jointSPACE po sparowaniu za pomocą philips_ambilight.py.",
       "command": "C:/sciezka/do/wigner/.venv/Scripts/python.exe",
