@@ -21,10 +21,10 @@ class InterjectionTest(unittest.TestCase):
         self.report = Mock()
         self.idle = Mock(return_value=True)
 
-    def run_candidate(self):
+    def run_candidate(self, known=True):
         with patch.object(ij.threading, "Thread") as thread, patch.object(ij, "PAUSE", 0):
             self.policy.schedule(self.history, self.line, self.verdict, self.client,
-                                 self.idle, self.review, self.speak, self.report)
+                                 self.idle, self.review, self.speak, self.report, known=known)
             if thread.called:
                 thread.call_args.kwargs["target"]()
 
@@ -61,18 +61,55 @@ class InterjectionTest(unittest.TestCase):
         self.run_candidate()
         self.review.assert_not_called()
 
+    def test_group_question_near_direct_threshold(self):
+        question = "Kojarzy ktoś jak jest stolica Australii?"
+        v = gate.Verdict(True, .3002, "osoba", {}, 0, {"phone": .1789, "to_assistant": .0906})
+        self.assertTrue(self.policy.group_question(question, v))
+        self.assertFalse(self.policy.group_question("Wigner, jaka jest stolica Australii?", v))
+        self.assertFalse(ij.Interjections(False).group_question(question, v))
+        v.signals["to_assistant"] = .9
+        self.assertFalse(self.policy.group_question(question, v))
+
+    def test_tv_only_defers_pending_question(self):
+        self.line.text = "Kojarzy ktoś jak jest stolica Australii?"
+        ad = "Sprawdź naszą ofertę i już dziś otwórz konto w banku."
+        self.assertFalse(self.policy.check_background(ad))
+        def review(*args):
+            self.policy.begin_segment()
+            return '{"tekst":"Canberra."}'
+        def resolve(timeout):
+            self.assertGreater(timeout, 0)
+            self.assertTrue(self.policy.check_background(ad))
+            self.assertFalse(self.policy.check_background("Canberra."))
+            self.policy.finish_segment(not self.policy.background(self.client, ad))
+            return True
+        self.client.post.return_value.json.return_value = {"answers": {
+            "source": {"choice": "media", "probabilities": {"media": .91}}}}
+        self.review.side_effect = review
+        with patch.object(self.policy.playable, "wait", side_effect=resolve), patch.object(ij, "STALLED", 0):
+            self.run_candidate()
+        self.speak.assert_called_once()
+        self.assertFalse(self.policy.check_background(ad))
+
+    def test_uncertain_tv_or_failed_check_yields_to_people(self):
+        self.client.post.return_value.json.return_value = {"answers": {
+            "source": {"choice": "media", "probabilities": {"media": .68}}}}
+        self.assertFalse(self.policy.background(self.client, "Mam konto w banku."))
+        self.client.post.side_effect = TimeoutError
+        self.assertFalse(self.policy.background(self.client, "Mam konto w banku."))
+
     def test_open_question_after_silence_survives_empty_sound(self):
         self.history.clear()
         self.line.text = "Kojarzy ktoś, z czego stolicą jest Canberra?"
         def noise(prompt, system):
             self.assertIn("Tryb pytanie.", prompt)
-            self.policy.quiet.clear()
+            self.policy.begin_segment()
             return '{"tekst":"Canberra jest stolicą Australii."}'
         self.review.side_effect = noise
         def resolve(timeout):
             self.policy.finish_segment(False)
             return True
-        with patch.object(self.policy.quiet, "wait", side_effect=resolve) as wait, patch.object(ij, "STALLED", 0):
+        with patch.object(self.policy.playable, "wait", side_effect=resolve) as wait, patch.object(ij, "STALLED", 0):
             self.run_candidate()
             wait.assert_called_once()
         self.client.post.assert_not_called()
@@ -82,13 +119,13 @@ class InterjectionTest(unittest.TestCase):
         self.history.clear()
         self.line.text = "Czy ktoś wie ile to siedem razy osiem?"
         def answer(prompt, system):
-            self.policy.quiet.clear()
+            self.policy.begin_segment()
             return '{"tekst":"Pięćdziesiąt sześć."}'
         self.review.side_effect = answer
         def resolve(timeout):
             self.policy.finish_segment(True)
             return True
-        with patch.object(self.policy.quiet, "wait", side_effect=resolve) as wait, patch.object(ij, "STALLED", 0):
+        with patch.object(self.policy.playable, "wait", side_effect=resolve) as wait, patch.object(ij, "STALLED", 0):
             self.run_candidate()
             wait.assert_called_once()
         self.speak.assert_not_called()
@@ -101,6 +138,44 @@ class InterjectionTest(unittest.TestCase):
         self.run_candidate()
         self.review.assert_called_once()
         self.speak.assert_not_called()
+
+    def test_known_person_can_get_reply_during_media(self):
+        def review(*args):
+            self.policy.begin_segment()
+            self.policy.confirm_media(self.policy.pending)
+            return '{"tekst":"To pięćdziesiąt sześć."}'
+        self.review.side_effect = review
+        self.run_candidate()
+        self.assertFalse(self.policy.quiet.is_set())
+        self.speak.assert_called_once()
+        self.assertFalse(self.policy.media_playing())
+
+    def test_unknown_voice_cannot_override_new_speech(self):
+        def review(*args):
+            self.policy.begin_segment()
+            self.policy.confirm_media(self.policy.pending)
+            return '{"tekst":"To pięćdziesiąt sześć."}'
+        self.review.side_effect = review
+        with patch.object(self.policy.playable, "wait", return_value=False):
+            self.run_candidate(known=False)
+        self.speak.assert_not_called()
+
+    def test_media_review_only_receives_recording(self):
+        self.policy.media = True
+        self.verdict.addressee = "media"
+        self.run_candidate(known=False)
+        prompt, system = self.review.call_args.args
+        self.assertEqual(system, ij.MEDIA_SYSTEM)
+        self.assertNotIn(self.history[0].text, prompt)
+        self.assertIn(self.line.text, prompt)
+        self.speak.assert_called_once()
+
+    def test_media_must_not_answer_questions(self):
+        self.policy.media = True
+        self.verdict.addressee = "media"
+        self.line.text = "Czy ktoś wie ile to siedem razy osiem?"
+        self.run_candidate(known=False)
+        self.review.assert_not_called()
 
     def test_silence_and_retry_limit(self):
         self.review.return_value = "{}"

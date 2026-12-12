@@ -857,23 +857,27 @@ impl State {
                 crate::tts_picker::show(ui, v, &mut out);
             }
             match &v {
-                Some(v) if v.available && v.engine == "supertonic" => {
-                    let cur = v.voice.clone().unwrap_or_default();
-                    ui.horizontal(|ui| {
-                        let w = ui.available_width() - 52.0;
-                        ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
-                            ui.set_width(w);
-                            if let Some(pick) = kit::voice_circles(ui, w, &v.voices, &cur) {
-                                out.push(Command::SetVoice { voice: Some(pick), speed: None, steps: None, volume: None });
+                Some(v) if v.available && matches!(v.engine.as_str(), "supertonic" | "phonon") => {
+                    if v.engine == "supertonic" {
+                        let cur = v.voice.clone().unwrap_or_default();
+                        ui.horizontal(|ui| {
+                            let w = ui.available_width() - 52.0;
+                            ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+                                ui.set_width(w);
+                                if let Some(pick) = kit::voice_circles(ui, w, &v.voices, &cur) {
+                                    out.push(Command::SetVoice { voice: Some(pick), speed: None, steps: None, volume: None });
+                                }
+                            });
+                            if kit::round_btn(ui, "play", 40.0, "posłuchaj", true).clicked() {
+                                out.push(Command::PreviewVoice);
                             }
                         });
-                        if kit::round_btn(ui, "play", 40.0, "posłuchaj", true).clicked() {
-                            out.push(Command::PreviewVoice);
-                        }
-                    });
+                    } else if kit::round_btn(ui, "play", 40.0, "posłuchaj", true).clicked() {
+                        out.push(Command::PreviewVoice);
+                    }
                     // Własna kopia wartości: trzymamy ją, dopóki asystent nie potwierdzi zmiany (albo 4 s),
                     // inaczej suwak w chwili puszczenia myszy wracał do starej wartości i nic nie wysyłał.
-                    let id = ui.make_persistent_id("voice_sliders");
+                    let id = ui.make_persistent_id(("voice_sliders", &v.engine));
                     let now = now_unix();
                     let (mut speed, mut steps, mut vol, mut at) =
                         ui.data(|d| d.get_temp::<(f32, u32, u32, f64)>(id)).unwrap_or((v.speed, v.steps, v.volume, 0.0));
@@ -886,18 +890,12 @@ impl State {
                     let rv = kit::icon_slider(ui, if vol == 0 { "mute" } else { "speaker" }, "głośność mowy", &mut tv, &format!("{vol}%"));
                     let mut ts = look::lin(speed, 0.7, 2.0);
                     let r1 = kit::icon_slider(ui, "gauge", "tempo", &mut ts, &format!("{speed:.2}×"));
-                    let mut tq = look::lin(steps as f32, 5.0, 12.0);
-                    let r2 = kit::icon_slider(ui, "star", "jakość (więcej = wolniej)", &mut tq, &format!("{steps}"));
                     if rv.dragged() || rv.clicked() {
                         vol = ((tv * 20.0).round() * 5.0) as u32;
                         at = now;
                     }
                     if r1.dragged() || r1.clicked() {
                         speed = (look::unlin(ts, 0.7, 2.0) * 20.0).round() / 20.0;
-                        at = now;
-                    }
-                    if r2.dragged() || r2.clicked() {
-                        steps = look::unlin(tq, 5.0, 12.0).round() as u32;
                         at = now;
                     }
                     if (rv.drag_stopped() || rv.clicked()) && vol != v.volume {
@@ -908,9 +906,17 @@ impl State {
                         out.push(Command::SetVoice { voice: None, speed: Some(speed), steps: None, volume: None });
                         at = now;
                     }
-                    if (r2.drag_stopped() || r2.clicked()) && steps != v.steps {
-                        out.push(Command::SetVoice { voice: None, speed: None, steps: Some(steps), volume: None });
-                        at = now;
+                    if v.engine == "supertonic" {
+                        let mut tq = look::lin(steps as f32, 5.0, 12.0);
+                        let r2 = kit::icon_slider(ui, "star", "jakość (więcej = wolniej)", &mut tq, &format!("{steps}"));
+                        if r2.dragged() || r2.clicked() {
+                            steps = look::unlin(tq, 5.0, 12.0).round() as u32;
+                            at = now;
+                        }
+                        if (r2.drag_stopped() || r2.clicked()) && steps != v.steps {
+                            out.push(Command::SetVoice { voice: None, speed: None, steps: Some(steps), volume: None });
+                            at = now;
+                        }
                     }
                     ui.data_mut(|d| d.insert_temp(id, (speed, steps, vol, at)));
                 }
@@ -985,7 +991,7 @@ impl State {
     /// Kafelki „Zachowanie”: przełączniki asystenta, szczegóły w podpowiedziach.
     fn behaviour(&mut self, ui: &mut egui::Ui) {
         #[derive(Clone, Copy)]
-        enum K { Voice, Fast, Interjections, Overlay, Operator, Web, Agent }
+        enum K { Voice, Fast, Interjections, MediaCorrections, Overlay, Operator, Web, Agent }
         let perms = self.model.brain_perms.clone();
         let operator = self.model.operator.clone();
         let mut tiles: Vec<(&str, &str, Option<String>, bool, &str, K)> = vec![];
@@ -997,6 +1003,9 @@ impl State {
         }
         if let Some(on) = self.model.interjections_on {
             tiles.push(("chat", "Wtrącanie się", None, on, "Po pauzie Wigner może coś sprostować lub podpowiedzieć. Wysyła do modelu w chmurze do 6 wypowiedzi z rozmowy obok.", K::Interjections));
+            if let (true, Some(media)) = (on, self.model.media_corrections) {
+                tiles.push(("mic", "Koryguj media", None, media, "Eksperyment. Wigner może sprostować błąd z TV, radia lub YouTube. Wysyła fragment transkrypcji do modelu w chmurze.", K::MediaCorrections));
+            }
         }
         if let Some(on) = self.model.overlay_on {
             tiles.push(("frame", "Ramka sterowania", None, on, "Świecąca ramka na ekranie, gdy Wigner przejmuje mysz i klawiaturę.", K::Overlay));
@@ -1026,6 +1035,7 @@ impl State {
                 K::Voice => Some((Command::SetVoiceReplies { enabled: !on }, if on { "bez głosu, same napisy" } else { "odpowiedzi głosem" }.into())),
                 K::Fast => Some((Command::SetFast { enabled: !on }, if on { "szybkie komendy wył." } else { "szybkie komendy wł." }.into())),
                 K::Interjections => Some((Command::SetInterjections { enabled: !on }, if on { "wtrącanie wył." } else { "wtrącanie wł." }.into())),
+                K::MediaCorrections => Some((Command::SetMediaCorrections { enabled: !on }, if on { "korekty mediów wył." } else { "korekty mediów wł." }.into())),
                 K::Overlay => Some((Command::SetOverlay { enabled: !on }, if on { "ramka sterowania wył." } else { "ramka sterowania wł." }.into())),
                 K::Operator => Some((Command::SetOperator { separate: Some(!on), model: None }, if on { "operator na modelu rozmowy" } else { "osobny model operatora" }.into())),
                 K::Web => match &perms {
@@ -2015,6 +2025,131 @@ impl State {
     // ------------------------------------------------------------------ System
 
     fn page_system(&mut self, ui: &mut egui::Ui) {
+        if let Some(mut config) = self.model.remote.clone() {
+            let mut changed = false;
+            kit::card_frame().inner_margin(egui::Margin::symmetric(22, 16)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let active = config.hosts.iter().position(|h| h.ready);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Zdalna bramka Basal").size(17.0).color(look::TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if kit::switch(ui, config.enabled).on_hover_text("Przesyłaj kontekst rozmowy przez SSH").clicked() {
+                            config.enabled = !config.enabled;
+                            changed = true;
+                        }
+                        let (text, color) = if self.model.connected.is_none() {
+                            ("Brak połączenia", look::FAINT)
+                        } else if !config.enabled || config.hosts.is_empty() {
+                            ("Lokalnie", kit::MUTED)
+                        } else if self.model.listening == Some(false) {
+                            ("Nasłuch wyłączony", kit::MUTED)
+                        } else if active.is_some() {
+                            ("Zdalnie · SSH", look::GREEN)
+                        } else {
+                            ("Lokalnie · szukam połączenia", look::AMBER)
+                        };
+                        ui.label(egui::RichText::new(text).size(12.5).color(color));
+                    });
+                });
+                ui.add_space(6.0);
+                kit::note(ui, "Basal korzysta z pierwszego gotowego komputera. Pozostałe ładują model na zapas. Bez połączenia działa lokalnie.");
+                ui.add_space(8.0);
+                let mut remove = None;
+                let mut promote = None;
+                for (i, h) in config.hosts.iter().enumerate() {
+                    ui.push_id(i, |ui| ui.horizontal(|ui| {
+                        kit::note(ui, &format!("{}.", i + 1));
+                        ui.add(egui::Label::new(egui::RichText::new(&h.host).color(look::TEXT)).truncate())
+                            .on_hover_text(&h.host);
+                        kit::note(ui, if h.windows { "Windows" } else { "macOS / Linux" });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if kit::icon_btn(ui, "trash", 30.0, "Usuń z listy").clicked() {
+                                remove = Some(i);
+                            }
+                            if i > 0 && kit::chip(ui, "Wyżej", false).clicked() {
+                                promote = Some(i);
+                            }
+                            let (label, col) = if !config.enabled || self.model.listening == Some(false) {
+                                ("Pauza", kit::MUTED)
+                            } else if active == Some(i) {
+                                ("Aktywny", look::GREEN)
+                            } else if h.ready {
+                                ("Rezerwa", kit::LABEL)
+                            } else {
+                                ("Czekam", look::AMBER)
+                            };
+                            ui.label(egui::RichText::new(label).size(12.5).color(col));
+                        });
+                    }));
+                }
+                if let Some(i) = remove {
+                    if config.hosts.remove(i).host == config.whisper {
+                        config.whisper.clear();
+                    }
+                    changed = true;
+                } else if let Some(i) = promote {
+                    config.hosts.swap(i, i - 1);
+                    changed = true;
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let (name, windows) = &mut self.remote_draft;
+                    ui.add(egui::TextEdit::singleline(name).hint_text("Alias SSH").desired_width(160.0).char_limit(128));
+                    if kit::chip(ui, "Windows", *windows).clicked() { *windows = true; }
+                    if kit::chip(ui, "macOS / Linux", !*windows).clicked() { *windows = false; }
+                    let host = name.trim();
+                    let valid = host.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        && host.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                        && !config.hosts.iter().any(|h| h.host.eq_ignore_ascii_case(host));
+                    if kit::button(ui, None, "Dodaj", true, valid)
+                        .on_hover_text("Komputer musi mieć skonfigurowany SSH i skrypt wybranego silnika").clicked() && valid {
+                        config.hosts.push(wigner_proto::event::RemoteHost {
+                            host: host.into(), windows: *windows, ready: false,
+                        });
+                        name.clear();
+                        changed = true;
+                    }
+                });
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Rozpoznawanie mowy · Whisper").size(16.0).color(look::TEXT));
+                    let (status, color) = if self.model.connected.is_none() {
+                        ("Brak połączenia", kit::MUTED)
+                    } else if config.whisper.is_empty() {
+                        ("Lokalnie", kit::MUTED)
+                    } else if self.model.listening == Some(false) {
+                        ("Nasłuch wyłączony", kit::MUTED)
+                    } else if !config.whisper_active {
+                        ("Wymaga large-v3-turbo", kit::MUTED)
+                    } else if config.whisper_ready {
+                        ("Zdalnie · SSH", look::GREEN)
+                    } else {
+                        ("Lokalnie · czekam na połączenie", look::AMBER)
+                    };
+                    ui.label(egui::RichText::new(status).size(12.5).color(color));
+                });
+                kit::note(ui, "Tylko wybrany komputer dostaje fragmenty audio i kontekst przez SSH. Po utracie połączenia przejmuje je lokalny Whisper.");
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if kit::chip(ui, "Ten komputer", config.whisper.is_empty()).clicked() {
+                        config.whisper.clear();
+                        changed = true;
+                    }
+                    for h in &config.hosts {
+                        if kit::chip(ui, &h.host, config.whisper == h.host).clicked() {
+                            config.whisper = h.host.clone();
+                            changed = true;
+                        }
+                    }
+                });
+            });
+            if changed {
+                self.send(Command::SetRemote { enabled: config.enabled, hosts: config.hosts, whisper: config.whisper }, "Obliczenia przez SSH");
+            }
+            ui.add_space(10.0);
+        }
         let st = self.updater.status.lock().map(|s| s.clone()).unwrap_or_default();
         let (ic, col, title) = if st.updating {
             ("download", look::ACCENT, "Aktualizuję — za chwilę wstanę od nowa".to_owned())

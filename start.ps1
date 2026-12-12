@@ -1,5 +1,5 @@
 # Odpala cały stos: Ollama -> basal-serve -> [Chatterbox] -> [serwer mówców] -> asystent [+ widget / okno debug].
-#   .\start.ps1 -Widget -Tts         # chmura na pulpicie + głos (Supertonic na CPU — VRAM zostaje dla bramki)
+#   .\start.ps1 -Widget -Tts         # chmura + głos (Phonon wybiera CUDA, jeżeli jest zainstalowana)
 #   .\start.ps1 -Ui                  # okno debug
 #   .\start.ps1 -Device 4            # wymuś mikrofon (inaczej: ostatni wybrany w UI, data\settings.json)
 param([int]$Device = -1, [string]$Venv = "$PSScriptRoot\.venv", [string]$Model = "",
@@ -59,13 +59,25 @@ catch {
     do { Start-Sleep 1; try { $ok = Invoke-RestMethod http://127.0.0.1:8000/health -TimeoutSec 2 } catch { $ok = $null } } until ($ok)
 }
 if ($Tts) {
-    try { Invoke-RestMethod http://127.0.0.1:47801/health -TimeoutSec 2 | Out-Null }
-    catch {
+    $ttsPort = 47801
+    $phononDevice = if ($PSBoundParameters.ContainsKey("TtsDevice")) { $TtsDevice } else { "auto" }
+    try { $ttsHealth = Invoke-RestMethod "http://127.0.0.1:$ttsPort/health" -TimeoutSec 2 }
+    catch { $ttsHealth = $null }
+    # Stary serwer CPU może nadal obsługiwać innego klienta po aktualizacji.
+    if ($ttsHealth.engine -eq "phonon" -and $ttsHealth.device -eq "cpu" -and
+        $ttsHealth.PSObject.Properties.Name -notcontains "fallback" -and $phononDevice -ne "cpu" -and
+        (Test-Path "$PSScriptRoot\data\phonon-cuda\wigner-phonon-cuda.exe")) {
+        $ttsPort = 47816
+        try { $ttsHealth = Invoke-RestMethod "http://127.0.0.1:$ttsPort/health" -TimeoutSec 2 }
+        catch { $ttsHealth = $null }
+    }
+    if (-not $ttsHealth) {
         # osobny venv (torch 2.6 / numpy<2 gryzą się z asystentem); asystent sam przejdzie na Chatterboxa, jak serwer wstanie
         $env:PYTHONIOENCODING = "utf-8"; $env:TQDM_DISABLE = "1"
+        $ttsLog = if ($ttsPort -eq 47801) { "tts_server" } else { "tts_server_$ttsPort" }
         Start-Process "$PSScriptRoot\.venv-tts\Scripts\python.exe" -WindowStyle Hidden -ArgumentList @(
-            "$PSScriptRoot\tts_server.py", "--device", $TtsDevice) `
-            -RedirectStandardOutput "$PSScriptRoot\data\tts_server.log" -RedirectStandardError "$PSScriptRoot\data\tts_server.err"
+            "$PSScriptRoot\tts_server.py", "--port", $ttsPort, "--device", $TtsDevice, "--phonon-device", $phononDevice) `
+            -RedirectStandardOutput "$PSScriptRoot\data\$ttsLog.log" -RedirectStandardError "$PSScriptRoot\data\$ttsLog.err"
     }
 }
 # Kto mówi (Nemotron 3 Diarization) — jeśli jest venv; asystent sam włączy mówców, jak serwer wstanie
@@ -86,6 +98,7 @@ if ($Ui) { Start-Ui "wigner-debug" }
 if ($Widget) { Start-Ui "wigner-widget" }
 $env:PYTHONIOENCODING = "utf-8"
 $a = @("$PSScriptRoot\assistant.py")
+if ($Tts) { $a += @("--tts-port", $ttsPort) }
 if ($Model) { $a += @("--model", $Model) }   # inaczej mózg i model z data\settings.json (wybór z UI)
 if ($Device -ge 0) { $a += @("--device", $Device) }
 & $py @a

@@ -1,5 +1,6 @@
-"""Polski Phonon Q8. Proces Rust trzyma model na CPU między zdaniami."""
+"""Polski Phonon Q8. Osobny proces CUDA FP16 z rezerwą na CPU."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import threading
@@ -54,24 +55,64 @@ def model_dir(token=None):
 
 
 class PhononEngine:
-    def __init__(self, token=None):
-        directory = model_dir(token)
+    def __init__(self, token=None, device="auto"):
+        self.directory = model_dir(token)
+        self.lock = threading.Lock()
+        self.style_name = "Domyślny"
+        self.fallback = None
+        gpu = ROOT / "data/phonon-cuda/wigner-phonon-cuda.exe"
+        if device != "cpu" and (gpu.is_file() or device == "cuda"):
+            try:
+                self._start(gpu, "cuda")
+                self._say("Gotowe.")  # sprawdź też dekoder przed przejęciem ruchu
+                return
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                self._fallback(exc)
+                return
+        self._cpu()
+
+    def _cpu(self):
         binary = ROOT / "ui/target/release/wigner-phonon.exe"
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         source = ROOT / "ui/crates/wigner-phonon/src/main.rs"
         if not binary.is_file() or (source.is_file() and source.stat().st_mtime > binary.stat().st_mtime):
             subprocess.run(["cargo", "build", "--locked", "--release", "-p", "wigner-phonon"],
                            cwd=ROOT / "ui", check=True, creationflags=flags, stdout=subprocess.DEVNULL)
-        self.worker = subprocess.Popen([binary, directory], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                       creationflags=flags)
-        self.lock = threading.Lock()
-        weakref.finalize(self, self.worker.stdin.close)  # EOF kończy proces po ostatnim zapytaniu
+        self._start(binary, "cpu")
+
+    def _start(self, binary, device):
+        env = os.environ.copy()
+        if device == "cuda":
+            # DLL-e cuBLAS i cuRAND dostarcza torch. Zmieniamy PATH tylko procesowi syntezatora.
+            paths = [str(ROOT / v / "Lib/site-packages/torch/lib") for v in (".venv-tts", ".venv-asr")]
+            env["PATH"] = os.pathsep.join([*paths, env.get("PATH", "")])
+        self.worker = subprocess.Popen([binary, self.directory, device], stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, env=env,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.cleanup = weakref.finalize(self, self.worker.stdin.close)
         header = self.worker.stdout.readline()
         if not header:
             raise RuntimeError("Phonon nie wczytał modelu. Szczegóły w data/tts_server.err.")
-        self.sr, registered = json.loads(header)
+        self.sr, registered, *backend = json.loads(header)
+        if device == "cuda" and not (backend and backend[0].startswith("CUDA")):
+            raise RuntimeError("Proces nie potwierdził CUDA")
+        self.device = device
         self.voices = [name for name, key in VOICES.items() if key in registered]
-        self.style_name = self.voices[0]
+        if self.style_name not in self.voices:
+            self.style_name = self.voices[0]
+
+    def _fallback(self, exc):
+        self.fallback = str(exc)
+        print(f"Phonon CUDA → CPU: {exc}", flush=True)
+        if hasattr(self, "worker"):
+            try:
+                self.cleanup()
+            except OSError:
+                pass
+            if self.worker.poll() is None:
+                self.worker.terminate()
+            self.worker.wait(timeout=5)
+        self._cpu()
 
     def set_style(self, name):
         if name not in self.voices:
@@ -80,19 +121,31 @@ class PhononEngine:
 
     def say(self, text):
         with self.lock:
-            self.worker.stdin.write(json.dumps([text, VOICES[self.style_name]]).encode("ascii") + b"\n")
-            self.worker.stdin.flush()
-            header = self.worker.stdout.readline()
-            if not header:
-                raise RuntimeError("Proces Phonona zakończył pracę.")
-            size = json.loads(header)
-            if not isinstance(size, int):
-                raise RuntimeError(str(size))
-            pcm = self.worker.stdout.read(size)
-            if len(pcm) != size or size == 0:
-                raise RuntimeError("Phonon zwrócił niepełne audio.")
-            return np.frombuffer(pcm, dtype="<f4")
+            try:
+                return self._say(text)
+            except (OSError, RuntimeError, ValueError) as exc:
+                if self.device != "cuda":
+                    raise
+                self._fallback(exc)
+                return self._say(text)
+
+    def _say(self, text):
+        self.worker.stdin.write(json.dumps([text, VOICES[self.style_name]]).encode("ascii") + b"\n")
+        self.worker.stdin.flush()
+        header = self.worker.stdout.readline()
+        if not header:
+            raise RuntimeError("Proces Phonona zakończył pracę.")
+        size = json.loads(header)
+        if not isinstance(size, int) or size <= 0 or size % 4:
+            raise RuntimeError(str(size))
+        pcm = self.worker.stdout.read(size)
+        if len(pcm) != size:
+            raise RuntimeError("Phonon zwrócił niepełne audio.")
+        samples = np.frombuffer(pcm, dtype="<f4")
+        if not np.isfinite(samples).all():
+            raise RuntimeError("Nieprawidłowe próbki audio")
+        return samples
 
     def info(self):
-        return {"ok": True, "engine": "phonon", "device": "cpu", "sr": self.sr,
+        return {"ok": True, "engine": "phonon", "device": self.device, "sr": self.sr, "fallback": self.fallback,
                 "voice": self.style_name, "voices": self.voices}

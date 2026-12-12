@@ -187,7 +187,7 @@ MENU_ENGINES = ("supertonic", "phonon")
 def load_engine(name, a, token=None):
     if name == "phonon":
         from phonon import PhononEngine
-        return PhononEngine(token)
+        return PhononEngine(token, device=a.phonon_device or a.device)
     if name == "supertonic":
         return SupertonicEngine(a.device, a.style, a.steps, a.speed)
     if name == "onnx":
@@ -328,6 +328,7 @@ def main():
     ap.add_argument("--speed", type=float, default=1.05, help="Supertonic: tempo mowy 0,7–2,0")
     ap.add_argument("--lm", default="language_model_q4.onnx", help="ONNX: plik modelu językowego (q4 / fp32)")
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
+    ap.add_argument("--phonon-device", choices=["auto", "cuda", "cpu"])
     ap.add_argument("--voice", help="WAV do sklonowania głosu (~10 s, najlepiej po polsku)")
     ap.add_argument("--exaggeration", type=float, default=0.5, help="ekspresja 0..1+")
     ap.add_argument("--cfg-weight", type=float, default=0.5, help="0 = mniej akcentu z próbki głosu")

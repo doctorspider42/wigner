@@ -196,6 +196,36 @@ cd models\basal-2.0-4.5B-GGUF; ollama create basal-2.0-4.5b:q5_k_m -f Modelfile.
 
 Wymaga zalogowanego [Claude Code](https://claude.com/claude-code) (albo [Codexa](https://github.com/openai/codex), jeśli wybierzesz go jako mózg). Leci na subskrypcji, bez klucza API.
 
+### Zdalna bramka Basal
+
+W **Preferencje → System → Zdalna bramka Basal** dodaj alias SSH, wybierz system i włącz przełącznik. Przycisk **Wyżej** zmienia kolejność. Kosz usuwa wpis z listy bez kasowania plików na drugim komputerze. Zmiany działają od razu. Przy pierwszym starcie Wigner przenosi poprzedni wpis z `data/mac_host` wraz z ustawieniem przełącznika.
+
+Wszystkie dostępne komputery uruchamiają model, więc każdy potrzebuje pamięci. Pierwszy gotowy dostaje tekst z kontekstem rozmowy i pytaniami przez SSH. Pozostałe są rezerwą. Gdy połączenie padnie, Wigner ponawia klasyfikację na kolejnej gotowej maszynie, o ile został czas na odpowiedź. Ostateczną rezerwą jest ten komputer. Załadowanie lokalnego modelu może wydłużyć pierwszą odpowiedź. Wigner ponawia połączenia w tle i wraca do pierwszego gotowego hosta. Wyłączenie funkcji lub nasłuchu kończy zdalne procesy. Mikrofon, rozpoznawanie mowy, głos i wykonywanie akcji zostają lokalnie.
+
+**Przygotowanie komputera do pracy przez SSH**
+
+1. Skonfiguruj logowanie kluczem i zweryfikuj klucz hosta. Polecenie `ssh -o BatchMode=yes ALIAS` powinno działać bez pytania o hasło. Użytkownika i port ustaw w konfiguracji SSH. Dodawaj tylko zaufane maszyny.
+2. Na maszynie z Windows, macOS albo Linux utwórz katalog `.wigner` w katalogu domowym użytkownika SSH. Skopiuj do niego [basal_worker.py](tools/basal_worker.py) i folder `models/basal-2.0-4.5B-GGUF` z PC, tak by plik `basal.json` leżał w `.wigner/basal-2.0-4.5B-GGUF/`.
+3. W katalogu `.wigner` wykonaj `uv venv --python 3.12` oraz `uv pip install https://github.com/rkinas/basal/archive/refs/tags/v2.8.1.tar.gz`. Zainstaluj Ollamę i przygotuj w niej model `basal-2.0-4.5b:q5_k_m` dla tego użytkownika, tak jak na komputerze głównym. Na Windows domyślnym katalogiem po zalogowaniu przez SSH powinien być profil użytkownika.
+4. Wigner sam uruchamia pracownika przez SSH. Porty 47810 i 47814 muszą być wolne na zdalnym komputerze. Obie usługi słuchają tylko na 127.0.0.1.
+
+### Zdalny Whisper large-v3-turbo
+
+W **Preferencje → System → Rozpoznawanie mowy · Whisper** wybierz jeden komputer z listy albo **Ten komputer**. Wybór jest niezależny od przełącznika Basala. Gdy wybrany jest model `whisper-large-v3-turbo`, przez osobny tunel SSH do wskazanego komputera trafiają fragmenty audio (PCM 16 kHz, mono) i ewentualna podpowiedź tekstowa. Obejmuje to też dyktowanie i rozpoznawanie przerwań. Skrypt nie zapisuje nagrań. Pozostałe komputery z listy nie dostają audio.
+
+Na komputerze docelowym w `~/.wigner` umieść [whisper_worker.py](tools/whisper_worker.py) i utwórz środowisko `uv venv --python 3.12 whisper-env`. Skrypt używa lokalnego portu 47815. Model trzeba pobrać raz na konto użytkownika SSH.
+
+- **Apple Silicon** — `uv pip install --python whisper-env/bin/python mlx-whisper`, następnie `whisper-env/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('mlx-community/whisper-large-v3-turbo')"`.
+- **Windows lub Linux** — w środowisku `whisper-env` zainstaluj `faster-whisper` i wykonaj `python -c "from faster_whisper.utils import download_model; download_model('large-v3-turbo')"`. Dla GPU potrzebne są również biblioteki CUDA wymagane przez CTranslate2.
+
+Na głównym komputerze zostaw zainstalowany model lokalny. Po rozgrzaniu zdalnego silnika lokalny Whisper przenosi wagi z GPU do RAM. Po utracie połączenia przywraca je i rozpoznaje ten sam fragment. Po ponownym połączeniu kolejne wypowiedzi wracają na wybrany komputer. Wyłączenie nasłuchu zamyka tunel. Inne modele i tryb `--wav` korzystają z lokalnego rozpoznawania mowy.
+
+### Włączanie i wyłączanie usług na Macu
+
+Otwórz **Wigner** przez Spotlight albo z `~/Applications/Wigner.app`. **Wyłącz** zatrzymuje Basala i Whispera na tym Macu. Wigner na PC nadal działa i przełącza się na rezerwę. **Włącz** pozwala mu ponownie uruchomić usługi przy następnej próbie połączenia. Wyłączenie przetrwa restart. Aplikacja nie zmienia ustawień SSH ani zwykłej Ollamy.
+
+Do instalacji na kolejnym Macu skopiuj oba skrypty serwerów i [wigner_mac.applescript](tools/wigner_mac.applescript) do `~/.wigner`. Uruchom `mkdir -p ~/Applications` i `osacompile -o ~/Applications/Wigner.app ~/.wigner/wigner_mac.applescript`. Z terminala ten sam efekt da `touch ~/.wigner/disabled` (wyłącz) lub `rm -f ~/.wigner/disabled` (włącz).
+
 ## 👂 Słuch: wymienne modele mowy (Whisper albo Cohere)
 
 Model, który zamienia mowę na tekst, to zwykłe ustawienie, a nie zmiana w kodzie. Wybierasz go w instalatorze (krok **Słuch**) albo później w **Preferencje → Słuch**: ✓ przełącza od razu, bez restartu (nowy model wstaje obok starego i dopiero wtedy go podmienia), ↓ pobiera z paskiem postępu, kosz usuwa. Instalator niczego nie pakuje, tylko pobiera to, co zaznaczysz.
@@ -348,7 +378,11 @@ W **Preferencje → Asystent → Zachowanie → Wtrącanie się** można pozwoli
 
 Po przynajmniej dwóch wypowiedziach i 2,5 s pauzy od oceny bramki lokalny Basal szuka sprawdzalnego twierdzenia albo nierozwiązanego problemu. Jeśli znajdzie kandydata, **do modelu w chmurze (Claude lub Codex) może trafić do 6 wypowiedzi z rozmowy obok, łącznie do 1800 znaków**. To dodatkowe użycie konta, najwyżej raz na 45 s. Model może milczeć albo zaproponować krótkie sprostowanie lub podpowiedź. Nie sprawdza faktów w internecie i może się mylić.
 
-Pytanie do wszystkich („Kojarzy ktoś…?”, „Czy ktoś wie…?”) może trafić do modelu już po jednej wypowiedzi. Odpowiedź na takie pytanie lub podpowiedź czeka na co najmniej 7 s pauzy. Sama cisza nie wystarczy. Powrót do rozmowy anuluje oczekujące wtrącenie. Przy krótkim dźwięku Wigner czeka do 2,5 s na rozpoznanie słów, a po 18 s propozycja wygasa. Po wtrąceniu Wigner daje rozmówcom 5 minut spokoju. Zwykłe pytania do niej działają cały czas.
+Pytanie do wszystkich („Kojarzy ktoś…?”, „Czy ktoś wie…?”) może trafić do modelu już po jednej wypowiedzi. Wigner daje ludziom co najmniej 7 s na odpowiedź. Jeśli rozpoznała głos osoby z przypisanym imieniem lub głos właściciela, może odpowiedzieć mimo grającego TV, radia czy YouTube. Podczas oczekiwania na wtrącenie co 4 s sprawdza fragment trwającej mowy. Ocenia treść, więc czasem pomyli audycję z rozmową. Przy wątpliwościach ustępuje ludziom.
+
+Opcjonalne **Koryguj media** pozwala też sprostować rażący błąd w nagraniu. Wigner ocenia zakończoną wypowiedź, a sprostowanie może paść w trakcie kolejnej. Do modelu w chmurze trafia tylko ta jedna wypowiedź (do 1800 znaków). Model ma pomijać reklamy, opinie i pytania z nagrania. Korekty nie są sprawdzane w sieci. Wyłączenie głównej opcji wyłącza też tę funkcję.
+
+Propozycje wygasają po 18 s. Sama cisza nie wystarczy. Po wtrąceniu Wigner daje rozmówcom 5 minut spokoju. Zwykłe pytania do niej działają cały czas.
 
 ### ⚡ Szybkie komendy: „Już gaszę.” bez czekania na mózg
 
@@ -565,7 +599,9 @@ Na CPU Supertonic robi RTF ~0,55, czyli też szybciej niż mowa.
 
 Dla prywatnego asystenta na własnym kompie te ograniczenia praktycznie nie przeszkadzają.
 
-### Phonon PL na CPU
+### Phonon PL
+
+W **Ustawienia → Asystent → Głos → Tempo** ustawisz prędkość mowy od 0,70× do 2,00× co 0,05×. Wigner pamięta tempo osobno dla Phonona i Supertonica. Przy 1,00× odtwarza głos Phonona bez dodatkowej obróbki. Przy innych ustawieniach zmienia tempo po syntezie, zachowując wysokość głosu.
 
 W **Ustawienia → Asystent → Głos → Syntezator** możesz przełączyć Supertonic 3 i Phonon PL podczas pracy. Przycisk odsłuchu używa aktywnego silnika. Wybór zapisuje się po udanym załadowaniu w `data/tts-engine.json`. Jawny parametr `tts_server.py --engine` ma pierwszeństwo przy starcie.
 

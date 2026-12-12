@@ -221,6 +221,8 @@ pub struct AssistantModel {
     /// Szybkie komendy włączone (None = asystent jeszcze nie powiedział).
     pub fast_on: Option<bool>,
     pub interjections_on: Option<bool>,
+    pub remote: Option<crate::event::RemoteConfig>,
+    pub media_corrections: Option<bool>,
     /// Ramka „Wigner steruje komputerem” widoczna (None = asystent jeszcze nie powiedział).
     pub overlay_on: Option<bool>,
     /// Odpowiedzi głosem (None = asystent jeszcze nie powiedział).
@@ -599,7 +601,10 @@ impl AssistantModel {
                 20,
             ),
             EventKind::FastConfig { enabled } => self.fast_on = Some(*enabled),
-            EventKind::InterjectionsConfig { enabled } => self.interjections_on = Some(*enabled),
+            EventKind::InterjectionsConfig { enabled, media } => {
+                self.interjections_on = Some(*enabled);
+                self.media_corrections = *media;
+            }
             EventKind::OverlayConfig { enabled } => self.overlay_on = Some(*enabled),
             EventKind::ChatDictation { .. } => return,
             EventKind::ChatMic { armed } => self.chat_mic_since = armed.then_some(t),
@@ -613,6 +618,7 @@ impl AssistantModel {
                 }
             }
             EventKind::VoiceRepliesConfig { enabled } => self.voice_replies = Some(*enabled),
+            EventKind::RemoteConfig(config) => self.remote = Some(config.clone()),
             EventKind::OperatorConfig { separate, model, .. } => self.operator = Some((*separate, model.clone())),
             EventKind::BrainPerms { web, agent, dir, rules, mode, boss, last_voice, voice_label } => {
                 self.brain_perms = Some((*web, *agent, dir.clone(), rules.clone()));
@@ -747,13 +753,29 @@ mod tests {
     }
 
     #[test]
+    fn remote_gate_status_survives_reconnect() {
+        let mut model = AssistantModel::default();
+        model.apply(ev(r#"{"t":1,"type":"remote_config","hosts":[{"host":"node","windows":true,"ready":false}],"enabled":true,"replay":true}"#));
+        let status = model.remote.unwrap();
+        assert!(status.enabled && !status.hosts[0].ready);
+        assert_eq!(status.hosts[0].host, "node");
+        let cmd = crate::Command::SetRemote { enabled: false, hosts: status.hosts, whisper: "node".into() };
+        let request = serde_json::to_value(cmd).unwrap();
+        assert_eq!(request["cmd"], "set_remote");
+        assert_eq!(request["whisper"], "node");
+        assert_eq!(request["hosts"][0]["windows"], true);
+    }
+
+    #[test]
     fn interjections_follow_backend_on_reconnect() {
         let mut model = AssistantModel::default();
         assert_eq!(model.interjections_on, None);
-        model.apply(ev(r#"{"t":1,"type":"interjections_config","enabled":true,"replay":true}"#));
+        model.apply(ev(r#"{"t":1,"type":"interjections_config","enabled":true,"media":true,"replay":true}"#));
+        assert_eq!(model.media_corrections, Some(true));
         assert_eq!(model.interjections_on, Some(true));
         model.apply(ev(r#"{"t":2,"type":"interjections_config","enabled":false}"#));
         assert_eq!(model.interjections_on, Some(false));
+        assert_eq!(model.media_corrections, None);
     }
 
     #[test]

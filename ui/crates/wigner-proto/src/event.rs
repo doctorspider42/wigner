@@ -174,6 +174,25 @@ pub struct McpServer {
     pub has_secret: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct RemoteHost {
+    pub host: String,
+    pub windows: bool,
+    pub ready: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct RemoteConfig {
+    pub hosts: Vec<RemoteHost>,
+    pub enabled: bool,
+    #[serde(default)]
+    pub whisper: String,
+    #[serde(default)]
+    pub whisper_ready: bool,
+    #[serde(default)]
+    pub whisper_active: bool,
+}
+
 /// Etap odpowiedzi w trybie debug (zdarzenie `latency`): ile trwał i czy przekroczył budżet.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct LatencyStage {
@@ -302,6 +321,8 @@ pub enum Command {
     /// Szybkie komendy (światła, muzyka, głośność, minutnik od razu, bez mózgu).
     SetFast { enabled: bool },
     SetInterjections { enabled: bool },
+    SetRemote { enabled: bool, hosts: Vec<RemoteHost>, whisper: String },
+    SetMediaCorrections { enabled: bool },
     /// Ramka „Wigner steruje komputerem” przy operatorze (wyłączona = bez ramki, klik/Esc dalej hamuje).
     SetOverlay { enabled: bool },
     /// Odpowiedzi głosem (wyłączone = tylko napisy; przypomnienia mówią zawsze).
@@ -499,11 +520,12 @@ pub enum EventKind {
     },
     /// Czy szybkie komendy są włączone (przyklejone — nowy klient dostaje od razu).
     FastConfig { enabled: bool },
-    InterjectionsConfig { enabled: bool },
+    InterjectionsConfig { enabled: bool, #[serde(default)] media: Option<bool> },
     /// Czy ramka sterowania pulpitem jest widoczna (sticky).
     OverlayConfig { enabled: bool },
     /// Czy Wigner odpowiada głosem (sticky).
     VoiceRepliesConfig { enabled: bool },
+    RemoteConfig(RemoteConfig),
     ChatMic { armed: bool },
     ListeningConfig { enabled: bool, switchable: bool },
     TranscriptPrivacy { enabled: bool, word: String, seconds: u32 },
@@ -698,6 +720,7 @@ impl EventKind {
             EventKind::PrivacyTestPreview { .. } => "privacy_test_preview",
             EventKind::ChatDictation { .. } => "chat_dictation",
             EventKind::VoiceRepliesConfig { .. } => "voice_replies_config",
+            EventKind::RemoteConfig(_) => "remote_config",
             EventKind::OperatorConfig { .. } => "operator_config",
             EventKind::BrainPerms { .. } => "brain_perms",
             EventKind::PermRequest { .. } => "perm_request",
