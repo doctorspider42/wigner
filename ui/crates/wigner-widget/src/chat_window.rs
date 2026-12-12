@@ -1,6 +1,6 @@
 //! Czat z Wignerem: panel wysuwany obok chmury (klik w kulę, Ctrl+Alt+Space, tray).
 //!
-//! Jeden wątek jak w komunikatorze: na start ostatnia porcja z bufora transkrypcji (24 h), starsze
+//! Jeden wątek jak w komunikatorze: na start ostatnia porcja z bufora transkrypcji (365 dni), starsze
 //! dociągają się stronami przy przewijaniu do góry. Wiadomość wpisana tu idzie do mózgu bez bramki,
 //! jak „Wigner, …”. Rozmowa w pokoju, która nie była do Wignera, zwija się w szarą pigułkę z liczbą.
 //! Projekt: kanwa „Wigner — historia i czat tekstowy”.
@@ -883,7 +883,7 @@ impl State {
                 if !items.is_empty() && (loading || more) {
                     look::centered_small(ui, "wczytuję starsze…", look::FAINT);
                 } else if !items.is_empty() && self.model.chat_loaded {
-                    look::centered_small(ui, "początek historii (ostatnie 24 h)", look::FAINT);
+                    look::centered_small(ui, "początek historii (ostatnie 365 dni)", look::FAINT);
                 }
                 if items.is_empty() && !live {
                     ui.add_space(40.0);

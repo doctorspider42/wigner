@@ -104,7 +104,7 @@ pub struct SpeakerPart {
     pub text: String,
 }
 
-/// Linia czatu / historii: wypowiedź z bufora transkrypcji (24 h).
+/// Linia czatu / historii: wypowiedź z bufora transkrypcji (365 dni).
 /// `kind`: "heard" (mikrofon) / "typed" (czat) / "assistant" / "sound".
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ChatItem {

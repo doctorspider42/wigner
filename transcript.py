@@ -9,7 +9,7 @@ from pathlib import Path
 
 from gate import Line
 
-RETENTION_MIN = 24 * 60
+RETENTION_MIN = 365 * 24 * 60
 
 
 def _plain_label(who: str) -> str:
@@ -27,6 +27,7 @@ class Transcript:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.execute("CREATE TABLE IF NOT EXISTS lines (t REAL, who TEXT, text TEXT)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS lines_time ON lines(t)")
         cols = {row[1] for row in self.db.execute("PRAGMA table_info(lines)")}
         if "caption" not in cols:
             self.db.execute("ALTER TABLE lines ADD COLUMN caption TEXT")
@@ -48,6 +49,8 @@ class Transcript:
         self.on_mark = None   # (t) -> None
         self.retention = retention_min * 60
         self.lock = threading.RLock()
+        with self.db:
+            self.db.execute("DELETE FROM lines WHERE t < ?", (time.time() - self.retention,))
 
     def add(self, text: str, who: str = "mikrofon", t: float | None = None, caption: str | None = None,
             to_me: bool = False) -> Line:
@@ -88,7 +91,7 @@ class Transcript:
     def since(self, seconds: float, *, speech_only: bool = False) -> list[Line]:
         column = "text" if speech_only else "COALESCE(caption, text)"
         query = f"SELECT t, who, {column} FROM lines WHERE t >= ?"
-        args: list[float | str] = [time.time() - seconds]
+        args: list[float | str] = [time.time() - min(seconds, self.retention)]
         if speech_only:
             query += " AND who != ?"
             args.append(self.SOUND)
@@ -102,13 +105,38 @@ class Transcript:
         formatted = []
         for line in lines:
             label = labels.get(line.who) or Transcript.human_label(line.who)
-            formatted.append(f"[{datetime.fromtimestamp(line.t):%H:%M:%S}] {label}: {line.text}")
+            formatted.append(f"[{datetime.fromtimestamp(line.t):%Y-%m-%d %H:%M:%S}] {label}: {line.text}")
         return "\n".join(formatted)
 
-    def dump(self, path: str | Path) -> Path:
+    def recent_text(self, max_chars: int, *, through: float | None = None) -> str:
+        """Najnowsze pełne wpisy w budżecie razem z etykietami i separatorami."""
+        if max_chars <= 0:
+            return ""
+        parts = []
+        remaining = max_chars
+        # Indeks po czasie pozwala zakończyć odczyt po zapełnieniu kontekstu.
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT t, who, COALESCE(caption, text) FROM lines WHERE t >= ? AND t <= ? "
+                "ORDER BY t DESC, rowid DESC",
+                (time.time() - self.retention, through if through is not None else float("inf")))
+            for t, who, text in rows:
+                entry = self.fmt([Line(t=t, who=who, text=text)])
+                if len(entry) > remaining:
+                    if not parts:
+                        return entry[-max_chars:]
+                    break
+                parts.append(entry)
+                remaining -= len(entry) + 1
+                if remaining <= 0:
+                    break
+        return "\n".join(reversed(parts))
+
+    def dump(self, path: str | Path, *, seconds: float = 24 * 3600) -> Path:
+        """Podręczna kopia dla narzędzia Read. Archiwum pozostaje w SQLite."""
         p = Path(path)
         with self.lock:
-            p.write_text(self.fmt(self.since(self.retention)) or "(pusto)", encoding="utf-8")
+            p.write_text(self.fmt(self.since(seconds)) or "(pusto)", encoding="utf-8")
         return p
 
     def forget_since(self, cutoff: float, export: Path) -> int:

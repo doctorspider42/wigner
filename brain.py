@@ -1,6 +1,6 @@
 """Mózg: Claude przez Claude Code w trybie headless. Bez klucza API — leci na tym, na czym masz
-zalogowane Claude Code. Claude może sam doczytać pełną transkrypcję z pliku (narzędzie Read),
-jeśli ostatnia minuta mu nie wystarczy.
+zalogowane Claude Code. Claude może sam doczytać transkrypcję ostatniej doby z pliku (narzędzie Read),
+jeśli dołączony fragment mu nie wystarczy.
 
 Dwa tryby:
   Session — JEDEN proces `claude -p --input-format stream-json` żyje cały czas, a odpowiedź
@@ -29,7 +29,7 @@ import gate
 from transcript import Transcript
 
 MODEL = "sonnet"          # alias Claude Code -> najnowszy Sonnet (dziś claude-sonnet-5-5)
-RECENT_SECONDS = 60
+RECENT_CHARS = 500_000
 SILENT = "[CISZA]"
 SESSION_MAX_TURNS = 20     # potem świeży proces — historia rozmowy nie puchnie w nieskończoność
 SESSION_MAX_AGE_S = 30 * 60
@@ -65,7 +65,7 @@ wtrącić się nieproszonym: jeśli ktoś naprawdę czegoś chciał, powtórzy, 
 Odzywasz się, gdy jest prośba, pytanie albo polecenie do Ciebie (także bez imienia, np. dopytanie
 zaraz po Twojej odpowiedzi). Na samo powitanie po imieniu możesz krótko odpowiedzieć.
 Gdy człowiek tylko Cię woła („{{name}}?”, „{{name}}, halo?”, „słyszysz?”), to zwykle znak, że przed chwilą
-o coś poprosił, a Ty przemilczałeś. Sprawdź wtedy ostatnie wypowiedzi: jeśli jest tam prośba,
+o coś poprosił, a Ty przemilczałeś. Sprawdź wtedy tylko wypowiedzi z minuty przed zawołaniem: jeśli jest tam prośba,
 pytanie albo polecenie, na które nie odpowiedziałeś (ASYSTENT nic po nim nie mówił), wykonaj je od
 razu, z krótkim przyznaniem się („Sorry, nie załapałem, że to do mnie. Już gaszę.”), bez
 dopytywania. To samo, gdy człowiek dopowiada „to było do ciebie”, „w sensie ty”. Gdy nic takiego nie ma albo już na to odpowiedziałeś, powiedz tylko „Słucham?” —
@@ -122,8 +122,8 @@ się wiatrmo” to po polsku brzmi jak „zgasisz mi światło”, „wącz muzy
 jedno sensowne odczytanie, które pasuje do Twoich narzędzi, wykonaj je (w odpowiedzi powiedz, co
 zrozumiałeś, np. „Gaszę światło.”). Dopytuj tylko, gdy da się to odczytać na kilka różnych sposobów.
 Bełkot bez imienia i bez sensownego odczytania to {SILENT}.
-Pełna transkrypcja z ostatnich 24 godzin jest w pliku {{full}} — przeczytaj go narzędziem Read
-TYLKO jeśli ostatnia minuta nie wystarcza, żeby zrozumieć, o co chodzi (np. "to, o czym mówiliśmy")."""
+Transkrypcja z ostatnich 24 godzin jest w pliku {{full}} — przeczytaj go narzędziem Read
+TYLKO jeśli dołączony fragment nie wystarcza, żeby zrozumieć, o co chodzi (np. "to, o czym mówiliśmy")."""
 
 # Uprawnienia mózgu (preferencje → Asystent → Uprawnienia mózgu), w data/settings.json:
 #   brain_web   — WebFetch: czytanie stron i API (tylko czytanie, bez pytania),
@@ -411,12 +411,11 @@ def build_prompt(store: Transcript, data_dir: Path, route: str | None = None, si
     """`route` — którędy zdanie do nas trafiło (po imieniu / okno rozmowy / bramka z p), żeby mózg
     wiedział, jak bardzo wątpić, czy to w ogóle do niego. `situation` — ustawiona przez mózg [SYTUACJA]."""
     store.dump(data_dir / "transcript_full.txt")
-    lines = store.since(RECENT_SECONDS)
-    recent = Transcript.fmt([line for line in lines if through is None or line.t <= through])
+    recent = store.recent_text(RECENT_CHARS, through=through)
     how = f"Jak ta wypowiedź do Ciebie trafiła: {route}.\n\n" if route else ""
     sit = f"Ustawiona sytuacja: {situation}.\n\n" if situation else ""
     return (f"Teraz jest {datetime.now():%A %d.%m.%Y %H:%M}.\n\n"
-            f"Ostatnia minuta transkrypcji:\n{recent}\n\n{sit}{how}"
+            f"Ostatnia część transkrypcji:\n{recent}\n\n{sit}{how}"
             f"Odpowiedz na ostatnią wypowiedź człowieka albo {SILENT}, jeśli nie ma na co.")
 
 
@@ -1022,15 +1021,18 @@ class ReplyStream:
 
 # ---------------------------------------------------------------- stary tryb (zapas)
 def ask(store: Transcript, data_dir: Path, debug: dict | None = None,
-        cancelled: threading.Event | None = None) -> tuple[str, float]:
+        cancelled: threading.Event | None = None, *, prompt: str | None = None) -> tuple[str, float]:
     """Osobny `claude -p` na pytanie. `debug` dostaje prompt, kod wyjścia, stderr i odpowiedź."""
-    prompt = build_prompt(store, data_dir)
+    if prompt is None:
+        prompt = build_prompt(store, data_dir)
     exe = shutil.which("claude") or "claude"
     t0 = time.perf_counter()
+    # Długa rozmowa przekracza limit długości polecenia w Windows.
+    pending_input = prompt
     with subprocess.Popen(
-        [exe, "-p", prompt, "--model", MODEL, "--append-system-prompt", _system(data_dir), *claude_flags(data_dir),
+        [exe, "-p", "--model", MODEL, "--append-system-prompt", _system(data_dir), *claude_flags(data_dir),
          "--output-format", "text"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
         cwd=str(data_dir), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=_claude_env(),
     ) as proc:
         while True:
@@ -1039,9 +1041,10 @@ def ask(store: Transcript, data_dir: Path, debug: dict | None = None,
                 proc.communicate()
                 return "", time.perf_counter() - t0
             try:
-                stdout, stderr = proc.communicate(timeout=0.1 if cancelled is not None else 90)
+                stdout, stderr = proc.communicate(input=pending_input, timeout=0.1 if cancelled is not None else 90)
                 break
             except subprocess.TimeoutExpired:
+                pending_input = None  # stdin dostaje treść tylko przy pierwszym communicate()
                 if time.perf_counter() - t0 >= 90:
                     proc.kill()
                     proc.communicate()

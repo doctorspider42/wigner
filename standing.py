@@ -7,7 +7,7 @@ Zlecenia typu „zapisuj wszystkie przekleństwa” albo „notuj pomysły na pr
   usłyszanej linii, jeszcze przed bramką. Trafienie = wiersz w pliku od razu, bez modelu i za darmo.
 * **stałe zlecenie** (data/orders.json) — co N minut model dostaje w bieżącej sesji rozmowy transkrypcję
   od poprzedniego przebiegu (znacznik `last_t`) i zwraca tabelę lub tekst do dopisania. Bez nowych
-  ludzkich linii nie ma wywołania. Maksymalny odstęp odpowiada retencji transkrypcji (24 h).
+  ludzkich linii nie ma wywołania. Zlecenia analizują najwyżej ostatnie 24 h.
 
 Wiersze trafiają do .xlsx (COM w tle przez office.py, także do skoroszytu otwartego u człowieka), .csv albo
 .txt/.md. Zapisy idą przez jeden wątek z kolejką (COM w jednym apartamencie, kilka trafień = jedno otwarcie pliku).
@@ -49,7 +49,7 @@ COLUMNS = {"czas": "Czas", "data": "Data", "godzina": "Godzina", "slowo": "Słow
 DEFAULT_COLUMNS = ["czas", "slowo", "zdanie", "osoba"]
 BURP_PATTERN = "@bekniecia"
 BURP_COLUMNS = {"czas": "Czas rozpoczęcia", "dlugosc": "Długość (s)"}
-MIN_EVERY, MAX_EVERY = 2, 24 * 60     # minuty; retencja transkrypcji to 24 h
+MIN_EVERY, MAX_EVERY = 2, 24 * 60     # minuty
 
 
 def _load(path: Path) -> list[dict]:

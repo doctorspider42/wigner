@@ -1,4 +1,4 @@
-"""Zawsze-słuchający asystent: mikrofon -> Silero VAD -> Whisper -> bufor 24 h -> basal (bramka) -> Claude -> głos.
+"""Zawsze-słuchający asystent: mikrofon -> Silero VAD -> Whisper -> bufor 365 dni -> basal (bramka) -> Claude -> głos.
 
   python assistant.py --list-devices
   python assistant.py --device 4
@@ -1646,7 +1646,7 @@ class Assistant:
                 else:   # zapas: stary, jednorazowy claude -p
                     dbg: dict = {}
                     try:
-                        reply, dt = brain.ask(self.store, DATA, debug=dbg, cancelled=audio.stopped)
+                        reply, dt = brain.ask(self.store, DATA, debug=dbg, cancelled=audio.stopped, prompt=prompt)
                     except Exception as e2:
                         reply, dt, dbg = "", 0.0, {"error": repr(e2)}
                     stream.feed(reply)
@@ -1661,7 +1661,9 @@ class Assistant:
             self.cur_trace = None
             events.bus.emit("brain_end", reply="", silent=True, secs=0)
             return
-        events.bus.emit("brain_debug", round=rounds, prompt=prompt, stdout=info.get("text", ""),
+        # Nie kopiuj całej historii do logu i bufora powtórek UI przy każdej turze.
+        preview = prompt if len(prompt) <= 8_000 else f"[… pominięto {len(prompt) - 8_000} znaków …]\n{prompt[-8_000:]}"
+        events.bus.emit("brain_debug", round=rounds, prompt=preview, stdout=info.get("text", ""),
                         returncode=0 if not info.get("error") else 1, name=gate.ASSISTANT_NAME,
                         **{k: v for k, v in info.items() if k not in ("text", "streamed", "stdout", "prompt", "name")})
         if audio.stopped.is_set():
@@ -2493,8 +2495,8 @@ class Assistant:
             (DATA / f).unlink(missing_ok=True)
         sess = self._new_session(kind, model, "medium", False)
         sess.extra_system = brain.OPERATOR_PROMPT
-        recent = Transcript.fmt(self.store.since(brain.RECENT_SECONDS))
-        prompt = (f"Teraz jest {datetime.now():%A %d.%m.%Y %H:%M}.\n\nOstatnia minuta rozmowy:\n{recent}\n\n"
+        recent = self.store.recent_text(brain.RECENT_CHARS)
+        prompt = (f"Teraz jest {datetime.now():%A %d.%m.%Y %H:%M}.\n\nOstatnia część rozmowy:\n{recent}\n\n"
                   f"ZADANIE DO WYKONANIA NA PULPICIE: {task}\nZacznij od look_at_screen(what=\"screen\").")
         self.operating = True
         t0 = time.time()
@@ -2627,7 +2629,7 @@ class Assistant:
             return  # w kolejce zlecenie mogło zostać zmienione, wyłączone lub usunięte
         now = time.time()
         erased_at = self.transcript_erased_at
-        lines = [l for l in self.store.since(self.store.retention) if l.t > o["last_t"]]
+        lines = [l for l in self.store.since(24 * 3600) if l.t > o["last_t"]]
         if not any(l.who not in ("asystent", Transcript.SOUND) for l in lines):
             standing.finish_order(o, next_t=now + o["every_min"] * 60)
             return

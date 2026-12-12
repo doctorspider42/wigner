@@ -34,7 +34,7 @@
 ## 🧠 Jak to działa
 
 ```
-🎤 mikrofon ─► Silero VAD ─┬► Whisper large-v3-turbo ─► 📜 bufor 24 h (SQLite)
+🎤 mikrofon ─► Silero VAD ─┬► Whisper large-v3-turbo ─► 📜 bufor 365 dni (SQLite)
    (ciągle,    (tylko gdy  │ (GPU, ~0,5 s / wypowiedź)       „Józef (głos 2): …”
     ~0% CPU)    ktoś mówi) └► 👥 Nemotron 3 Diarization            │
                               (kto mówi, równolegle)              ▼
@@ -46,7 +46,7 @@
                                           odpowiedź człowiekowi / rozmowa przez telefon
                                                      │ p ≥ 0,3  (≥ 0,15 do 12 s po odpowiedzi)
                                                      ▼
-                                          🤖 Claude / Codex (trwała sesja, strumień) — ostatnia minuta
+                                          🤖 Claude / Codex (trwała sesja, strumień) — do 500 000 znaków transkrypcji
                                           + którędy zdanie przyszło (imię / rozmowa / p bramki);
                                           w razie wątpliwości milczy: [CISZA]
                                                      │
@@ -90,7 +90,9 @@ Bramka czasem się pomyli i przemilczy prośbę. Wtedy nie trzeba jej powtarzać
 > 🧑 „Wigner?”<br>
 > 🤖 „Sorry, nie załapałem, że to do mnie. Już gaszę.”
 
-Asystent pamięta, co w ostatniej minucie przemilczał: i to, co odrzuciła bramka, i to, na co sam mózg odpowiedział `[CISZA]`. Wołanie („Wigner?”, „Wigner, halo?”, „Wignar, w sensie ty”, „to było do ciebie”) daje mózgowi znać: ta prośba była do ciebie, zrób ją teraz. Kiedy nic nie przepadło albo już odpowiedział, mówi tylko „Słucham?”. Sprawdzone na prawdziwym Claudzie: **4/4** (przegapione pytanie, przegapiony minutnik, samo wołanie w ciszy, wołanie po już obsłużonej prośbie).
+Do modelu i operatora trafia do **500 000 znaków** najnowszej transkrypcji z bufora 365 dni (`RECENT_CHARS` w `brain.py`). Wliczają się daty, godziny, podpisy i odgłosy otoczenia. Przerwa w rozmowie nie skraca kontekstu, dopóki wpisy są w buforze. SQLite domyślnie przechowuje 365 dni (`RETENTION_MIN` w `transcript.py`). Plik pomocniczy `transcript_full.txt` nadal obejmuje ostatnią dobę.
+
+Po samym zawołaniu asystent sprawdza, co w ostatniej minucie przemilczał: i to, co odrzuciła bramka, i to, na co sam mózg odpowiedział `[CISZA]`. Wołanie („Wigner?”, „Wigner, halo?”, „Wignar, w sensie ty”, „to było do ciebie”) daje mózgowi znać: ta prośba była do ciebie, zrób ją teraz. Kiedy nic nie przepadło albo już odpowiedział, mówi tylko „Słucham?”. Sprawdzone na prawdziwym Claudzie: **4/4** (przegapione pytanie, przegapiony minutnik, samo wołanie w ciszy, wołanie po już obsłużonej prośbie).
 
 Whisper potrafi zrobić z „zgasisz mi światło” coś w rodzaju **„zgadzisz mi się wiatrmo”**. Mózg czyta taki bełkot „na głos w myślach” i dopasowuje go do tego, co umie zrobić. Jeśli jest jedno sensowne odczytanie, wykonuje je i mówi, co zrozumiał. Bełkot bez sensu i bez imienia dalej kończy się `[CISZA]`. Powtórka prawdziwej wpadki z logów: **3/3**.
 
@@ -256,7 +258,7 @@ Czasem gadać się nie da (dziecko śpi, open space, call), a czasem chcesz zoba
 | tray → Czat | jak wyżej |
 | `Esc` / klik obok / ✕ | zwija (przypięty 📌 zostaje na wierzchu) |
 
-- **Jeden wątek, jak w komunikatorze.** Nie ma „nowych tematów”, więc nie ma zakładek: na start ładuje się ostatnie ~120 linii, a starsze **dociągają się stronami przy przewijaniu do góry** (widok nie skacze), aż do początku bufora (24 h). Nic nie wisi w pamięci na zapas.
+- **Jeden wątek, jak w komunikatorze.** Nie ma „nowych tematów”, więc nie ma zakładek: na start ładuje się ostatnie ~120 linii, a starsze **dociągają się stronami przy przewijaniu do góry** (widok nie skacze), aż do początku bufora (365 dni). Nic nie wisi w pamięci na zapas.
 - Twoje zdania po prawej (szare = powiedziane, z ikonką mikrofonu i imieniem z diaryzacji; niebieskie = napisane), Wigner po lewej w ramce. Trzy bursztynowe kropki = myśli, odpowiedź rośnie zdanie po zdaniu. Po przerwie > 15 min stoi separator z godziną.
 - **Tylko rozmowa z Wignerem.** W wątku są zdania z jego imieniem, napisane w czacie i te, na które naprawdę odpowiedział albo coś zrobił. Przepuszczone przez bramkę, ale przemilczane przez mózg ([CISZA]), zostają gadaniem w pokoju. Ikonka 👥 w nagłówku odsłania resztę (zwinięte pigułki do rozwinięcia). Asystent filtruje już w bazie (kolumna `to_me`), więc doczytywanie nie przewala gadania pod nosem.
 - **Pisanie:** `Enter` wysyła, `Shift+Enter` to nowa linia. Tekst idzie do mózgu **bez bramki**, jak „Wigner, …”, a mózg widzi go jako `CZŁOWIEK (napisał w czacie)`. Szybkie komendy („zgaś światło”) działają tak samo jak głosem.
@@ -321,7 +323,7 @@ Zamiast jednej długiej ściany jest **pasek nawigacji po lewej**: na górze ży
 
   <img src="docs/preview-states.png" alt="Podgląd w preferencjach: Knight Rider czeka, słucha, myśli, mówi (głos KITT-a)" width="100%">
 - **Gdy myśli i odpowiada** — chmura wyskakuje nad okna również podczas odpowiedzi bez głosu. Przy włączonych napisach ostatni tekst wygasa przez 2,5 s.
-- **Odgłosy otoczenia** — lokalny YAMNet rozpoznaje m.in. kichnięcia, beknięcia, śmiech, klaskanie i miauczenie również poza rozmową. Trafiają do transkryptu na 24 godziny i do okna debug. Podczas rozmowy Wigner widzi np. `OTOCZENIE: [kichnięcie]` i może powiedzieć „na zdrowie”. Sam odgłos nie wywołuje odpowiedzi ani komendy. Przy pierwszym uruchomieniu model pobiera się w tle.
+- **Odgłosy otoczenia** — lokalny YAMNet rozpoznaje m.in. kichnięcia, beknięcia, śmiech, klaskanie i miauczenie również poza rozmową. Trafiają do transkryptu na 365 dni i do okna debug. Podczas rozmowy Wigner widzi np. `OTOCZENIE: [kichnięcie]` i może powiedzieć „na zdrowie”. Sam odgłos nie wywołuje odpowiedzi ani komendy. Przy pierwszym uruchomieniu model pobiera się w tle.
 - **Płynnie i oszczędnie:** płynność 30 · 60 · 120 · 240 FPS (domyślnie 60). Wiadomości z asystenta nie dokładają klatek ponad limit. Panel preferencji to osobny, odroczony viewport z własnym rytmem (podgląd ok. 30 FPS, niezależnie od chmury na pulpicie). Zasłonięta albo ukryta chmura nic nie rysuje i budzi się 2×/s. Ikonę w trayu i kolejność okien ruszamy tylko przy zmianie, bo `Shell_NotifyIcon` w każdej klatce zjadał ponad połowę CPU. Na RTX 2070 widoczna chmura to ok. 0,18% rdzenia na 1 FPS (60 FPS ≈ 11%), zasłonięta 0% GPU. Profil: `WIGNER_PROF=1`, a z `--features prof` dochodzi top 25 scope'ów egui/eframe/wgpu.
 
 Wąskie okno (poniżej 720 px) zwija pasek do samych ikon. Czcionki są systemowe: Segoe UI / Segoe UI Light / Consolas. Zrzut dowolnej strony bez otwierania okna na pulpicie: `WIGNER_PAGE=teraz wigner-widget --prefs --screenshot plik.pam` (okno idzie poza ekran, obok działającego widgetu).
@@ -941,7 +943,7 @@ Każde uruchomienie asystenta pisze **pełny log sesji** do `data/logs/<data>-<p
 | `session` | PID, argumenty, ustawienia, konfiguracja |
 | `segment_dropped` / `asr_dropped` | odrzucone wypowiedzi z powodem (za krótkie, „cisza” wg Whispera, typowa halucynacja) |
 | `respond_queued` | wypowiedź „do mnie” w trakcie myślenia/mówienia, czyli odpowiedź poszła do kolejki |
-| `brain_debug` | **pełny prompt do Claude'a, surowa odpowiedź, stderr, kod wyjścia**, numer rundy |
+| `brain_debug` | ostatnie 8 000 znaków promptu, surowa odpowiedź, stderr, kod wyjścia, numer rundy |
 | `tts_engine` / `tts_chunk` | którym silnikiem mówi (i czemu nie Supertonic), synteza zdanie po zdaniu z czasami |
 | `crash` | nieobsłużony wyjątek z pełnym tracebackiem, też z wątków |
 
@@ -974,7 +976,7 @@ cargo run -p wigner-debug -- --demo --screenshot shot.png --screenshot-after 6  
 | [perm_server.py](perm_server.py) · [perms.py](perms.py) | zgody w trybie agenta: serwer MCP pod `--permission-prompt-tool`, reguły „zawsze”, odpowiedź głosem |
 | [situation.py](situation.py) | sytuacja od mózgu (`[SYTUACJA …]`): opis dla bramki, szybkie akcje fraza → klawisze, wygasanie |
 | [brain.py](brain.py) | mózg: trwała sesja Claude Code albo `codex app-server`, strumień, przerywanie, cięcie odpowiedzi na zdania |
-| [transcript.py](transcript.py) | bufor transkrypcji w SQLite, retencja 24 h |
+| [transcript.py](transcript.py) | bufor transkrypcji w SQLite, retencja 365 dni |
 | [scenarios.py](scenarios.py) · [eval_gate.py](eval_gate.py) | zestaw testowy i ewaluacja |
 | [events.py](events.py) | szyna zdarzeń dla UI (TCP, JSON lines, powtórka po połączeniu) |
 | [speakers.py](speakers.py) · [diar_server.py](diar_server.py) | kto mówi: serwer Nemotron 3 Diarization (osobny venv, HTTP na 127.0.0.1:47802, strumień z pamięcią głosów) + imiona z tagu `[OSOBA …]` w `data/speakers.json` |
