@@ -61,6 +61,38 @@ class InterjectionTest(unittest.TestCase):
         self.run_candidate()
         self.review.assert_not_called()
 
+    def test_open_question_after_silence_survives_empty_sound(self):
+        self.history.clear()
+        self.line.text = "Kojarzy ktoś, z czego stolicą jest Canberra?"
+        def noise(prompt, system):
+            self.assertIn("Tryb pytanie.", prompt)
+            self.policy.quiet.clear()
+            return '{"tekst":"Canberra jest stolicą Australii."}'
+        self.review.side_effect = noise
+        def resolve(timeout):
+            self.policy.finish_segment(False)
+            return True
+        with patch.object(self.policy.quiet, "wait", side_effect=resolve) as wait, patch.object(ij, "STALLED", 0):
+            self.run_candidate()
+            wait.assert_called_once()
+        self.client.post.assert_not_called()
+        self.speak.assert_called_once_with("Canberra jest stolicą Australii.", self.policy.cancelled)
+
+    def test_open_question_yields_to_answer_while_waiting_for_asr(self):
+        self.history.clear()
+        self.line.text = "Czy ktoś wie ile to siedem razy osiem?"
+        def answer(prompt, system):
+            self.policy.quiet.clear()
+            return '{"tekst":"Pięćdziesiąt sześć."}'
+        self.review.side_effect = answer
+        def resolve(timeout):
+            self.policy.finish_segment(True)
+            return True
+        with patch.object(self.policy.quiet, "wait", side_effect=resolve) as wait, patch.object(ij, "STALLED", 0):
+            self.run_candidate()
+            wait.assert_called_once()
+        self.speak.assert_not_called()
+
     def test_speech_resumes_during_review(self):
         def resume(*args):
             self.policy.cancel()
@@ -76,7 +108,7 @@ class InterjectionTest(unittest.TestCase):
         self.run_candidate()
         self.review.assert_called_once()
         self.speak.assert_not_called()
-        self.report.assert_not_called()
+        self.assertIn("model milczy", self.report.call_args_list[0].args[0])
 
     def test_invalid_or_action_output(self):
         for raw in ('{"tekst":"[AKCJA]"}', '{"tekst":"ok","akcja":"wyłącz"}', '[]',

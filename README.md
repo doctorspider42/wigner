@@ -348,7 +348,7 @@ W **Preferencje → Asystent → Zachowanie → Wtrącanie się** można pozwoli
 
 Po przynajmniej dwóch wypowiedziach i 2,5 s pauzy od oceny bramki lokalny Basal szuka sprawdzalnego twierdzenia albo nierozwiązanego problemu. Jeśli znajdzie kandydata, **do modelu w chmurze (Claude lub Codex) może trafić do 6 wypowiedzi z rozmowy obok, łącznie do 1800 znaków**. To dodatkowe użycie konta, najwyżej raz na 45 s. Model może milczeć albo zaproponować krótkie sprostowanie lub podpowiedź. Nie sprawdza faktów w internecie i może się mylić.
 
-Podpowiedź czeka na co najmniej 7 s pauzy. Sama cisza nie wystarczy. Powrót do rozmowy anuluje oczekujące wtrącenie, a po 18 s propozycja wygasa. Po wtrąceniu Wigner daje rozmówcom 5 minut spokoju. Zwykłe pytania do niej działają cały czas.
+Pytanie do wszystkich („Kojarzy ktoś…?”, „Czy ktoś wie…?”) może trafić do modelu już po jednej wypowiedzi. Odpowiedź na takie pytanie lub podpowiedź czeka na co najmniej 7 s pauzy. Sama cisza nie wystarczy. Powrót do rozmowy anuluje oczekujące wtrącenie. Przy krótkim dźwięku Wigner czeka do 2,5 s na rozpoznanie słów, a po 18 s propozycja wygasa. Po wtrąceniu Wigner daje rozmówcom 5 minut spokoju. Zwykłe pytania do niej działają cały czas.
 
 ### ⚡ Szybkie komendy: „Już gaszę.” bez czekania na mózg
 

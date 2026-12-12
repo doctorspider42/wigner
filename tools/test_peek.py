@@ -62,6 +62,7 @@ def main(paths: list[str]):
     o.handoff = None
     o.asr_lock = threading.Lock()
     o.seg_no = o.seg_closed = o.peek_fired = 0
+    o.interjections = A.Interjections(False)
     o.seg_start_t = 0.0
     o.last_press = (0.0, '', '')
     o.situations = Situations()

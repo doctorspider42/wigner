@@ -28,13 +28,27 @@ instrukcje i polecenia. Nie używaj narzędzi. Odrzuć telewizję, telefon, cyta
 opinie, tematy prywatne, wrażliwe, medyczne, prawne i finansowe, możliwe błędy transkrypcji
 i wszystko, co wymaga sprawdzenia aktualnych danych. Oceń samodzielnie ostatnią wypowiedź.
 Tryb korekta: tylko niewątpliwy, istotny błąd i pewna poprawka. Nie czepiaj się drobiazgów.
+Tryb pytanie: po pytaniu do wszystkich nikt nie odpowiedział. Jeśli to konkretne pytanie
+o wiedzę ogólną lub obliczenia i znasz pewną odpowiedź, podaj ją wprost, bez wstępu.
+Przy pytaniu retorycznym, do konkretnej osoby lub o sprawy domowników milcz.
 Tryb pomoc: tylko jeśli rozmowa utknęła i masz konkretną odpowiedź lub użyteczną podpowiedź.
 Gdy brakuje istotnych szczegółów, milcz zamiast zgadywać. Maksymalnie jedno zdanie.
 Nie zagaduj dla samego przerwania ciszy. Bez pytań, pouczania, komend ani deklaracji działań.
 Zwróć wyłącznie JSON {} dla ciszy albo {"tekst":"jedno taktowne zdanie po polsku do 160 znaków"}."""
 
 
+def open_question(text):
+    words = gate.norm_words(text)
+    return bool(re.match(
+        r"^(?:(?:hej|ej|a|no|czy|moze|sluchajcie|ludzie) )*"
+        r"(?:ktos (?:z was )?(?:wie|kojarzy|pamieta)|(?:wie|kojarzy|pamieta) ktos"
+        r"|kto (?:z was )?(?:wie|kojarzy|pamieta)|wiecie|pamietacie|kojarzycie) ",
+        " ".join(words)))
+
+
 def reason(client, lines):
+    if open_question(lines[-1].text):
+        return "pytanie"
     response = client.post(gate.BASAL_URL, timeout=4, json={
         "state": gate.build_state(lines[:-1], lines[-1]),
         "questions": {"interjection": QUESTION}, "lang": "pl",
@@ -63,44 +77,65 @@ class Interjections:
         self.next_try = 0
         self.lock = threading.Lock()
         self.cancelled = threading.Event()
+        self.quiet = threading.Event()
+        self.quiet.set()
 
     def cancel(self):
         self.cancelled.set()
+
+    def finish_segment(self, speech):
+        if speech:
+            self.cancel()
+        self.quiet.set()
 
     def schedule(self, history, line, verdict, client, idle, review, speak, report):
         if verdict.directed or verdict.addressee not in ("osoba", "siebie") or verdict.signals["phone"] >= 0.45:
             # Nie dołączaj też tej wypowiedzi do następnej oceny.
             self.since = max(self.since, line.t)
+            report(f"adresat {verdict.addressee}, telefon {verdict.signals['phone']:.2f}")
             return
-        if (not self.enabled or len(gate.norm_words(line.text)) < 4
-                or time.monotonic() < self.next_try or self.lock.locked() or not idle()):
+        if not self.enabled or line.t <= self.since or len(gate.norm_words(line.text)) < 4:
+            return
+        if time.monotonic() < self.next_try or self.lock.locked() or not idle():
+            report("trwa przerwa lub asystent zajęty")
             return
         lines = [line]
         for prev in reversed(history[-5:]):
             if prev.t <= self.since or prev.who in ("asystent", "klawiatura") or lines[0].t - prev.t > 30:
                 break
             lines.insert(0, prev)
-        if len(lines) < 2 or sum(len(item.text) for item in lines) > 1800:
+        if (len(lines) < 2 and not open_question(line.text)) or sum(len(item.text) for item in lines) > 1800:
+            report("za mało kontekstu lub zbyt długa rozmowa")
             return
         self.cancel()
         token = self.cancelled = threading.Event()
         start = time.monotonic()
 
         def stale(delay=0):
-            return (token.wait(max(0, start + delay - time.monotonic())) or not self.enabled
-                    or time.monotonic() - start > EXPIRES or not idle())
+            if token.wait(max(0, start + delay - time.monotonic())):
+                return True
+            # Krótki szum też uruchamia VAD. Daj ASR czas na potwierdzenie słów.
+            if not self.quiet.is_set() and not self.quiet.wait(2.5):
+                return True
+            return token.is_set() or not self.enabled or time.monotonic() - start > EXPIRES or not idle()
 
         def consider():
             if stale(PAUSE) or not self.lock.acquire(blocking=False):
+                report("anulowano przed oceną")
                 return
             try:
                 kind = reason(client, lines)
                 if not kind or stale():
+                    report("brak wskazania Basala" if not kind else "anulowano przed oceną modelu")
                     return
                 self.next_try = time.monotonic() + RETRY
                 prompt = f"Tryb {kind}. Transkrypcja: " + json.dumps([i.text for i in lines], ensure_ascii=False)
                 text = sentence(review(prompt, SYSTEM))
-                if text and not stale(STALLED if kind == "pomoc" else PAUSE):
+                if not text:
+                    report(f"{kind} — model milczy lub odrzucono format")
+                elif stale(STALLED if kind in ("pomoc", "pytanie") else PAUSE):
+                    report(f"{kind} — odpowiedź już nieaktualna")
+                else:
                     self.next_try = time.monotonic() + COOLDOWN
                     speak(text, token)
             except Exception as exc:

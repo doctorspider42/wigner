@@ -58,7 +58,7 @@ class ParallelWorkTests(unittest.TestCase):
         line = gate.Line(time.time(), "Osiem razy siedem daje czterdzieści dwa.")
 
         def resume(*args, **kwargs):
-            a.seg_no += 1
+            a.interjections.finish_segment(True)
             return '{"tekst":"Za późno."}'
 
         review.side_effect = resume

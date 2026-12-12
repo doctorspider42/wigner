@@ -1101,7 +1101,7 @@ class Assistant:
                     cur = preroll[:]
                     listen_cur = list(listen_pre)
                     self.seg_no += 1
-                    self.interjections.cancel()
+                    self.interjections.quiet.clear()
                     prefix = SpeechPrefix(self.whisper) if isinstance(self.whisper, asr.WhisperEngine) else None
                     pause_cut = 0
                     self.seg_start_t = time.time()
@@ -1145,10 +1145,13 @@ class Assistant:
                     sounds = [((item.sample - start) / SR, item) for item in pending]
                     pending.clear()
                     listening = np.concatenate(listen_cur) if len(listen_cur) == len(cur) else None
-                    if overlap:
-                        self.on_segment(speech, listening, sounds, playback=overlap)
-                    else:
-                        self.on_segment(speech, listening, sounds, prefix=prefix)
+                    try:
+                        if overlap:
+                            self.on_segment(speech, listening, sounds, playback=overlap)
+                        else:
+                            self.on_segment(speech, listening, sounds, prefix=prefix)
+                    finally:
+                        self.interjections.quiet.set()
                     prefix = None
                     overlap = []
                     listen_cur.clear()
@@ -1349,6 +1352,8 @@ class Assistant:
             if not protected:
                 events.bus.emit("asr", text="", dur_s=round(dur, 2), ms=round(asr_ms, 1))
             return
+        if not self.args.wav:
+            self.interjections.finish_segment(bool(text or captured_test))
         if self.consume_privacy_phrase(recognized, captured_test):
             events.bus.emit("asr", text="", dur_s=round(dur, 2), ms=round(asr_ms, 1))
             return
@@ -1526,11 +1531,10 @@ class Assistant:
         policy = self.interjections
         if not policy.enabled:
             return
-        segment = self.seg_no
 
         def idle():
             state = events.bus.state
-            return (policy is self.interjections and segment == self.seg_no and self.can_listen
+            return (policy is self.interjections and policy.quiet.is_set() and self.can_listen
                     and self.voice_on and not self.args.no_tts and not self.perm_pending
                     and not self.operating and not self.situations.get() and not self.transcript_privacy.test
                     and line.t > max(self.transcript_erased_at, self.last_spoke_end, self.listening_since)
@@ -2212,7 +2216,7 @@ class Assistant:
         barge = not self.args.no_barge_in
         with self.tts_lock:
             with self.generation_lock:
-                if interjection is not None and (interjection.is_set() or not self.can_listen
+                if interjection is not None and (interjection.is_set() or not self.interjections.quiet.is_set() or not self.can_listen
                         or chat_t <= max(self.transcript_erased_at, self.last_spoke_end)):
                     return
                 if audio is not None and (audio.stopped.is_set() or audio.chat_t <= self.transcript_erased_at):
