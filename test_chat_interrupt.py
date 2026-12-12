@@ -6,6 +6,20 @@ from assistant import Assistant, ReplyAudio, speak_chatterbox
 
 
 class ChatInterruptTests(unittest.TestCase):
+    @patch("assistant.events.bus.emit")
+    @patch("assistant.voice_stream")
+    def test_soft_pause_only_between_complete_audio_fragments(self, voice_stream, emit):
+        http = Mock()
+        http.post.return_value.headers = {"X-Sample-Rate": "24000"}
+        http.post.return_value.content = bytes(24000 * 4)
+        output = voice_stream.return_value
+        output.samplerate = 24000
+        boundaries = []
+        speak_chatterbox(["Pierwsze.", "Drugie."], http,
+                         wait_for_voice=lambda: boundaries.append(output.write.call_count))
+        self.assertEqual(boundaries, [0, 30])
+        self.assertEqual(output.write.call_count, 60)
+
     def setUp(self):
         a = self.assistant = Assistant.__new__(Assistant)
         a.generation_lock = threading.Lock()

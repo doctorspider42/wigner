@@ -630,7 +630,7 @@ Mózg to **jeden proces, który chodzi cały czas**, a nie nowy `claude -p` przy
 Kiedy asystent mówi, mikrofon **dalej słucha**. Segmenter czeka na pauzę w mowie, także po 25 sekundach. Whisper sprawdza bieżący fragment z ostatnich ~2,5 s, a po pauzie rozpoznaje całą wypowiedź:
 - słowa, które asystent właśnie mówi, to **echo z głośników** i są odrzucane;
 - wyraźne „stop”, „dość”, „zamknij się” albo „Wigner, utkaj” zatrzymuje głos i przerywa generowanie bieżącej odpowiedzi;
-- gdy Basal uzna fragment za wypowiedź do Wignera, głos może zrobić krótką pauzę. Wigner zachowuje zadanie i dalszy ciąg nagrania. Po samej wcince lub decyzji modelu `[CISZA]` wraca do mówienia;
+- gdy Basal uzna fragment za wypowiedź do Wignera, głos może zrobić krótką pauzę tylko między gotowymi fragmentami syntezy. Jeśli czas pauzy minie w trakcie odtwarzania, Wigner mówi dalej bez przerwy. W logu `tts_pause` podaje rzeczywisty czas oczekiwania;
 - po odpowiedzi na pytanie wtrącone głosem lub na czacie Wigner sam wraca do pierwszego niedokończonego zdania. Przy kilku zmianach tematu domyka najpierw najnowszy wątek. Wyraźne „stop” podczas odpowiedzi kasuje również oczekujący powrót.
 
 `--no-barge-in` wraca do starego trybu (mikrofon wyciszony na czas mówienia).

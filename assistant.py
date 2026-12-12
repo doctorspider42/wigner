@@ -397,6 +397,10 @@ def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop
             if stop is not None and stop.is_set():
                 break
             sr, pcm, sentence = item
+            # Podejrzenie wtrącenia może wstrzymać kolejny fragment, ale nie przeciąć słowa.
+            wait_for_voice()
+            if stop is not None and stop.is_set():
+                break
             on_play(sentence)
             if stream is None or stream.samplerate != sr:
                 if stream is not None:
@@ -405,7 +409,6 @@ def speak_chatterbox(sentences, http: httpx.Client, on_play=lambda s: None, stop
                 stream.start()
             block = max(1, sr // 30)  # ~30 Hz dla chmury; też tak często sprawdzamy „przerwij”
             for i in range(0, len(pcm), block):
-                wait_for_voice()
                 if stop is not None and stop.is_set():
                     cut = True
                     break
@@ -2338,9 +2341,14 @@ class Assistant:
         self.say_stream(split_sentences(text), always, chat_t)
 
     def wait_for_voice(self):
+        started = None
         while self.barge_active and (remaining := self.barge_pause_until - time.time()) > 0:
+            if started is None:
+                started = time.monotonic()
             if self.stop_speaking.wait(remaining):
                 break
+        if started is not None:
+            events.bus.emit("tts_pause", seconds=round(time.monotonic() - started, 3), reason="barge")
 
     def speak(self, sentences, on_play=lambda s: None, on_finished=lambda: None):
         """Serwer TTS (Supertonic/Chatterbox), jeśli stoi (i nie wybrano --tts sapi); inaczej Paulina z SAPI.
