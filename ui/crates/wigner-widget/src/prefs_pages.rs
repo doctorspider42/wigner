@@ -985,7 +985,7 @@ impl State {
     /// Kafelki „Zachowanie”: przełączniki asystenta, szczegóły w podpowiedziach.
     fn behaviour(&mut self, ui: &mut egui::Ui) {
         #[derive(Clone, Copy)]
-        enum K { Voice, Fast, Overlay, Operator, Web, Agent }
+        enum K { Voice, Fast, Interjections, Overlay, Operator, Web, Agent }
         let perms = self.model.brain_perms.clone();
         let operator = self.model.operator.clone();
         let mut tiles: Vec<(&str, &str, Option<String>, bool, &str, K)> = vec![];
@@ -994,6 +994,9 @@ impl State {
         }
         if let Some(on) = self.model.fast_on {
             tiles.push(("zap", "Szybkie komendy", None, on, "Światła, muzyka, głośność i minutnik od razu, bez mózgu: ~1 s zamiast 3,5 s.", K::Fast));
+        }
+        if let Some(on) = self.model.interjections_on {
+            tiles.push(("chat", "Wtrącanie się", None, on, "Po pauzie Wigner może coś sprostować lub podpowiedzieć. Wysyła do modelu w chmurze do 6 wypowiedzi z rozmowy obok.", K::Interjections));
         }
         if let Some(on) = self.model.overlay_on {
             tiles.push(("frame", "Ramka sterowania", None, on, "Świecąca ramka na ekranie, gdy Wigner przejmuje mysz i klawiaturę.", K::Overlay));
@@ -1022,6 +1025,7 @@ impl State {
             cmd = match k {
                 K::Voice => Some((Command::SetVoiceReplies { enabled: !on }, if on { "bez głosu, same napisy" } else { "odpowiedzi głosem" }.into())),
                 K::Fast => Some((Command::SetFast { enabled: !on }, if on { "szybkie komendy wył." } else { "szybkie komendy wł." }.into())),
+                K::Interjections => Some((Command::SetInterjections { enabled: !on }, if on { "wtrącanie wył." } else { "wtrącanie wł." }.into())),
                 K::Overlay => Some((Command::SetOverlay { enabled: !on }, if on { "ramka sterowania wył." } else { "ramka sterowania wł." }.into())),
                 K::Operator => Some((Command::SetOperator { separate: Some(!on), model: None }, if on { "operator na modelu rozmowy" } else { "osobny model operatora" }.into())),
                 K::Web => match &perms {

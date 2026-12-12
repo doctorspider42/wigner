@@ -220,6 +220,7 @@ pub struct AssistantModel {
     pub latency: VecDeque<LatencyTrace>,
     /// Szybkie komendy włączone (None = asystent jeszcze nie powiedział).
     pub fast_on: Option<bool>,
+    pub interjections_on: Option<bool>,
     /// Ramka „Wigner steruje komputerem” widoczna (None = asystent jeszcze nie powiedział).
     pub overlay_on: Option<bool>,
     /// Odpowiedzi głosem (None = asystent jeszcze nie powiedział).
@@ -598,6 +599,7 @@ impl AssistantModel {
                 20,
             ),
             EventKind::FastConfig { enabled } => self.fast_on = Some(*enabled),
+            EventKind::InterjectionsConfig { enabled } => self.interjections_on = Some(*enabled),
             EventKind::OverlayConfig { enabled } => self.overlay_on = Some(*enabled),
             EventKind::ChatDictation { .. } => return,
             EventKind::ChatMic { armed } => self.chat_mic_since = armed.then_some(t),
@@ -742,6 +744,16 @@ mod tests {
 
     fn ev(line: &str) -> ClientMsg {
         ClientMsg::Event(Event::parse(line).unwrap())
+    }
+
+    #[test]
+    fn interjections_follow_backend_on_reconnect() {
+        let mut model = AssistantModel::default();
+        assert_eq!(model.interjections_on, None);
+        model.apply(ev(r#"{"t":1,"type":"interjections_config","enabled":true,"replay":true}"#));
+        assert_eq!(model.interjections_on, Some(true));
+        model.apply(ev(r#"{"t":2,"type":"interjections_config","enabled":false}"#));
+        assert_eq!(model.interjections_on, Some(false));
     }
 
     #[test]

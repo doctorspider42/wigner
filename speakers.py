@@ -273,7 +273,7 @@ def ask_tags(prompt: str, cwd: Path, env: dict | None = None, model: str | None 
 
 def ask_once(prompt: str, system: str, cwd: Path, env: dict | None = None, model: str | None = None,
              engine: str = "claude", timeout: float = TAG_TIMEOUT_S, *,
-             thinking: bool = False, effort: str | None = None) -> str:
+             thinking: bool = False, effort: str | None = None, text_only: bool = False) -> str:
     """Świeża sesja Claude lub Codexa, z izolacją dotychczasowych wywołań w tle. Zwraca surową odpowiedź."""
     exe = shutil.which(engine)
     if not exe:
@@ -288,6 +288,7 @@ def ask_once(prompt: str, system: str, cwd: Path, env: dict | None = None, model
             # prompt przez stdin („-”): bez limitu długości linii poleceń Windows; odpowiedź z -o (sam tekst)
             r = subprocess.run(
                 [exe, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "-s", "read-only",
+                 *(["--disable", "shell_tool", "-c", 'web_search="disabled"'] if text_only else []),
                  "-m", model or CODEX_TAG_MODEL, "-c", f'model_reasoning_effort="{effort or "low"}"', "--color", "never",
                  "-o", out_path, "-"],
                 input=system + "\n\n" + prompt, capture_output=True, text=True, encoding="utf-8",

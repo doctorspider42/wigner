@@ -301,6 +301,7 @@ pub enum Command {
     SetName { name: String },
     /// Szybkie komendy (światła, muzyka, głośność, minutnik od razu, bez mózgu).
     SetFast { enabled: bool },
+    SetInterjections { enabled: bool },
     /// Ramka „Wigner steruje komputerem” przy operatorze (wyłączona = bez ramki, klik/Esc dalej hamuje).
     SetOverlay { enabled: bool },
     /// Odpowiedzi głosem (wyłączone = tylko napisy; przypomnienia mówią zawsze).
@@ -498,6 +499,7 @@ pub enum EventKind {
     },
     /// Czy szybkie komendy są włączone (przyklejone — nowy klient dostaje od razu).
     FastConfig { enabled: bool },
+    InterjectionsConfig { enabled: bool },
     /// Czy ramka sterowania pulpitem jest widoczna (sticky).
     OverlayConfig { enabled: bool },
     /// Czy Wigner odpowiada głosem (sticky).
@@ -687,6 +689,7 @@ impl EventKind {
             EventKind::AsrProgress(_) => "asr_progress",
             EventKind::Latency { .. } => "latency",
             EventKind::FastConfig { .. } => "fast_config",
+            EventKind::InterjectionsConfig { .. } => "interjections_config",
             EventKind::OverlayConfig { .. } => "overlay_config",
             EventKind::ChatMic { .. } => "chat_mic",
             EventKind::ListeningConfig { .. } => "listening_config",

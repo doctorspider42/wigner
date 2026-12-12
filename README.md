@@ -342,6 +342,14 @@ Kiedy asystent mówi, pod chmurą lecą **napisy**, a chmura pulsuje w rytm **pr
 
 > ⚠️ Win+D („pokaż pulpit”) chowa też widget, bo to dalej okno, a nie część tapety. Wraca po kliknięciu czegokolwiek.
 
+### Wtrącanie się w rozmowę
+
+W **Preferencje → Asystent → Zachowanie → Wtrącanie się** można pozwolić Wigner odezwać się bez wywołania. Domyślnie opcja jest wyłączona. Wymaga włączonego nasłuchu i głosu.
+
+Po przynajmniej dwóch wypowiedziach i 2,5 s pauzy od oceny bramki lokalny Basal szuka sprawdzalnego twierdzenia albo nierozwiązanego problemu. Jeśli znajdzie kandydata, **do modelu w chmurze (Claude lub Codex) może trafić do 6 wypowiedzi z rozmowy obok, łącznie do 1800 znaków**. To dodatkowe użycie konta, najwyżej raz na 45 s. Model może milczeć albo zaproponować krótkie sprostowanie lub podpowiedź. Nie sprawdza faktów w internecie i może się mylić.
+
+Podpowiedź czeka na co najmniej 7 s pauzy. Sama cisza nie wystarczy. Powrót do rozmowy anuluje oczekujące wtrącenie, a po 18 s propozycja wygasa. Po wtrąceniu Wigner daje rozmówcom 5 minut spokoju. Zwykłe pytania do niej działają cały czas.
+
 ### ⚡ Szybkie komendy: „Już gaszę.” bez czekania na mózg
 
 Preferencje → **zaawansowane** → **⚡ szybkie komendy**. Domyślnie **wyłączone**, bo to opcja dla tych, co lubią, jak jest szybko.

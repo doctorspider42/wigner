@@ -10,6 +10,8 @@ import numpy as np
 
 import asr
 import assistant
+import gate
+import interjections
 import pc_tools
 from transcript import Transcript
 
@@ -29,6 +31,48 @@ class ParallelWorkTests(unittest.TestCase):
         a.transcript_erased_at = 0
         self.enterContext(patch("assistant.events.bus.emit"))
         self.enterContext(patch("assistant.log"))
+
+    def test_interjection_yields_to_new_speech_or_records_what_was_spoken(self):
+        a = self.app
+        a.interjections = interjections.Interjections(True)
+        a.interjections.since -= 1
+        a.listening = a.voice_on = True
+        a.args = Mock(no_tts=False, no_barge_in=True)
+        a.seg_no = 1
+        a.pause_requested = threading.Event()
+        a.perm_pending = {}
+        a.operating = False
+        a.transcript_privacy = Mock(test=None)
+        a.last_spoke_end = a.listening_since = 0
+        a.tts_lock = threading.Lock()
+        a.audio_replies = queue.Queue()
+        a.gate_http = Mock()
+        a.speak = Mock(side_effect=lambda sentences, play, done: play(next(sentences)))
+        self.enterContext(patch.dict(assistant.events.bus.state, ready=True))
+        self.enterContext(patch.object(interjections, "PAUSE", 0))
+        self.enterContext(patch.object(interjections, "reason", return_value="korekta"))
+        thread = self.enterContext(patch.object(threading, "Thread"))
+        review = self.enterContext(patch("assistant.speakers.ask_once"))
+        v = gate.Verdict(False, .01, "osoba", {}, 0, {"phone": .1})
+        history = [gate.Line(time.time(), "Ile za bilety?")]
+        line = gate.Line(time.time(), "Osiem razy siedem daje czterdzieści dwa.")
+
+        def resume(*args, **kwargs):
+            a.seg_no += 1
+            return '{"tekst":"Za późno."}'
+
+        review.side_effect = resume
+        a.consider_interjection(history, line, v)
+        thread.call_args.kwargs["target"]()
+        a.speak.assert_not_called()
+        a.interjections.next_try = 0
+        review.side_effect = None
+        review.return_value = '{"tekst":"To pięćdziesiąt sześć."}'
+        a.consider_interjection(history, line, v)
+        thread.call_args.kwargs["target"]()
+        a.speak.assert_called_once()
+        self.assertEqual([(i.who, i.text) for i in a.store.since(60)], [("asystent", "To pięćdziesiąt sześć.")])
+        self.assertFalse(a.busy.locked())
 
     def test_order_and_conversation_overlap(self):
         a = self.app

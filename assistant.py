@@ -40,6 +40,7 @@ import transcript_privacy
 import perms
 import events
 import gate
+from interjections import Interjections
 from mic_audio import MicPipeline, MicSettings
 from datetime import datetime
 
@@ -627,6 +628,7 @@ class Assistant:
         # szybkie komendy (fast.py): proste polecenia od razu, bez mózgu — opcja, domyślnie wyłączona
         self.parallel_fast = threading.Lock()
         self.fast_on = bool(load_settings().get("fast_actions", False))
+        self.interjections = Interjections(load_settings().get("interjections") is True)
         self.voice_on = bool(load_settings().get("voice_replies", True))   # wył. = odpowiedzi tylko jako napisy
         # Philips Hue (jeśli sparowane: python hue.py pair) — opis domu trafia do promptu mózgu
         self.hue = None
@@ -699,6 +701,7 @@ class Assistant:
             threading.Thread(target=conversation_memory.maintain, daemon=True, name="conversation-memory",
                              args=(self.store, idle, lambda msg: log("⚠️", msg))).start()
         events.bus.emit("fast_config", enabled=self.fast_on)
+        events.bus.emit("interjections_config", enabled=self.interjections.enabled)
         events.bus.emit("overlay_config", enabled=bool(load_settings().get("takeover_overlay", True)))
         events.bus.emit("chat_mic", armed=False)
         self.emit_listening()
@@ -1007,6 +1010,7 @@ class Assistant:
                 continue
             if isinstance(chunk, DictationSwitch):
                 if chunk.armed and dictation_owner is None:
+                    self.interjections.cancel()
                     dictation_owner = chunk.owner
                 elif not chunk.armed and chunk.owner == dictation_owner:
                     flush_dictation()
@@ -1097,6 +1101,7 @@ class Assistant:
                     cur = preroll[:]
                     listen_cur = list(listen_pre)
                     self.seg_no += 1
+                    self.interjections.cancel()
                     prefix = SpeechPrefix(self.whisper) if isinstance(self.whisper, asr.WhisperEngine) else None
                     pause_cut = 0
                     self.seg_start_t = time.time()
@@ -1505,6 +1510,8 @@ class Assistant:
             return
         if not v.directed:
             self.missed = [m for m in getattr(self, "missed", []) if line.t - m[0] <= RECALL_S] + [(line.t, text)]
+            if not self.args.wav and conv is None and overlap is None and lp >= UNSURE_LP and not sit:
+                self.consider_interjection(history, line, v)
         if v.directed:
             self.missed = []
             self.route = (f"okno rozmowy ({conv:.0f} s po Twojej odpowiedzi), klasyfikator p={v.p:.2f}" if conv is not None
@@ -1514,6 +1521,47 @@ class Assistant:
                 self.mark_heard()
                 return
             self.enqueue_turn(UserTurn(text, self.route, self.trace, list(self.heard_lines), line.t, overlapped_playback=overlap))
+
+    def consider_interjection(self, history, line, verdict):
+        policy = self.interjections
+        if not policy.enabled:
+            return
+        segment = self.seg_no
+
+        def idle():
+            state = events.bus.state
+            return (policy is self.interjections and segment == self.seg_no and self.can_listen
+                    and self.voice_on and not self.args.no_tts and not self.perm_pending
+                    and not self.operating and not self.situations.get() and not self.transcript_privacy.test
+                    and line.t > max(self.transcript_erased_at, self.last_spoke_end, self.listening_since)
+                    and state["ready"] and not any(state[k] for k in ("vad", "thinking", "speaking", "muted"))
+                    and not self.busy.locked() and not self.tts_lock.locked()
+                    and self.turns.empty() and self.audio_replies.empty())
+
+        def review(prompt, system):
+            import tempfile
+            engine = self.session.kind
+            model = (next((m for m in speakers.CODEX_TAG_MODELS if m in self.codex_models), self.session.model)
+                     if engine == "codex" else speakers.TAG_MODEL)
+            with tempfile.TemporaryDirectory() as folder:
+                return speakers.ask_once(prompt, system, Path(folder), brain._clean_env(), model=model,
+                                         engine=engine, timeout=13, text_only=True)
+
+        def speak(text, token):
+            if token.is_set() or not idle() or not self.busy.acquire(blocking=False):
+                return
+            try:
+                t = time.time()
+                self.say_stream([text], chat_t=t, interjection=token)
+                with self.store.lock:
+                    if t > self.transcript_erased_at and self.last_spoke_end >= t and self.played == [text]:
+                        self.store.add(text, who="asystent", t=t)
+            finally:
+                self.busy.release()
+
+        policy.since = max(policy.since, self.listening_since, self.transcript_erased_at)
+        policy.schedule(history, line, verdict, self.gate_http, idle, review, speak,
+                        lambda error: log("💬", f"Wtrącenie pominięte ({error})"))
 
     # ------------------------------------------------------------------ czat w widgecie
 
@@ -1632,6 +1680,7 @@ class Assistant:
         self.enqueue_turn(UserTurn(text, route, None, [], line.t, image_jpeg, overlap))
 
     def enqueue_turn(self, turn):
+        self.interjections.cancel()
         self.turns.put(turn)
         if self.busy.locked() or self.barge_active:
             events.bus.emit("respond_queued", why="wypowiedź w kolejce")
@@ -2126,7 +2175,7 @@ class Assistant:
             events.bus.emit("warm", what="mózg", why=why)
             sess._refresh()
 
-    def say_stream(self, sentences, always: bool = False, chat_t: float | None = None, audio=None):
+    def say_stream(self, sentences, always: bool = False, chat_t: float | None = None, audio=None, interjection=None):
         """Mówi zdania z iteratora (może się jeszcze zapełniać). Nic nie robi, jeśli nic nie przyjdzie.
         Głos wyłączony (tray / preferencje): te same zdania lecą tylko jako napisy pod chmurą.
         `always` = mów mimo to (dzwonek przypomnienia nie może być cichy)."""
@@ -2142,6 +2191,8 @@ class Assistant:
                 pass
             return
         if not self.voice_on and not always:
+            if interjection is not None:
+                return
             spoken = [first]
             events.bus.emit("tts_start", text=first, silent=True, chat_t=chat_t)
             events.bus.emit("tts_text", text=first)
@@ -2161,6 +2212,9 @@ class Assistant:
         barge = not self.args.no_barge_in
         with self.tts_lock:
             with self.generation_lock:
+                if interjection is not None and (interjection.is_set() or not self.can_listen
+                        or chat_t <= max(self.transcript_erased_at, self.last_spoke_end)):
+                    return
                 if audio is not None and (audio.stopped.is_set() or audio.chat_t <= self.transcript_erased_at):
                     return
                 self.stop_speaking = audio.stopped if audio else threading.Event()
@@ -2663,6 +2717,7 @@ class Assistant:
         serwer mówców i bramkę basal-serve — te rozpoznajemy po linii poleceń / katalogu, nic obcego.
         Ollamy nie ruszamy (to ogólna usługa)."""
         log("👋", "Zakończ z traya — zamykam cały stos")
+        self.interjections.cancel()
         events.bus.emit("status", msg="zamykam")
         try:
             import psutil
@@ -3421,6 +3476,7 @@ class Assistant:
             elif cmd.get("armed"):
                 events.bus.emit("chat_mic", armed=False)
         elif c == "set_listening":
+            self.interjections.cancel()
             if self.args.wav:
                 raise RuntimeError("tryb --wav: nie można przełączać nasłuchu")
             enabled = bool(cmd.get("enabled"))
@@ -3434,6 +3490,7 @@ class Assistant:
         elif c == "chat_history":
             self.emit_chat_history(cmd.get("before"), cmd.get("limit") or 150, bool(cmd.get("all")))
         elif c == "set_voice_replies":
+            self.interjections.cancel()
             self.voice_on = bool(cmd.get("enabled"))
             save_settings(voice_replies=self.voice_on)
             log("🔊" if self.voice_on else "🔇", f"Odpowiedzi głosem: {'włączone' if self.voice_on else 'wyłączone (tylko napisy; przypomnienia dalej mówią)'}")
@@ -3443,6 +3500,12 @@ class Assistant:
             save_settings(takeover_overlay=on)   # pc_tools czyta to przy starcie nakładki
             log("🖱️", f"Ramka „Wigner steruje komputerem”: {'widoczna' if on else 'ukryta (klik / Esc dalej zatrzymuje)'}")
             events.bus.emit("overlay_config", enabled=on)
+        elif c == "set_interjections":
+            enabled = cmd.get("enabled") is True
+            save_settings(interjections=enabled)
+            self.interjections.cancel()
+            self.interjections = Interjections(enabled)
+            events.bus.emit("interjections_config", enabled=enabled)
         elif c == "set_fast":
             self.fast_on = bool(cmd.get("enabled"))
             save_settings(fast_actions=self.fast_on)
