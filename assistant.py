@@ -644,6 +644,7 @@ class Assistant:
         # kto mówi: serwer diaryzacji (diar_server.py, osobny venv) + imiona nadawane przez mózg
         self.speakers = speakers.Speakers(DATA / "speakers.json")
         self.speakers_checked = 0.0
+        self.last_voice = ""
         self.who_prefix = ""
         self.tagged_keys: set = set()
         self.heard_lines: list[gate.Line] = []
@@ -1366,6 +1367,11 @@ class Assistant:
             pending_count = len(self.perm_pending)
             pending_id = next(iter(self.perm_pending), None)
         decision = perms.voice_decision(text) if text and pending_id else None
+        turns = diar.get("turns")
+        voice = self.single_voice(turns)
+        if voice != getattr(self, "last_voice", ""):
+            self.last_voice = voice
+            self.emit_brain_perms()
         if decision and pending_count > 1:
             events.bus.emit("status", msg="Kilka próśb o zgodę. Wybierz właściwą w oknie.")
             return
@@ -1382,9 +1388,13 @@ class Assistant:
         history = self.store.since(gate.CONTEXT_SECONDS, speech_only=True)
         if decision:
             log("🎤", self.who_prefix + text)
+            if decision != "deny" and not self.is_boss(voice):
+                events.bus.emit("status", msg="Nie rozpoznałem głosu szefa. Potwierdź w oknie.")
+                return
             self.perm_resolve(pending_id, decision, via="głosem")
             return
-        line = self.add_heard(text, diar.get("turns"), parts, marks)
+        self.trace["voice_id"] = voice
+        line = self.add_heard(text, turns, parts, marks)
         self.watch_heard(self.heard_lines)
         self.maybe_tag_speakers()
         sit = self.situations.get()
@@ -1636,7 +1646,7 @@ class Assistant:
                     self.answer_streaming(1, turn=turn)
                     while self.operator_task and not self.interrupted:
                         task, self.operator_task = self.operator_task, None
-                        self.operate(task)
+                        self.operate(task, turn)
             except Exception as exc:
                 events.bus.emit("error", msg=f"odpowiedź: {exc}")
             finally:
@@ -1681,6 +1691,8 @@ class Assistant:
                 self.store, DATA, turn.route if turn else getattr(self, "route", None),
                 sit.describe() if sit else None, through=turn.timestamp if turn else None,
                 current=turn.text if turn else None)
+            if turn:
+                prompt.instructions += "\n" + self.turn_source(turn)
         audio = ReplyAudio(trace=tr, brain_start=self.t_brain)
         def on_sentence(sentence):
             if turn and turn.overlapped_playback is not None:
@@ -1940,9 +1952,32 @@ class Assistant:
         return False
 
     # --- zgody dla mózgu w trybie agenta (perm_server.py → tu → widget + głos)
+    def single_voice(self, turns):
+        slots = {t.slot for t in turns or ()}
+        if len(slots) != 1 or not self.speakers.epoch:
+            return ""
+        slot = slots.pop()
+        return speakers.who_for(self.speakers.epoch, slot) if slot >= 0 else ""
+
+    def active_boss(self, bp):
+        boss = bp["boss"]
+        return boss if self.speakers.epoch and boss.startswith(f"głos:{self.speakers.epoch}:") else ""
+
+    def is_boss(self, voice):
+        return bool(voice) and voice == self.active_boss(brain.brain_perms())
+
+    def turn_source(self, turn: UserTurn) -> str:
+        if turn.trace is None:  # tylko chat_send tworzy turę bez śladu ASR
+            source = "czat użytkownika"
+        else:
+            source = "głos szefa" if self.is_boss(turn.trace.get("voice_id")) else "głos niezweryfikowany"
+        return "Metadane bieżącej tury: " + source
+
     def emit_brain_perms(self):
         bp = brain.brain_perms()
-        events.bus.emit("brain_perms", web=bp["web"], agent=bp["agent"], dir=bp["dir"],
+        voice = self.last_voice
+        events.bus.emit("brain_perms", web=bp["web"], agent=bp["agent"], dir=bp["dir"], mode=bp["mode"],
+                        boss=self.active_boss(bp), last_voice=voice, voice_label=self.speakers.label(voice) if voice else "",
                         rules=[perms.rule_label(r) for r in bp["rules"]])
 
     def perm_ask(self, rid: str, tool: str, inp: dict):
@@ -2600,7 +2635,7 @@ class Assistant:
         sols = [m for m in self.codex_models if "sol" in m]
         return sols[0] if sols else self.session.model
 
-    def operate(self, task: str):
+    def operate(self, task: str, turn: UserTurn):
         kind = self.session.kind
         model = self.operator_model(kind)
         log("🖱️", f"Operator ({kind} / {model}) przejmuje pulpit: {task}")
@@ -2611,7 +2646,7 @@ class Assistant:
         sess.extra_system = brain.OPERATOR_PROMPT
         recent = Transcript.fmt(self.store.recent_messages(brain.RECENT_MESSAGES))
         prompt = (f"Teraz jest {datetime.now():%A %d.%m.%Y %H:%M}.\n\nOstatnia część rozmowy:\n{recent}\n\n"
-                  f"ZADANIE DO WYKONANIA NA PULPICIE: {task}\nZacznij od look_at_screen(what=\"screen\").")
+                  f"{self.turn_source(turn)}\nZADANIE DO WYKONANIA NA PULPICIE: {task}\nZacznij od look_at_screen(what=\"screen\").")
         self.operating = True
         t0 = time.time()
         try:
@@ -3337,6 +3372,16 @@ class Assistant:
             self.perm_resolve(str(cmd.get("id")), d)
         elif c == "set_brain_perms":
             ch = {}
+            if cmd.get("mode") is not None:
+                if cmd["mode"] not in brain.AGENT_MODES:
+                    raise ValueError("nieznany tryb zgód")
+                ch["agent_mode"] = cmd["mode"]
+            if cmd.get("boss") is not None:
+                boss = cmd["boss"]
+                if boss and (boss != self.last_voice or not boss.startswith(f"głos:{self.speakers.epoch}:")):
+                    self.emit_brain_perms()
+                    raise ValueError("zmienił się ostatni głos, wybierz ponownie")
+                ch["boss_voice"] = boss
             if cmd.get("web") is not None:
                 ch["brain_web"] = bool(cmd["web"])
             if cmd.get("agent") is not None:
@@ -3351,7 +3396,8 @@ class Assistant:
                 bp = brain.brain_perms()
                 log("🛠️", f"Uprawnienia mózgu: internet {'wł.' if bp['web'] else 'wył.'}, agent {'wł. w ' + bp['dir'] if bp['agent'] else 'wył.'}")
                 self.emit_brain_perms()
-                self.refresh_brain_soon("uprawnienia mózgu", delay=1.0)
+                if ch.keys() != {"boss_voice"}:
+                    self.refresh_brain_soon("uprawnienia mózgu", delay=1.0)
         elif c == "remove_perm_rule":
             rules = brain.brain_perms()["rules"]
             i = int(cmd.get("index", -1))

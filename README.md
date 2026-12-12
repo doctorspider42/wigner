@@ -638,12 +638,20 @@ Kiedy asystent mówi, mikrofon **dalej słucha**. Segmenter czeka na pauzę w mo
 
 ## 🛠️ Uprawnienia mózgu: internet i pełny agent (ze zgodami)
 
-Domyślnie mózg ma tylko `Read` i `WebSearch` (snippety z wyszukiwarki) plus nasze narzędzia MCP. Więcej włączysz w preferencjach → **Asystent** → **Uprawnienia mózgu**:
+Domyślnie mózg ma tylko `Read` i `WebSearch` (snippety z wyszukiwarki) plus nasze narzędzia MCP. Więcej włączysz w preferencjach → **Asystent** → **Zachowanie**:
 
 | poziom | co dochodzi | pytanie o zgodę |
 |---|---|---|
 | 🌐 **Internet** | `WebFetch`: czytanie stron i API (pogoda z Open-Meteo, kursy, artykuły) | nie, bo to tylko czytanie |
-| 🛠️ **Pełny agent** | `Bash`, `Write`, `Edit`, `Glob`, `Grep` w wybranym folderze, czyli to, co ma Claude Code | **tak**: każde polecenie i zmiana pliku |
+| 🛠️ **Pełny agent → Pytaj** (domyślnie) | Claude Code z okienkiem zgód, własna powłoka Codexa tylko do odczytu | Claude pyta o akcje wymagające zgody |
+| **Auto** | Claude Code ocenia ryzyko, Codex używa `workspace-write` w wybranym folderze | Claude może jeszcze zapytać, Codex odmawia eskalacji |
+| **Full access** | Claude `bypassPermissions`, Codex `danger-full-access` | bez okienek, także poza folderem |
+
+Zmiana trybu dotyczy kolejnych tur. Folder w Full access określa miejsce pracy. Wbudowane narzędzia PC i serwery MCP mają własne uprawnienia, niezależne od ograniczeń powłoki Codexa.
+
+**Głos szefa** — powiedz coś sam przy włączonym rozpoznawaniu mówców. W sekcji **Pełny agent** kliknij **Ustaw jako szefa** przy swoim ostatnim głosie. Wigner zapamięta numer głosu wraz z epoką rozpoznawania. Po resecie epoki przypisz głos od nowa. Samo przedstawienie się nie daje uprawnień. Głosowe „tak” i „zawsze” wymagają tego głosu, odmówić może każdy. Okienko nadal działa bez mikrofonu.
+
+W każdym trybie prompt wymaga konkretnego zlecenia destruktywnej operacji na czacie lub od szefa. Przy braku rozpoznania lub kilku mówcach użyj czatu. Model może się pomylić, a rozpoznawanie mówców nie weryfikuje tożsamości biometrycznie. W Full access narzędzia nie wymuszają tej zasady technicznie.
 
 **Jak działa zgoda:** Claude Code w trybie bez okienek ma haczyk `--permission-prompt-tool`. Podpinamy pod niego [perm_server.py](perm_server.py), mały serwer MCP. Przy każdej ryzykownej akcji pyta asystenta przez szynę zdarzeń, a asystent ([perms.py](perms.py)):
 
@@ -655,7 +663,7 @@ Domyślnie mózg ma tylko `Read` i `WebSearch` (snippety z wyszukiwarki) plus na
 
 **„Zawsze” jest wąskie:** konkretne polecenie (`git status`, `du`) albo folder dla zmian w plikach. Polecenia złożone (`;` `&&` `|` `>` `` ` `` `$(`) i niebezpieczne (`rm`, `del`, `format`, `powershell`, `curl`, `git push`…) nigdy nie dostają „zawsze”. Zapamiętane zgody widać w preferencjach, każdą można wywalić ✕. Polecenia tylko do odczytu (`ls`, `echo`, `pwd`…) Claude Code przepuszcza sam, bez pytania, tak jak w terminalu.
 
-Sprawdzone na prawdziwym `claude -p`: po „Pozwól” `mkdir` utworzył folder, po „Odmów” folderu nie ma, a Claude odpisał, że nie będzie obchodził decyzji, i zapytał, co zrobić inaczej. Na razie tylko z Claude'em (Codex ma własny system zatwierdzeń).
+Sprawdzone na prawdziwym `claude -p`: po „Pozwól” `mkdir` utworzył folder, po „Odmów” folderu nie ma, a Claude odpisał, że nie będzie obchodził decyzji, i zapytał, co zrobić inaczej. Okienko zgód obsługuje tylko Claude.
 
 **Cache promptów:** mózg to jeden proces Claude Code na wiele pytań, więc stały prompt systemowy i dotychczasowa rozmowa idą z cache. Log pokazuje to przy każdej odpowiedzi: `🤖 …  (Claude: pierwsze słowo … s, całość … s, sesja, cache NN% z N tok.)`, czyli jaka część wejścia przyszła z cache. Nowa sesja (zmiana ustawień, imienia, profilu, uprawnień albo co 20 tur / 30 min) zaczyna cache od nowa.
 
@@ -923,7 +931,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `situation` | `text` (puste = brak), `until`, `since`, `actions[{phrases,keys}]` — sytuacja od mózgu (sticky) |
 | `profile` | `name`, `about`, `style`, `tone`, `enthusiasm`, `length`, `address` — Personalizacja (sticky) |
 | `perm_request` → `perm_done` | `id`, `tool`, `title`, `detail`, `note`, `always` → `id`, `decision`, `via` |
-| `brain_perms` | `web`, `agent`, `dir`, `rules` — uprawnienia mózgu (sticky) |
+| `brain_perms` | `web`, `agent`, `dir`, `rules`, `mode`, `boss`, `last_voice`, `voice_label` — uprawnienia mózgu (sticky) |
 | `situation_asking` | `text` — mózg układa sytuację z „Co teraz robisz?” (puste = skończył) |
 | `operator_start` → `operator_end` | `task`, `brain`, `model` → `secs`, `interrupted` (czerwona kropka w trayu) |
 | `mcp` / `mcp_status` | serwery `[{name,builtin,enabled,status,description,tools}]` (sticky) / surowy stan z mózgu |
@@ -946,7 +954,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `set_profile` + pola `profile` | zapisz Personalizację (`data/profile.json`); nowa sesja mózgu po 2 s spokoju |
 | `set_situation` + `text`, `minutes`, `actions` | edycja sytuacji z okna (te same bezpieczniki klawiszy co tag) |
 | `ask_situation` + `text` | „Co teraz robisz?”: mózg sam ustawia sytuację tagiem, bez mówienia |
-| `set_brain_perms` + `web`, `agent`, `dir` / `remove_perm_rule` + `index` | uprawnienia mózgu i zapamiętane zgody |
+| `set_brain_perms` + `web`, `agent`, `dir`, `mode`, `boss` / `remove_perm_rule` + `index` | uprawnienia mózgu i zapamiętane zgody |
 | `perm_answer` + `id`, `decision` | odpowiedź na prośbę o zgodę: `allow` / `always` / `deny` |
 | `set_operator` + `separate`, `model` | operator pulpitu: osobny model czy ten sam co rozmowa; `model` dla bieżącego mózgu |
 | `set_voice_replies` + `enabled` | odpowiedzi głosem albo same napisy (`data/settings.json` → `voice_replies`) |

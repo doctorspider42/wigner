@@ -1007,7 +1007,7 @@ impl State {
                 let folder = dir.rsplit(['\\', '/']).find(|s| !s.is_empty()).unwrap_or(dir.as_str()).to_owned();
                 if rules.is_empty() { folder } else { format!("{folder} · {} zgód", rules.len()) }
             });
-            tiles.push(("terminal", "Pełny agent", sub, *agent, "Bash i edycja plików jak Claude Code. Każde polecenie czeka na Twoją zgodę. Tylko z Claude'em.", K::Agent));
+            tiles.push(("terminal", "Pełny agent", sub, *agent, "Polecenia i edycja plików. Wybierz tryb zgód poniżej.", K::Agent));
         }
         kit::head(ui, "", "Zachowanie", None);
         ui.add_space(2.0);
@@ -1025,10 +1025,10 @@ impl State {
                 K::Overlay => Some((Command::SetOverlay { enabled: !on }, if on { "ramka sterowania wył." } else { "ramka sterowania wł." }.into())),
                 K::Operator => Some((Command::SetOperator { separate: Some(!on), model: None }, if on { "operator na modelu rozmowy" } else { "osobny model operatora" }.into())),
                 K::Web => match &perms {
-                    Some((web, false, ..)) => Some((Command::SetBrainPerms { web: Some(!web), agent: None, dir: None }, if *web { "internet wył." } else { "internet wł." }.into())),
+                    Some((web, false, ..)) => Some((Command::SetBrainPerms { mode: None, boss: None, web: Some(!web), agent: None, dir: None }, if *web { "internet wył." } else { "internet wł." }.into())),
                     _ => None,
                 },
-                K::Agent => Some((Command::SetBrainPerms { web: None, agent: Some(!on), dir: None }, if on { "agent wył." } else { "agent wł." }.into())),
+                K::Agent => Some((Command::SetBrainPerms { mode: None, boss: None, web: None, agent: Some(!on), dir: None }, if on { "agent wył." } else { "agent wł." }.into())),
             };
         }
         // szczegóły włączonych: model operatora, folder i zgody agenta
@@ -1054,6 +1054,42 @@ impl State {
             }
             kit::card_frame().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                let mode = self.model.agent_mode.as_str();
+                if !mode.is_empty() {
+                    let change = |mode, boss| Command::SetBrainPerms {
+                        web: None, agent: None, dir: None, mode, boss,
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        for (id, name) in [("ask", "Pytaj"), ("auto", "Auto"), ("full", "Full access")] {
+                            if kit::chip(ui, name, mode == id).clicked() && mode != id {
+                                cmd = Some((change(Some(id.into()), None), format!("Tryb agenta • {name}")));
+                            }
+                        }
+                    });
+                    kit::note(ui, match mode {
+                        "full" => "Bez okienek zgody. Dostęp także poza folderem. Ochrona w prompcie.",
+                        "auto" => "Claude ocenia ryzyko. Codex zapisuje w folderze bez pytania.",
+                        _ => "Claude pyta o zgodę. Własna powłoka Codexa tylko do odczytu.",
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        let voice = &self.model.last_voice;
+                        let boss = &self.model.boss;
+                        if !voice.is_empty() && voice != boss {
+                            let label = format!("Ustaw jako szefa • {}", self.model.voice_label);
+                            if kit::chip(ui, &label, false).clicked() {
+                                cmd = Some((change(None, Some(voice.clone())), "przypisano głos szefa".into()));
+                            }
+                        }
+                        if !boss.is_empty() && kit::chip(ui, "Odłącz głos szefa", true).clicked() {
+                            cmd = Some((change(None, Some(String::new())), "odłączono głos szefa".into()));
+                        }
+                    });
+                    kit::note(ui, if self.model.boss.is_empty() {
+                        "Powiedz coś sam i przypisz swój głos. Bez niego kasowanie zlecaj na czacie."
+                    } else {
+                        "Przypisano głos szefa. Rozpoznawanie może się pomylić."
+                    });
+                }
                 ui.horizontal(|ui| {
                     let w = ui.available_width().min(420.0);
                     let r = kit::field(ui, "folder", &mut self.agent_dir_edit, "folder roboczy agenta, np. F:\\Projects", w, true);
@@ -1063,7 +1099,7 @@ impl State {
                     if self.agent_dir_dirty && (r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                         let d = self.agent_dir_edit.trim().to_owned();
                         if !d.is_empty() && &d != dir {
-                            cmd = Some((Command::SetBrainPerms { web: None, agent: None, dir: Some(d.clone()) }, format!("folder agenta: {d}")));
+                            cmd = Some((Command::SetBrainPerms { mode: None, boss: None, web: None, agent: None, dir: Some(d.clone()) }, format!("folder agenta: {d}")));
                         }
                         self.agent_dir_dirty = false;
                     }

@@ -228,6 +228,10 @@ pub struct AssistantModel {
     /// Operator pulpitu: (osobny model?, model) dla bieżącego mózgu.
     pub operator: Option<(bool, String)>,
     /// Uprawnienia mózgu: (internet, agent, folder, reguły „zawsze”).
+    pub agent_mode: String,
+    pub boss: String,
+    pub last_voice: String,
+    pub voice_label: String,
     pub brain_perms: Option<(bool, bool, String, Vec<String>)>,
     /// Otwarte prośby o zgodę (najstarsza pierwsza).
     pub perm_requests: Vec<PermReq>,
@@ -608,7 +612,13 @@ impl AssistantModel {
             }
             EventKind::VoiceRepliesConfig { enabled } => self.voice_replies = Some(*enabled),
             EventKind::OperatorConfig { separate, model, .. } => self.operator = Some((*separate, model.clone())),
-            EventKind::BrainPerms { web, agent, dir, rules } => self.brain_perms = Some((*web, *agent, dir.clone(), rules.clone())),
+            EventKind::BrainPerms { web, agent, dir, rules, mode, boss, last_voice, voice_label } => {
+                self.brain_perms = Some((*web, *agent, dir.clone(), rules.clone()));
+                self.agent_mode.clone_from(mode);
+                self.boss.clone_from(boss);
+                self.last_voice.clone_from(last_voice);
+                self.voice_label.clone_from(voice_label);
+            }
             EventKind::PermRequest { id, tool, title, detail, note, always } => {
                 if !self.perm_requests.iter().any(|r| r.id == *id) {
                     self.perm_requests.push(PermReq { id: id.clone(), tool: tool.clone(), title: title.clone(), detail: detail.clone(),

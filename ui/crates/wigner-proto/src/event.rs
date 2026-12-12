@@ -310,7 +310,13 @@ pub enum Command {
     /// Odpowiedź na prośbę o zgodę: "allow" | "always" | "deny".
     PermAnswer { id: String, decision: String },
     /// Uprawnienia mózgu: internet (WebFetch), pełny agent (Bash, pliki) i jego folder.
-    SetBrainPerms { web: Option<bool>, agent: Option<bool>, dir: Option<String> },
+    SetBrainPerms {
+        web: Option<bool>, agent: Option<bool>, dir: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        boss: Option<String>,
+    },
     /// Usuń zapamiętaną zgodę „zawsze” (indeks z listy `brain_perms.rules`).
     RemovePermRule { index: usize },
     /// Mózg: "claude" albo "codex", model z listy, effort (tylko Codex).
@@ -504,6 +510,14 @@ pub enum EventKind {
     ChatDictation { text: String },
     /// Uprawnienia mózgu (sticky).
     BrainPerms {
+        #[serde(default)]
+        mode: String,
+        #[serde(default)]
+        boss: String,
+        #[serde(default)]
+        last_voice: String,
+        #[serde(default)]
+        voice_label: String,
         web: bool,
         agent: bool,
         #[serde(default)]
