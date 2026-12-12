@@ -407,6 +407,11 @@ pub fn draw_icon(p: &egui::Painter, c: egui::Pos2, size: f32, kind: &str, color:
             p.line_segment([pt(-0.08, 0.13), pt(-0.08, 0.2)], st);
             p.line_segment([pt(0.08, 0.13), pt(0.08, 0.2)], st);
         }
+        "zitter" => {
+            p.rect_stroke(Rect::from_min_max(pt(-0.43, -0.34), pt(0.43, 0.34)), CornerRadius::same((size * 0.08) as u8), st, StrokeKind::Middle);
+            p.line_segment([pt(-0.43, -0.14), pt(0.43, -0.14)], st);
+            p.circle_filled(pt(-0.29, -0.24), size * 0.04, color);
+        }
         "ha" => {
             p.add(Shape::line(vec![pt(-0.42, 0.02), pt(0.0, -0.36), pt(0.42, 0.02)], st));
             p.add(Shape::line(vec![pt(-0.3, -0.08), pt(-0.3, 0.38), pt(0.3, 0.38), pt(0.3, -0.08)], st));

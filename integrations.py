@@ -7,6 +7,7 @@ a puste pole w formularzu przy edycji znaczy „zostaw, jak było”.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 from pathlib import Path
@@ -15,6 +16,12 @@ import brain
 
 MASK = "••••"
 PRESETS = {
+    "zitter": {
+        "description": "Sterowanie przeglądarką Zitter. Do pracy na kartach używaj list_tabs i read_page, "
+                       "do nowych stron open_tab. Klikaj i wypełniaj pola według ID z ostatniego read_page. "
+                       "Po nawigacji lub wygaśnięciu ID odczytaj stronę ponownie. Sprawdzaj efekt akcji. "
+                       "Gdy profil jest odłączony, poproś o włączenie Zitter Browser Bridge w tym profilu.",
+    },
     "mem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"],
             "description": "trwała pamięć o domownikach i ich preferencjach"},
     "files": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem"],
@@ -74,7 +81,14 @@ def save(form: dict) -> str:
         raise ValueError(f"integracja „{name}” już jest")
     old = servers.get(old_name or name, {}) if (old_name or name) in servers else {}
     cfg: dict = {}
-    if preset in PRESETS:
+    if preset == "zitter":
+        local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        bridge = local / "ZitterBrowserBridge" / "venv" / "Scripts" / "zitter-browser-mcp.exe"
+        if not bridge.is_file():
+            raise ValueError("Brak Zitter Browser Bridge. W Zitterze otwórz Ustawienia → Asystent AI "
+                             "i dodaj mostek do Codexa lub Claude Code.")
+        cfg = {"command": str(bridge)}
+    elif preset in PRESETS:
         cfg = {"command": PRESETS[preset]["command"], "args": list(PRESETS[preset]["args"])}
         if preset == "files":
             folder = str(form.get("folder") or "").strip()

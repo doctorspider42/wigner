@@ -1036,6 +1036,7 @@ fn preset_look(preset: &str) -> (&'static str, Color32, &'static str) {
     match preset {
         "hue" => ("hue", look::AMBER, "Philips Hue"),
         "ha" => ("ha", look::GREEN, "Home Assistant"),
+        "zitter" => ("zitter", look::ACCENT, "Zitter"),
         "pc" => ("pc", look::ACCENT, "Komputer"),
         "mem" => ("mem", look::VIOLET, "Pamięć"),
         "files" => ("files", Color32::from_rgb(127, 168, 255), "Pliki"),
@@ -1063,7 +1064,9 @@ impl State {
         match &sel {
             IntegSel::New(p) => {
                 self.form.preset = p.clone();
-                let base = match p.as_str() { "mem" => "pamiec", "files" => "pliki", "ha" => "dom", _ => "" };
+                let base = match p.as_str() {
+                    "mem" => "pamiec", "files" => "pliki", "ha" => "dom", "zitter" => "zitter-browser", _ => "",
+                };
                 let mut name = base.to_owned();
                 let mut i = 2;
                 while !name.is_empty() && self.model.mcp.iter().any(|s| s.name == name) {
@@ -1186,7 +1189,8 @@ impl State {
         if !hue_paired {
             presets.push(("hue", "światła · parowanie przyciskiem"));
         }
-        presets.extend([("ha", "cały dom · adres i token"), ("mem", "fakty o domownikach"), ("files", "wybrany folder"), ("custom", "polecenie albo adres")]);
+        presets.extend([("ha", "cały dom · adres i token"), ("zitter", "karty i formularze"),
+                        ("mem", "fakty o domownikach"), ("files", "wybrany folder"), ("custom", "polecenie albo adres")]);
         let per = if ui.available_width() >= 330.0 { 2 } else { 1 };
         let w = ((ui.available_width() - 14.0 * (per as f32 - 1.0)) / per as f32).floor();
         let mut pick = None;
@@ -1311,6 +1315,10 @@ impl State {
         let f = &mut self.form;
         let secret_hint = if server.as_ref().is_some_and(|s| s.has_secret) { "•••• bez zmian" } else { "" };
         match preset.as_str() {
+            "zitter" => {
+                ui.label(egui::RichText::new("Włącz Zitter Browser Bridge w menu rozszerzeń wybranego profilu. Wigner będzie mógł czytać i obsługiwać karty, także na stronach po zalogowaniu.")
+                    .size(15.0).color(look::TEXT2));
+            }
             "mem" => {
                 ui.label(egui::RichText::new("Wigner zapamięta, co mu powiesz o sobie i domownikach, i przypomni sobie przy następnej rozmowie.")
                     .size(15.0).color(look::TEXT2));

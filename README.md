@@ -797,11 +797,18 @@ Preferencje → **INTEGRACJE** → „+”. Po lewej lista tego, co jest podłą
 |---|---|
 | **Philips Hue** | nic: „szukaj mostka” → „naciśnij przycisk na mostku” (pulsująca kula) → pokoje jako żetony |
 | **Home Assistant** | adres i token |
+| **Zitter** | nic, Wigner wykrywa zainstalowany Zitter Browser Bridge |
 | **Pamięć** | nic, jeden klik |
 | **Pliki** | folder |
 | **Własny serwer MCP** | nazwa, opis dla asystenta, *program* (polecenie + zmienne) albo *adres* (URL + token) |
 
 Każdy wpis ma przełącznik „asystent może używać bez pytania”. Klik w integrację otwiera ją do edycji, a „usuń” trzeba kliknąć dwa razy. Sekrety nie wracają do UI (lecą jako `••••`), a puste pole tokenu przy edycji znaczy „zostaw, jak było”. Błędy, np. nieistniejący folder, pokazują się przy formularzu. Zapis to nowa sesja mózgu z rozgrzewką w tle ([integrations.py](integrations.py)).
+
+### Zitter
+
+W Windows otwórz w Zitterze **Ustawienia → Asystent AI** i dodaj mostek do Codexa lub Claude Code. Jeśli już go masz, pomiń instalację. W menu rozszerzeń włącz **Zitter Browser Bridge** dla wybranego profilu. W Wignerze wybierz **Preferencje → Integracje → Zitter** i zapisz. Gotowiec szuka programu w `%LOCALAPPDATA%\ZitterBrowserBridge\venv\Scripts\zitter-browser-mcp.exe`.
+
+Powiedz „Wigner, streść aktywną kartę w Zitterze” albo „Otwórz Wikipedię w nowej karcie i wyszukaj efekt Dopplera”. Wigner może też przewijać, klikać i wypełniać formularze. Ma dostęp do stron po zalogowaniu. Mostek może ponownie uruchomić zamkniętą przeglądarkę. Żeby odciąć dostęp do profilu wszystkim klientom, wyłącz go w rozszerzeniu. Żeby odłączyć tylko Wignera, wyłącz integrację w jego preferencjach.
 
 ### 🔌 Własne serwery MCP
 

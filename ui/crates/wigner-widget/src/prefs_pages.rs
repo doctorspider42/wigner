@@ -451,7 +451,7 @@ const SEARCH: &[(&str, Page)] = &[
     ("Przypomnienia", Page::Reminders), ("Minutniki", Page::Reminders),
     ("Zadania · reguły · cykliczne", Page::Watchers),
     ("Philips Hue · światła", Page::Integrations), ("Home Assistant", Page::Integrations), ("Pamięć o domownikach", Page::Integrations),
-    ("Pliki · folder", Page::Integrations), ("Integracje · serwery MCP", Page::Integrations),
+    ("Zitter Browser Bridge", Page::Integrations), ("Pliki · folder", Page::Integrations), ("Integracje · serwery MCP", Page::Integrations),
     ("Styl chmury", Page::Look), ("Wielkość chmury", Page::Look), ("Cząstki · jasność · smuga · iskry · obrót", Page::Look),
     ("Na wierzchu", Page::Look), ("Płynność · fps", Page::Look), ("Chmura widoczna · napisy · przypięta", Page::Look),
     ("Aktualizacje", Page::System), ("Czasy etapów · diagnostyka", Page::System),
