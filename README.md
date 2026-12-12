@@ -98,6 +98,8 @@ Po samym zawołaniu asystent sprawdza, co w ostatniej minucie przemilczał: i to
 
 Zapytaj np. „Wigner, jaki samochód oglądaliśmy w zeszłym miesiącu?”. Gdy w bieżącym kontekście brakuje odpowiedzi, model może wywołać `search_memory` z serwera MCP `pc`. Narzędzie zwraca do 5 fragmentów domyślnie, maksymalnie 10. Można ograniczyć wyniki do dni od `date_from` do `date_to` włącznie (lokalne daty `YYYY-MM-DD`).
 
+Gdy pytasz o konkretną godzinę, `search_memory` przyjmuje samo `at` w lokalnym formacie `YYYY-MM-DD HH:MM`. Czyta bezpośrednio transkrypcję z 30 minut przed i po wskazanym czasie, bez uruchamiania modelu wektorowego. Zwraca do 4 wypowiedzi na jednostkę `limit` i podaje rzeczywisty czas najbliższej. Wyszukiwanie po temacie działa w osobnym procesie. Po przekroczeniu 10 s Wigner ponawia próbę wyłącznie po słowach z limitem 4 s.
+
 Wyszukiwanie słowne SQLite FTS5 działa bez wag. Aby włączyć również wyszukiwanie po znaczeniu na nowej instalacji, uruchom raz `.venv\Scripts\python.exe conversation_memory.py`. Pobierze tokenizer i model ONNX Q8 (ok. 590 MB) według `memory_model.json`. Obliczenia odbywają się lokalnie na CPU. Wybrane fragmenty dostaje skonfigurowany model rozmowy, który może działać w chmurze.
 
 Podczas ciszy Wigner indeksuje zakończone dwuminutowe odcinki, dzieląc dłuższe wypowiedzi na części. Pomija samodzielne odgłosy otoczenia. Indeks tekstowy powstaje pierwszy, wektory uzupełniają się od najnowszych rozmów. Po restarcie praca jest wznawiana. Usunięcie wypowiedzi z bazy usuwa też powiązane fragmenty i wektory. Pozostałe wypowiedzi z tego odcinka wracają po ponownym zindeksowaniu.

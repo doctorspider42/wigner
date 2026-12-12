@@ -1,3 +1,8 @@
+import json
+import queue
+import subprocess
+import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -25,6 +30,51 @@ class MemoryTests(unittest.TestCase):
         while memory.index_text(self.store):
             pass
 
+    def test_clock_lookup_uses_raw_history_and_reports_actual_time(self):
+        self.store.add("za daleko", t=self.t - 1900)
+        self.store.add("rozmawiamy o aucie", t=self.t - 1400)
+        self.store.add("muzyka", Transcript.SOUND, t=self.t)
+        self.store.add("bliżej", t=self.t + 40)
+        at = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.t))
+        with patch.object(memory, "ROOT", self.root), patch.object(memory, "encoder") as encoder:
+            result = memory.search_memory(at=at)
+            encoder.assert_not_called()
+        self.assertIn("rozmawiamy o aucie", result)
+        self.assertIn(time.strftime("%H:%M:%S", time.localtime(self.t + 40)), result.splitlines()[0])
+        self.assertNotIn("za daleko", result)
+        self.assertNotIn("muzyka", result)
+
+    def test_mcp_replies_before_another_request_or_eof(self):
+        self.store.add("test archiwum", t=self.t)
+        memory.prepare(self.store)
+        self.flush()
+        with subprocess.Popen(
+            [sys.executable, "-c", "import pc_tools as p, sys; p.ROOT=p.Path(sys.argv[1]); p.serve()", str(self.root)],
+            cwd=Path(pc_tools.__file__).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            encoding="utf-8", creationflags=pc_tools.NOWIN,
+        ) as process:
+            replies = queue.Queue()
+            reader = threading.Thread(target=lambda: replies.put(process.stdout.readline()), daemon=True)
+            reader.start()
+            try:
+                process.stdin.write(json.dumps({"id": 1, "method": "tools/call", "params": {
+                    "name": "search_memory", "arguments": {"query": "archiwum"}}}) + "\n")
+                process.stdin.flush()
+                reply = json.loads(replies.get(timeout=10))["result"]
+                self.assertFalse(reply["isError"], reply)
+                self.assertIn("test archiwum", reply["content"][0]["text"])
+            finally:
+                process.kill()
+                reader.join(2)
+
+    def test_worker_timeout_falls_back_to_words(self):
+        timeout = subprocess.TimeoutExpired("memory", 10)
+        result = subprocess.CompletedProcess([], 0, stdout='{"result":"ok"}')
+        with patch.object(subprocess, "run", side_effect=[timeout, result]) as run:
+            self.assertEqual(pc_tools.search_memory("auto"), "ok")
+        self.assertEqual([json.loads(c.kwargs["input"])["semantic"] for c in run.call_args_list], [True, False])
+        self.assertTrue(all(c.kwargs["timeout"] for c in run.call_args_list))
+
     def test_existing_history_dates_and_keyword_only_mcp(self):
         self.store.add("numer faktury AX934", t=self.t)
         self.store.add("AX934 innego dnia", t=self.t + 86400)
@@ -34,7 +84,7 @@ class MemoryTests(unittest.TestCase):
         memory.prepare(self.store)
         self.assertFalse(memory.index_text(self.store))
         day = time.strftime("%Y-%m-%d", time.localtime(self.t))
-        with patch.object(memory, "ROOT", self.root), patch.object(pc_tools, "TOOLS_LOG", self.root / "log"):
+        with patch.object(pc_tools, "ROOT", self.root), patch.object(pc_tools, "TOOLS_LOG", self.root / "log"):
             ok, result, _ = pc_tools.call("search_memory", dict(query="AX934", date_from=day, date_to=day))
             self.assertTrue(ok, result)
             self.assertIn("numer faktury", result)
