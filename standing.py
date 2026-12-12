@@ -5,7 +5,7 @@ Zlecenia typu „zapisuj wszystkie przekleństwa” albo „notuj pomysły na pr
 
 * **strażnik** (data/watchers.json) — wzorzec (regex albo gotowy zestaw `@wulgaryzmy`) sprawdzany przy KAŻDEJ
   usłyszanej linii, jeszcze przed bramką. Trafienie = wiersz w pliku od razu, bez modelu i za darmo.
-* **stałe zlecenie** (data/orders.json) — co N minut model dostaje w bieżącej sesji rozmowy transkrypcję
+* **stałe zlecenie** (data/orders.json) — co N minut model dostaje w osobnej sesji transkrypcję
   od poprzedniego przebiegu (znacznik `last_t`) i zwraca tabelę lub tekst do dopisania. Bez nowych
   ludzkich linii nie ma wywołania. Zlecenia analizują najwyżej ostatnie 24 h.
 

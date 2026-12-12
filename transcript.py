@@ -88,10 +88,13 @@ class Transcript:
         more = len(rows) > limit
         return [(t, w, x, bool(m)) for t, w, x, m in reversed(rows[:limit])], more
 
-    def since(self, seconds: float, *, speech_only: bool = False) -> list[Line]:
+    def since(self, seconds: float, *, speech_only: bool = False, after: float | None = None) -> list[Line]:
         column = "text" if speech_only else "COALESCE(caption, text)"
         query = f"SELECT t, who, {column} FROM lines WHERE t >= ?"
         args: list[float | str] = [time.time() - min(seconds, self.retention)]
+        if after is not None:
+            query += " AND t > ?"
+            args.append(after)
         if speech_only:
             query += " AND who != ?"
             args.append(self.SOUND)
@@ -108,29 +111,27 @@ class Transcript:
             formatted.append(f"[{datetime.fromtimestamp(line.t):%Y-%m-%d %H:%M:%S}] {label}: {line.text}")
         return "\n".join(formatted)
 
-    def recent_text(self, max_chars: int, *, through: float | None = None) -> str:
-        """Najnowsze pełne wpisy w budżecie razem z etykietami i separatorami."""
-        if max_chars <= 0:
-            return ""
-        parts = []
-        remaining = max_chars
-        # Indeks po czasie pozwala zakończyć odczyt po zapełnieniu kontekstu.
+    def recent_messages(self, limit: int, *, through: float | None = None) -> list[Line]:
+        """Ostatnie wiadomości i maksymalnie pięć towarzyszących im odgłosów."""
+        if limit <= 0:
+            return []
+        messages = []
+        sounds = 0
         with self.lock:
             rows = self.db.execute(
                 "SELECT t, who, COALESCE(caption, text) FROM lines WHERE t >= ? AND t <= ? "
                 "ORDER BY t DESC, rowid DESC",
                 (time.time() - self.retention, through if through is not None else float("inf")))
             for t, who, text in rows:
-                entry = self.fmt([Line(t=t, who=who, text=text)])
-                if len(entry) > remaining:
-                    if not parts:
-                        return entry[-max_chars:]
+                if who == self.SOUND:
+                    if sounds >= 5:
+                        continue
+                    sounds += 1
+                messages.append(Line(t=t, who=who, text=text))
+                if len(messages) - sounds == limit:
                     break
-                parts.append(entry)
-                remaining -= len(entry) + 1
-                if remaining <= 0:
-                    break
-        return "\n".join(reversed(parts))
+        messages.reverse()
+        return messages
 
     def dump(self, path: str | Path, *, seconds: float = 24 * 3600) -> Path:
         """Podręczna kopia dla narzędzia Read. Archiwum pozostaje w SQLite."""

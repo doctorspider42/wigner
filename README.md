@@ -46,7 +46,7 @@
                                           odpowiedź człowiekowi / rozmowa przez telefon
                                                      │ p ≥ 0,3  (≥ 0,15 do 12 s po odpowiedzi)
                                                      ▼
-                                          🤖 Claude / Codex (trwała sesja, strumień) — do 500 000 znaków transkrypcji
+                                          🤖 Claude / Codex (trwała sesja, strumień) — ostatnie 100 wiadomości
                                           + którędy zdanie przyszło (imię / rozmowa / p bramki);
                                           w razie wątpliwości milczy: [CISZA]
                                                      │
@@ -90,9 +90,17 @@ Bramka czasem się pomyli i przemilczy prośbę. Wtedy nie trzeba jej powtarzać
 > 🧑 „Wigner?”<br>
 > 🤖 „Sorry, nie załapałem, że to do mnie. Już gaszę.”
 
-Do modelu i operatora trafia do **500 000 znaków** najnowszej transkrypcji z bufora 365 dni (`RECENT_CHARS` w `brain.py`). Wliczają się daty, godziny, podpisy i odgłosy otoczenia. Przerwa w rozmowie nie skraca kontekstu, dopóki wpisy są w buforze. SQLite domyślnie przechowuje 365 dni (`RETENTION_MIN` w `transcript.py`). Plik pomocniczy `transcript_full.txt` nadal obejmuje ostatnią dobę.
+Na początek sesji model i operator dostają **100 ostatnich wiadomości** z rozmowy i czatu (`RECENT_MESSAGES` w `brain.py`). Do tego dochodzi najwyżej pięć odgłosów otoczenia. Długość przerwy nie wpływa na wybór wiadomości. W kolejnych turach Claude i Codex dostają bieżącą wypowiedź oraz nowe lub zmienione wpisy. Po odświeżeniu sesji Wigner odtwarza kontekst z bazy. SQLite domyślnie przechowuje 365 dni (`RETENTION_MIN` w `transcript.py`). Plik pomocniczy `transcript_full.txt` nadal obejmuje ostatnią dobę.
 
 Po samym zawołaniu asystent sprawdza, co w ostatniej minucie przemilczał: i to, co odrzuciła bramka, i to, na co sam mózg odpowiedział `[CISZA]`. Wołanie („Wigner?”, „Wigner, halo?”, „Wignar, w sensie ty”, „to było do ciebie”) daje mózgowi znać: ta prośba była do ciebie, zrób ją teraz. Kiedy nic nie przepadło albo już odpowiedział, mówi tylko „Słucham?”. Sprawdzone na prawdziwym Claudzie: **4/4** (przegapione pytanie, przegapiony minutnik, samo wołanie w ciszy, wołanie po już obsłużonej prośbie).
+
+### Wyszukiwanie w pamięci
+
+Zapytaj np. „Wigner, jaki samochód oglądaliśmy w zeszłym miesiącu?”. Gdy w bieżącym kontekście brakuje odpowiedzi, model może wywołać `search_memory` z serwera MCP `pc`. Narzędzie zwraca do 5 fragmentów domyślnie, maksymalnie 10. Można ograniczyć wyniki do dni od `date_from` do `date_to` włącznie (lokalne daty `YYYY-MM-DD`).
+
+Wyszukiwanie słowne SQLite FTS5 działa bez wag. Aby włączyć również wyszukiwanie po znaczeniu na nowej instalacji, uruchom raz `.venv\Scripts\python.exe conversation_memory.py`. Pobierze tokenizer i model ONNX Q8 (ok. 590 MB) według `memory_model.json`. Obliczenia odbywają się lokalnie na CPU. Wybrane fragmenty dostaje skonfigurowany model rozmowy, który może działać w chmurze.
+
+Podczas ciszy Wigner indeksuje zakończone dwuminutowe odcinki, dzieląc dłuższe wypowiedzi na części. Pomija samodzielne odgłosy otoczenia. Indeks tekstowy powstaje pierwszy, wektory uzupełniają się od najnowszych rozmów. Po restarcie praca jest wznawiana. Usunięcie wypowiedzi z bazy usuwa też powiązane fragmenty i wektory. Pozostałe wypowiedzi z tego odcinka wracają po ponownym zindeksowaniu.
 
 Whisper potrafi zrobić z „zgasisz mi światło” coś w rodzaju **„zgadzisz mi się wiatrmo”**. Mózg czyta taki bełkot „na głos w myślach” i dopasowuje go do tego, co umie zrobić. Jeśli jest jedno sensowne odczytanie, wykonuje je i mówi, co zrozumiał. Bełkot bez sensu i bez imienia dalej kończy się `[CISZA]`. Powtórka prawdziwej wpadki z logów: **3/3**.
 
@@ -210,6 +218,7 @@ Model, który zamienia mowę na tekst, to zwykłe ustawienie, a nie zmiana w kod
 
 Jak to jest poskładane:
 - **[asr_models.json](asr_models.json)** to lista modeli: id, silnik, repo na Hugging Face, rozmiar, VRAM, licencja, opis. Nowy model = nowy wpis.
+- Przy długiej wypowiedzi Whisper po co najmniej 18 sekundach nagrania może rozpoznać początek w tle. Zaczyna po wznowieniu mowy po krótkiej pauzie. Dopiero po zakończeniu wypowiedzi Wigner sprawdza połączony tekst i przekazuje go dalej. Zdarzenie `asr_timing` mierzy czas oczekiwania na dostęp do modelu, rozpoznawanie, oczekiwanie na mówców oraz liczbę sekund audio rozpoznanych wcześniej.
 - **[asr.py](asr.py)** to wspólny interfejs (`Engine.segments(audio)`), instalacja i usuwanie. Whisper chodzi w procesie asystenta (faster-whisper). Cohere potrzebuje torcha z CUDA i świeżego transformers, więc ma własny venv `.venv-asr` (na Pythonie od uv, bo torch z pipa na Pythonie z Condy pada na DLL-ach) i serwer [asr_server.py](asr_server.py) (pierwszy wolny port od `127.0.0.1:47803`). Asystent sam go odpala i zamyka, a przy powrocie na Whispera albo wyłączeniu słuchu zwalnia VRAM. Serwer pilnuje procesu asystenta (`--parent`) i kończy się razem z nim, więc po wywrotce nie zostaje sierota trzymająca kartę.
 - **Szybkość Cohere:** zwykłe `generate()` daje ~2,5 s na 10-sekundowe zdanie (narzut Pythona w dekoderze). Statyczny cache + `torch.compile` (`triton-windows`) i dopełnianie audio do kubełków po 5 s dają **0,43–0,47 s** na 8–12 s prawdziwej mowy z mikrofonu Wignera (RTX 2070; Whisper turbo na tych samych nagraniach: 0,35–0,46 s). Cała robota na GPU idzie jednym wątkiem serwera: skompilowany graf jest związany z wątkiem, który go nagrał, a wątek na żądanie HTTP dawał 1,5 s zamiast 0,45 s.
 - **Rozgrzewka obok, nie zamiast:** skompilowany silnik rozgrzewa kubełki 5–35 s w drugim procesie, a stary dalej słucha. Przy zmianie z Whispera na Cohere słucha Whisper; przy starcie od razu na Cohere słucha tymczasowy serwer bez kompilacji (~1,7 s na zdanie na nano). Podmiana następuje dopiero, gdy wszystkie kubełki są gotowe, więc żadne zdanie nie trafia w trwającą kompilację. W **Preferencje → Słuch** widać wtedy `rozgrzewam nano 3/7`. Skompilowane grafy lądują w `.venv-asr/compile-cache`, więc kolejny start jest krótszy (na nano 90 → 66 s), ale resztę czasu zjada śledzenie dynamo i nagrywanie grafów CUDA, których cache nie przechowuje. Odpadły: wątek bez kompilacji w tym samym procesie (bił się z inductorem o GIL i stan `generate()`, zdania po 10–45 s) i Whisper na CPU jako zastępca (17 s na zdanie).
@@ -557,6 +566,12 @@ Wagi Q8, tokenizer i domyślny głos trafiają do `models/phonon-40m-pl`. Kolejn
 
 Polskie wagi mają licencję **CC BY-NC 4.0** (użytek niekomercyjny). Silnik korzysta z biblioteki Rust `ptts` (MIT lub Apache-2.0) z funkcją `hf` do tokenizacji i generuje bezpośrednio mono PCM. Oprócz głosu domyślnego Wigner pobiera z [katalogu Gradium](https://huggingface.co/gradium/phonon-voices) sześć polskich głosów (Karolina, Marta, Natalia, Paweł, Łukasz i Michał). Lista pokazuje głosy wczytane lokalnie. Każdy silnik pamięta swój wybór. Tempo i kroki jakości dotyczą Supertonica.
 
+#### Do sprawdzenia po zakupie nowego GPU — emocje w polskiej mowie
+
+Przetestować lokalnie [Fish Audio S2 Pro](https://huggingface.co/fishaudio/s2-pro) jako opcjonalny silnik Wignera. Na tym samym głosie porównać neutralne „Paweł, pobudka!” z wersjami `[whisper]`, `[angry]`, `[shouting]` i `[screaming]`. Wyrównać głośność przy odsłuchu, żeby ocenić, czy krzyk brzmi naturalnie. Sprawdzić też śmiech, westchnienia i zmianę emocji w połowie wypowiedzi.
+
+Zmierzyć zużycie VRAM i czas do pierwszego dźwięku przy działającym Wignerze. Jeśli polska wymowa, ekspresja i opóźnienie wypadną dobrze, dodać wybór emocji przez asystenta. Zachować Phonon jako lekką opcję na CPU.
+
 ## 🗣️ Głos alternatywny: Chatterbox Q4 w ONNX (`--engine onnx`)
 
 [Chatterbox Multilingual](https://github.com/resemble-ai/chatterbox) (500M, polski), ale **bez torcha w inferencji**: ONNX Runtime na CUDA, z modelem językowym skwantyzowanym przez nas do **Q4**. Siedzi w osobnym procesie z osobnym venvem ([tts_server.py](tts_server.py) + [tts_onnx.py](tts_onnx.py)). Asystent gada z nim po HTTP (`127.0.0.1:47801`), a jak serwer nie stoi, mówi Paulina z SAPI.
@@ -657,7 +672,7 @@ Mózg (Claude albo Codex) dostaje **własny serwer narzędzi** [pc_tools.py](pc_
 | `clipboard`, `type_text` | schowek (odczyt/wstaw), wpisanie tekstu w aktywne okno |
 | `note`, `open_folder`, `find_files` | listy w `data/notes/` (zakupy, notatki, do zrobienia…), foldery (pobrane, dokumenty…), szukanie plików po nazwie |
 | **`reminder`** | przypomnienia na godzinę / dzień, **cykliczne** (codziennie, w dni robocze, co tydzień), lista, usuwanie. Przeżywają restart |
-| **`watch_words`**, **`standing_order`** | **zlecenia na rozmowie nie do Wignera**: strażnik słów (regex albo `@wulgaryzmy`) i cykliczne zlecenie w bieżącej sesji rozmowy, wiersze do .xlsx / .csv / .txt. Szczegóły niżej ⬇️ |
+| **`watch_words`**, **`standing_order`** | **zlecenia na rozmowie nie do Wignera**: strażnik słów (regex albo `@wulgaryzmy`) i cykliczne zlecenie w osobnej sesji, wiersze do .xlsx / .csv / .txt. Szczegóły niżej ⬇️ |
 | **`look_at_screen`** | **widzi ekran**: zrzut aktywnego okna / monitora / wszystkich monitorów, pomniejszony do 1568 px, JPEG, wraca do mózgu jako obraz MCP |
 | **`office`** | **Excel i Word bez okna i bez focusu**: czytanie, wpisywanie (z formułami), czyszczenie, nowe arkusze i pliki, zamiana tekstu w Wordzie. Szczegóły niżej ⬇️ |
 | **`powershell`** | **dowolne polecenie**, gdy nie ma gotowego narzędzia |
@@ -715,10 +730,14 @@ Bramka basala słusznie uznaje „kurwa mać” za zdanie nie do asystenta, wię
 | | 👂 strażnik słów (`watch_words`) | 📋 stałe zlecenie (`standing_order`) |
 |---|---|---|
 | kiedy | przy **każdej** usłyszanej linii, jeszcze przed bramką | od 2 minut do 24 godzin, tylko gdy padło coś nowego |
-| czym | wzorzec: regex albo gotowy zestaw `@wulgaryzmy` | kolejna tura w bieżącej sesji rozmowy z jej narzędziami, po oczekujących wiadomościach użytkownika |
+| czym | wzorzec: regex albo gotowy zestaw `@wulgaryzmy` | osobna sesja z narzędziami, równolegle z rozmową |
 | co widzi | jedną linię | profil użytkownika, bieżącą sytuację i transkrypcję **od poprzedniego przebiegu** (według `last_t`, w granicach bufora transkrypcji) |
 | koszt | zero, wiersz w pliku po ~1 s | jedno wywołanie na przebieg, nic w ciszy |
 | do czego | „zapisuj przekleństwa”, „licz, ile razy pada «w sumie»” | „notuj pomysły na prezenty”, „wypisuj zadania z narady” |
+
+Harmonogram wykonuje raporty po kolei. Każdy przebieg używa osobnej sesji z aktualnie wybranym modelem i odczytuje nowe wpisy z ostatniej doby. W trakcie raportu można rozmawiać z Wignerem.
+
+Serwer PC może jednocześnie wykonywać trzy niezależne odczyty (okna, odtwarzacz, stan systemu, wyszukiwanie plików i rozmów). Operacje zmieniające stan czekają na wcześniejsze odczyty. Przy włączonych szybkich komendach minutnik, multimedia i głośność mogą działać w trakcie wyszukiwania, o ile nie ma odtwarzania odpowiedzi ani oczekującej zgody.
 
 Mózg sam wybiera narzędzie i zapisuje je w `data/watchers.json` / `data/orders.json`. Asystent przeładowuje je po zmianie pliku, bez restartu. Wiersze trafiają do **.xlsx** (przez `office`, w tle, także do skoroszytu otwartego u ciebie, pod ostatnim zajętym wierszem), **.csv** albo **.txt**. Zapisy idą przez jeden wątek z kolejką: kilka przekleństw z jednego zdania to jedno otwarcie pliku, a Excel z otwartym oknem dialogowym dostaje ponowną próbę za 20 s. Zestaw `@wulgaryzmy` łapie rdzenie z odmianami i przedrostkami („zajebisty”, „spierdalaj”, „chujowym”), ale nie „duplikat”, „principal” ani „Kurdystan”. Tekst od `=`/`-` nie zamienia się w formułę.
 
@@ -798,6 +817,10 @@ Format jest jak w Claude Code (`command`/`args`/`env` albo `type: http` + `url` 
 | `allow: false` | nie zezwalaj z góry na jego narzędzia. W trybie `-p` nie ma kogo pytać, więc Claude ich po prostu nie użyje |
 
 Claude dostaje scaloną konfigurację przez `--mcp-config` + `--allowedTools mcp__<serwer>`. Codex dostaje ją w `mcp_servers` wątku, a prośby o zgodę akceptujemy tylko dla serwerów z tej listy. Stan połączenia (🟢 connected / 🔴 failed) i liczba narzędzi przychodzą z mózgu: od Claude'a ze zdarzenia `init`, od Codexa z `mcpServerStatus/list`. Widać je w preferencjach i w oknie debug, a w logu jako `🔌 MCP w sesji …`. Włączenie albo wyłączenie serwera w UI to nowa sesja mózgu z rozgrzewką w tle. Sprawdzone end-to-end na testowym serwerze-kostce: „rzuć kostką dwudziestościenną” → `mcp__kostka__rzuc` → „Wypadło jedenaście.”, na Claudzie i na Codexie.
+
+Wigner sprawdza `data/mcp_servers.json` co 2 sekundy. Po dwóch zgodnych odczytach zmienionej konfiguracji aktywnych serwerów odświeża sesję w przerwie w rozmowie. Dotyczy to zarówno HTTP (np. nowy token w nagłówkach), jak i stdio (np. nowa komenda lub zmienne środowiskowe). Niepełny JSON i zmiany formatowania nie wywołują restartu. Plik `data/mcp.json` powstaje automatycznie dla Claude'a.
+
+Gdy silnik zgłosi awarię lub pominie włączony serwer na liście, Wigner ponawia połączenie po 10, 30 i 120 sekundach od kolejnych niepowodzeń. Jeśli serwer plików wskazuje nieistniejący katalog lokalny, Wigner czeka z ponowieniem na jego powrót. Jedno odświeżenie sesji łączy ponownie wszystkie serwery. Każdy ma osobny limit, który odnawia się po udanym połączeniu lub zmianie jego ustawień. Po wyczerpaniu prób pozostaje zwykła rotacja sesji albo ręczne `reload_mcp`. Wigner nie powtarza poleceń użytkownika.
 
 ## 💡 Philips Hue
 

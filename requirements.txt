@@ -5,6 +5,7 @@ filelock
 playwright>=1.51,<2
 silero-vad
 onnxruntime
+tokenizers
 huggingface-hub
 sounddevice
 numpy

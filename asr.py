@@ -370,7 +370,10 @@ class WhisperEngine(Engine):
         raise RuntimeError(f"{self.name} nie wstał nigdzie")
 
     def segments(self, audio, *, language="pl", context=None, word_times=False, quick=False):
-        kw = {} if quick else {"no_speech_threshold": 0.6, "initial_prompt": context or None, "word_timestamps": word_times}
+        # Nasłuch przerwań zaraz dostanie kolejny fragment. Nie blokuj pełnej wypowiedzi
+        # wieloma próbami dekodowania tego samego szumu.
+        kw = {"temperature": 0.0} if quick else {
+            "no_speech_threshold": 0.6, "initial_prompt": context or None, "word_timestamps": word_times}
         segs, _ = self.model.transcribe(audio, language=language, beam_size=1, condition_on_previous_text=False, **kw)
         return list(segs)
 

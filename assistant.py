@@ -10,7 +10,6 @@ import argparse
 import collections
 import dataclasses
 import difflib
-import itertools
 import io
 import json
 import os
@@ -86,11 +85,36 @@ def load_whisper(name: str, device: str, clean: bool = False) -> asr.Engine:
         raise SystemExit(f"Model mowy nie wstał: {e}")
 
 
-def transcribe(model, audio: np.ndarray, context: str | None = None, *, word_times=False) -> str:
+@dataclasses.dataclass
+class SpeechPrefix:
+    """Surowe fragmenty jednej wypowiedzi, bez publikacji i bez wykonywania poleceń."""
+    model: asr.Engine
+    offset: int = 0
+    segments: list = dataclasses.field(default_factory=list)
+    running: bool = False
+
+    def append(self, chunk, words):
+        offset = self.offset / SR
+        parts = self.model.segments(chunk, language="pl", word_times=words)
+        self.segments.extend(shift_segments(parts, offset))
+        self.offset += len(chunk)
+
+
+def shift_segments(parts, offset):
+    return [asr.Segment(p.start + offset, p.end + offset, p.text, p.no_speech_prob, p.avg_logprob,
+                        [asr.Word(w.start + offset, w.end + offset, w.word) for w in (p.words or [])])
+            for p in parts]
+
+
+def transcribe(model, audio: np.ndarray, context: str | None = None, *, word_times=False, prefix=None) -> str:
     """`context` — podpowiedź dla Whispera (ostatnia odpowiedź asystenta) TYLKO w trybie rozmowy:
     pomaga rozpoznać krótkie kontynuacje („a teraz zapal”). Na stałe by szkodziła — hotwords=imię
     sprawiało, że Whisper wstawiał imię wszędzie."""
-    segs = model.segments(audio, language="pl", context=context if model.supports_context else None, word_times=word_times)
+    offset = prefix.offset if prefix and prefix.model is model else 0
+    segs = model.segments(audio[offset:], language="pl", context=context if model.supports_context else None,
+                          word_times=word_times)
+    if offset:
+        segs = prefix.segments + shift_segments(segs, offset / SR)
     # pewność Whispera (najsłabszy kawałek): bełkot ma ~-1, wyraźna mowa ~-0,3 — patrz UNSURE_LP
     transcribe.last_lp = min((s.avg_logprob for s in segs), default=0.0)
     text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.8).strip()
@@ -484,6 +508,8 @@ class ReplyAudio:
     script: list[str] = dataclasses.field(default_factory=list)
     finished_sentences: int = 0
     resume_after: ReplyAudio | None = None
+    pending_tools: int = 0
+    reading: bool = False
 
     def continuation(self):
         old = self.resume_after
@@ -552,9 +578,8 @@ class Assistant:
         self.mic_pipeline = None
         self.mute_until = 0.0           # nie słuchamy, gdy asystent mówi (inaczej gada sam ze sobą)
         self.busy = threading.Lock()    # jedna odpowiedź Claude'a naraz
-        self.turns = queue.PriorityQueue()
-        self.turn_sequence = itertools.count()
-        self.order_pending = threading.Event()
+        self.turns = queue.Queue()
+        self.order_active = None  # (sesja, anulowanie), chronione przez store.lock
         self.audio_replies = queue.Queue()
         self.generation_lock = threading.Lock()
         self.generating_audio = None
@@ -597,6 +622,7 @@ class Assistant:
         self.voice_pref: dict = dict(load_settings().get("voice") or {})   # {"style","speed","steps","volume"}
         self.voice_refresh = threading.Event()
         # szybkie komendy (fast.py): proste polecenia od razu, bez mózgu — opcja, domyślnie wyłączona
+        self.parallel_fast = threading.Lock()
         self.fast_on = bool(load_settings().get("fast_actions", False))
         self.voice_on = bool(load_settings().get("voice_replies", True))   # wył. = odpowiedzi tylko jako napisy
         # Philips Hue (jeśli sparowane: python hue.py pair) — opis domu trafia do promptu mózgu
@@ -648,6 +674,26 @@ class Assistant:
             except httpx.HTTPError as e:
                 log("⚠️", f"Bramka przy starcie: {e}")
         threading.Thread(target=self.keep_warm, daemon=True, name="keep-warm").start()
+        if not args.wav:
+            import conversation_memory
+
+            def idle():
+                state = events.bus.state
+                return (state["ready"] and not self.busy.locked()
+                        and not any(state[k] for k in ("vad", "thinking", "speaking")))
+
+            def watch_mcp():
+                while True:
+                    time.sleep(2)
+                    try:
+                        session = self.session
+                        brain.refresh_mcp(session, lambda: session is self.session and idle())
+                    except Exception as e:
+                        log("⚠️", f"odświeżanie MCP: {type(e).__name__}")
+
+            threading.Thread(target=watch_mcp, daemon=True, name="mcp-watch").start()
+            threading.Thread(target=conversation_memory.maintain, daemon=True, name="conversation-memory",
+                             args=(self.store, idle, lambda msg: log("⚠️", msg))).start()
         events.bus.emit("fast_config", enabled=self.fast_on)
         events.bus.emit("overlay_config", enabled=bool(load_settings().get("takeover_overlay", True)))
         events.bus.emit("chat_mic", armed=False)
@@ -919,6 +965,8 @@ class Assistant:
         peek_from, peeked = 0, False   # wczesny podgląd: od którego kawałka końcówka, czy ta pauza już sprawdzona
         peek_samples = PEEK_SILENCE_MS * SR / 1000
         privacy_preview_at = 0
+        prefix = None
+        pause_cut = 0
         listen_pre = collections.deque(maxlen=PREROLL_CHUNKS)
         listen_cur = []
         samples = 0
@@ -941,6 +989,7 @@ class Assistant:
                 if not chunk.enabled:
                     dictation_owner = None
                     cur, preroll, lvl, overlap = None, [], [], []
+                    prefix = None
                     listen_cur.clear()
                     listen_pre.clear()
                     pending.clear()
@@ -1044,6 +1093,8 @@ class Assistant:
                     cur = preroll[:]
                     listen_cur = list(listen_pre)
                     self.seg_no += 1
+                    prefix = SpeechPrefix(self.whisper) if isinstance(self.whisper, asr.WhisperEngine) else None
+                    pause_cut = 0
                     self.seg_start_t = time.time()
                     privacy_preview_at = samples + SR
                     peek_from, peeked = 0, False
@@ -1064,9 +1115,15 @@ class Assistant:
                 if v.triggered and v.temp_end:   # cisza w środku wypowiedzi (jeszcze nie jej koniec)
                     if not overlap and not self.barge_active and not peeked and v.current_sample - v.temp_end >= peek_samples and not (ev and "end" in ev):
                         peeked = True
+                        pause_cut = len(cur)
                         self.maybe_peek(cur, peek_from)
                         peek_from = len(cur)
                 else:
+                    # Dopiero wznowienie mowy potwierdza, że cisza była wewnętrzną pauzą.
+                    if (pause_cut and prefix and not overlap and test is None and not self.barge_active
+                            and v.triggered and not (ev and "end" in ev)):
+                        self.prefetch_speech(prefix, cur, pause_cut, self.seg_no, bool(pending))
+                    pause_cut = 0
                     peeked = False
                 # Whisper obsługuje długie wejście w oknach. Granica okna ASR
                 # nie kończy tury człowieka.
@@ -1082,7 +1139,8 @@ class Assistant:
                     if overlap:
                         self.on_segment(speech, listening, sounds, playback=overlap)
                     else:
-                        self.on_segment(speech, listening, sounds)
+                        self.on_segment(speech, listening, sounds, prefix=prefix)
+                    prefix = None
                     overlap = []
                     listen_cur.clear()
                     listen_pre.clear()
@@ -1116,6 +1174,26 @@ class Assistant:
             log("💥", f"Strażnik beknięć: {e}")
 
     # --- wczesny podgląd szybkich akcji
+    def prefetch_speech(self, prefix, cur, cut, seg, words):
+        if prefix.running or cut * CHUNK - prefix.offset < 18 * SR or getattr(self, "peeking", False):
+            return
+        audio = np.concatenate(cur[prefix.offset // CHUNK:cut])
+        prefix.running = True
+
+        def run():
+            try:
+                with self.asr_lock:
+                    if (self.can_listen and self.whisper is prefix.model and self.seg_closed < seg
+                            and self.seg_no == seg and self.transcript_privacy.test is None):
+                        prefix.append(audio, words)
+            except Exception as exc:
+                # Nie przesuwaj granicy. Końcowe rozpoznanie ponowi brakujący fragment.
+                log("⚠️", f"Wstępne rozpoznanie mowy: {type(exc).__name__}")
+            finally:
+                prefix.running = False
+
+        threading.Thread(target=run, daemon=True, name="speech-prefix").start()
+
     def maybe_peek(self, cur: list, start: int):
         """Krótka pauza w środku wypowiedzi: jeśli trwa sytuacja z akcjami, sprawdź w tle samą końcówkę."""
         sit = self.situations.get()
@@ -1207,7 +1285,7 @@ class Assistant:
             old.unlink(missing_ok=True)
         return path.name
 
-    def on_segment(self, audio: np.ndarray, listen=None, sounds=(), playback=None):
+    def on_segment(self, audio: np.ndarray, listen=None, sounds=(), playback=None, prefix=None):
         if not self.can_listen:
             return
         self.heard_at = time.time()
@@ -1238,10 +1316,14 @@ class Assistant:
             dthread = threading.Thread(target=lambda: diar.update(turns=self.speakers.diarize(audio)),
                                        daemon=True, name="diar")
             dthread.start()
+        waiting = time.perf_counter()
         with self.asr_lock:
             if not self.can_listen:
                 return
-            text = transcribe(self.whisper, audio, context, word_times=bool(sounds))
+            locked = time.perf_counter()
+            if captured_test is not None or not prefix or prefix.model is not self.whisper:
+                prefix = None
+            text = transcribe(self.whisper, audio, context, word_times=bool(sounds), prefix=prefix)
             recognized = text
             parts = transcribe.last_parts
             lp = transcribe.last_lp
@@ -1261,8 +1343,12 @@ class Assistant:
         if self.consume_privacy_phrase(recognized, captured_test):
             events.bus.emit("asr", text="", dur_s=round(dur, 2), ms=round(asr_ms, 1))
             return
-        if dthread is not None:
+        diar_wait = time.perf_counter()
+        if dthread is not None and text:
             dthread.join(timeout=3.0)
+        events.bus.emit("asr_timing", dur_s=round(dur, 2), prefetched_s=round(prefix.offset / SR, 2) if prefix else 0,
+                        lock_ms=round((locked - waiting) * 1000), asr_ms=round(asr_ms),
+                        diar_wait_ms=round((time.perf_counter() - diar_wait) * 1000))
         if not self.can_listen:
             return
         if protected:
@@ -1274,8 +1360,12 @@ class Assistant:
             self.interrupt(f"usłyszałem „{text}”", expected_played=playback[-1][0])
             return
         with self.perm_lock:
+            pending_count = len(self.perm_pending)
             pending_id = next(iter(self.perm_pending), None)
         decision = perms.voice_decision(text) if text and pending_id else None
+        if decision and pending_count > 1:
+            events.bus.emit("status", msg="Kilka próśb o zgodę. Wybierz właściwą w oknie.")
+            return
         for _, item in sounds:
             self.record_sound(item.event, item.wall_start, inline=bool(marks) and not decision)
         if decision:
@@ -1470,6 +1560,10 @@ class Assistant:
                 if self.generating_audio is not None:
                     self.generating_audio.stopped.set()
                     self.active_session.interrupt()
+            if active := getattr(self, "order_active", None):
+                worker, cancel = active
+                cancel.set()
+                worker.interrupt()
             old = self.session
             fresh = self._new_session(old.kind, old.model, old.effort, old.thinking)
             self.session = fresh
@@ -1525,26 +1619,15 @@ class Assistant:
         self.enqueue_turn(UserTurn(text, route, None, [], line.t, image_jpeg, overlap))
 
     def enqueue_turn(self, turn):
-        self.turns.put((0, next(self.turn_sequence), turn))
+        self.turns.put(turn)
         if self.busy.locked() or self.barge_active:
             events.bus.emit("respond_queued", why="wypowiedź w kolejce")
 
     def response_loop(self):
         while True:
-            entry = self.turns.get()
-            _, _, turn = entry
+            turn = self.turns.get()
             try:
                 with self.busy:
-                    if not isinstance(turn, UserTurn):
-                        if not self.turns.empty():
-                            # Podczas czekania na blokadę mogła nadejść wypowiedź człowieka.
-                            self.turns.put(entry)
-                            continue
-                        try:
-                            self.run_order(turn)
-                        finally:
-                            self.order_pending.clear()
-                        continue
                     if turn.timestamp <= self.transcript_erased_at:
                         continue
                     self.answer_streaming(1, turn=turn)
@@ -1591,10 +1674,10 @@ class Assistant:
         self.cur_trace = tr
         if prompt is None:
             sit = self.situations.get()
-            prompt = brain.build_prompt(self.store, DATA, turn.route if turn else getattr(self, "route", None),
-                                        sit.describe() if sit else None, through=turn.timestamp if turn else None)
-        if turn:
-            prompt += f"\nBieżąca wypowiedź z kolejki, na którą teraz odpowiadasz: {turn.text}"
+            prompt = brain.conversation_prompt(
+                self.store, DATA, turn.route if turn else getattr(self, "route", None),
+                sit.describe() if sit else None, through=turn.timestamp if turn else None,
+                current=turn.text if turn else None)
         audio = ReplyAudio(trace=tr, brain_start=self.t_brain)
         def on_sentence(sentence):
             if turn and turn.overlapped_playback is not None:
@@ -1646,6 +1729,8 @@ class Assistant:
                 else:   # zapas: stary, jednorazowy claude -p
                     dbg: dict = {}
                     try:
+                        if isinstance(prompt, brain.ConversationPrompt):
+                            prompt = prompt.render()  # jednorazowy proces nie zna historii sesji
                         reply, dt = brain.ask(self.store, DATA, debug=dbg, cancelled=audio.stopped, prompt=prompt)
                     except Exception as e2:
                         reply, dt, dbg = "", 0.0, {"error": repr(e2)}
@@ -1662,6 +1747,8 @@ class Assistant:
             events.bus.emit("brain_end", reply="", silent=True, secs=0)
             return
         # Nie kopiuj całej historii do logu i bufora powtórek UI przy każdej turze.
+        if isinstance(prompt, brain.ConversationPrompt):
+            prompt = prompt.sent
         preview = prompt if len(prompt) <= 8_000 else f"[… pominięto {len(prompt) - 8_000} znaków …]\n{prompt[-8_000:]}"
         events.bus.emit("brain_debug", round=rounds, prompt=preview, stdout=info.get("text", ""),
                         returncode=0 if not info.get("error") else 1, name=gate.ASSISTANT_NAME,
@@ -1699,13 +1786,23 @@ class Assistant:
             audio.done.wait()
 
     def try_fast(self, text: str, tr: dict | None = None) -> bool:
-        """Szybka komenda zamiast mózgu? Tylko gdy włączone, mózg nic nie robi, a zdanie to SAMA komenda."""
-        if not self.fast_on or self.busy.locked() or self.barge_active or self.audio_replies.unfinished_tasks or self.turns.unfinished_tasks:
+        """Lokalna komenda może minąć trwający odczyt, ale nie inne akcje."""
+        if not self.fast_on or self.barge_active or self.parallel_fast.locked():
+            return False
+        concurrent = self.busy.locked()
+        if not concurrent and (self.audio_replies.unfinished_tasks or self.turns.unfinished_tasks):
             return False
         t0 = time.perf_counter()
         f = fast.match(text, gate.ASSISTANT_NAME)
         if f is None:
             return False
+        if concurrent:
+            with self.generation_lock:
+                audio = self.generating_audio
+                if (f.kind not in ("timer", "volume", "media") or not audio or not audio.reading
+                        or audio.stopped.is_set() or self.operating or self.perm_pending
+                        or not self.turns.empty() or self.playing_audio):
+                    return False
         if f.kind == "hue":
             if not self.hue:
                 return False
@@ -1713,25 +1810,27 @@ class Assistant:
                 self.hue.resolve(f.args["target"])   # nieznany pokój → niech mózg dopyta
             except Exception:
                 return False
-        if not self.busy.acquire(blocking=False):
+        lock = self.parallel_fast if concurrent else self.busy
+        if not lock.acquire(blocking=False):
             return False
         if tr is not None:
             tr.update(fast=f.what, fast_s=time.perf_counter() - t0)
         log("⚡", f"szybka komenda: {f.what} — „{f.say}”")
         events.bus.emit("fast", what=f.what, say=f.say, kind=f.kind)
         try:
-            threading.Thread(target=self.run_fast, args=(f, tr), daemon=True, name="fast").start()
+            threading.Thread(target=self.run_fast, args=(f, tr, concurrent), daemon=True, name="fast").start()
         except RuntimeError:
-            self.busy.release()
+            lock.release()
             raise
         return True
 
-    def run_fast(self, f, tr: dict | None):
+    def run_fast(self, f, tr: dict | None, concurrent=False):
         """Akcja w tle i od razu „Już gaszę.” — mówimy, zanim mostek odpowie."""
         try:
             if tr is not None:
                 tr["brain_at"] = time.time()
-            self.cur_trace = tr
+            if not concurrent:
+                self.cur_trace = tr
 
             def act():
                 t0 = time.perf_counter()
@@ -1747,15 +1846,19 @@ class Assistant:
                             pc_tools.media(f.args["action"])
                         elif f.kind == "volume":
                             pc_tools.volume(**f.args)
-                    if (ct := getattr(self, "cur_trace", None)) is not None:
-                        ct.setdefault("action", (f.kind, time.time(), time.perf_counter() - t0))
+                    if tr is not None:
+                        tr.setdefault("action", (f.kind, time.time(), time.perf_counter() - t0))
                 except Exception as e:  # noqa: BLE001
                     log("💥", f"szybka komenda {f.what}: {e}")
                     events.bus.emit("error", msg=f"szybka komenda {f.what}: {e}")
 
             a = threading.Thread(target=act, daemon=True, name="fast-act")
             a.start()
-            self.say(f.say)
+            if concurrent:
+                # Oddzielny ślad i flaga przerwania. TTS nadal ma jeden kanał.
+                self.say_stream([f.say], audio=ReplyAudio(trace=tr))
+            else:
+                self.say(f.say)
             a.join(timeout=5)
             self.store.add(f.say, who="asystent")   # mózg zobaczy w transkrypcji, że to już zrobione
             if tr is not None:
@@ -1764,8 +1867,11 @@ class Assistant:
                 except Exception as e:  # noqa: BLE001
                     log("⚠️", f"pomiar opóźnień: {type(e).__name__}: {e}")
         finally:
-            self.cur_trace = None
-            self.busy.release()
+            if concurrent:
+                self.parallel_fast.release()
+            else:
+                self.cur_trace = None
+                self.busy.release()
 
     def ask_situation(self, text: str):
         """„Co teraz robisz?” z okna: mózg odpowiada samym tagiem [SYTUACJA …] (nic nie mówi na głos)."""
@@ -2495,7 +2601,7 @@ class Assistant:
             (DATA / f).unlink(missing_ok=True)
         sess = self._new_session(kind, model, "medium", False)
         sess.extra_system = brain.OPERATOR_PROMPT
-        recent = self.store.recent_text(brain.RECENT_CHARS)
+        recent = Transcript.fmt(self.store.recent_messages(brain.RECENT_MESSAGES))
         prompt = (f"Teraz jest {datetime.now():%A %d.%m.%Y %H:%M}.\n\nOstatnia część rozmowy:\n{recent}\n\n"
                   f"ZADANIE DO WYKONANIA NA PULPICIE: {task}\nZacznij od look_at_screen(what=\"screen\").")
         self.operating = True
@@ -2609,54 +2715,74 @@ class Assistant:
             log("💥", f"Strażnicy: {type(e).__name__}: {e}")
 
     def _orders_loop(self):
-        """Co 15 s dodaj najwyżej jedno zaległe zlecenie do kolejki wspólnej sesji."""
+        """Raporty wykonuj kolejno w tym wątku, bez zajmowania kolejki rozmowy."""
         while True:
             time.sleep(15)
-            if self.order_pending.is_set():
-                continue
             try:
                 now = time.time()
                 for o in standing.load_orders():
                     if o.get("enabled", True) and o["next_t"] <= now:
-                        self.order_pending.set()
-                        self.turns.put((1, next(self.turn_sequence), o))
+                        self.run_order(o)
                         break
             except Exception as e:  # noqa: BLE001
                 log("💥", f"Stałe zlecenia: {e}")
 
     def run_order(self, o: dict):
         if o not in standing.load_orders():
-            return  # w kolejce zlecenie mogło zostać zmienione, wyłączone lub usunięte
+            return  # użytkownik mógł zmienić lub usunąć zlecenie
         now = time.time()
         erased_at = self.transcript_erased_at
-        lines = [l for l in self.store.since(24 * 3600) if l.t > o["last_t"]]
+        lines = self.store.since(24 * 3600, after=o["last_t"])
         if not any(l.who not in ("asystent", Transcript.SOUND) for l in lines):
             standing.finish_order(o, next_t=now + o["every_min"] * 60)
             return
         upto = lines[-1].t
         try:
             t0 = time.perf_counter()
-            session = self.session
-            engine, model = session.kind, session.model
+            main = self.session
+            engine, model = main.kind, main.model
             sit = self.situations.get()
             columns = standing.order_columns(o)
             prompt = standing.order_prompt(o, Transcript.fmt(lines), columns, sit.describe() if sit else None)
-            result = session.ask_stream(prompt, lambda _: None)
-            if erased_at != self.transcript_erased_at:
+            # Osobny proces na przebieg: raport nie dziedziczy rozmowy ani wyników innych zleceń.
+            session = self._new_session(engine, model, main.effort, main.thinking)
+
+            def order_event(kind, data):
+                if kind in ("tool_call", "tool_result"):
+                    events.bus.emit("order_tool", order_id=o["id"], event=kind, tool=data.get("tool"))
+
+            session.on_event = order_event
+            cancel = threading.Event()
+            with self.store.lock:
+                if erased_at != self.transcript_erased_at:
+                    return
+                self.order_active = session, cancel
+            try:
+                result = session.ask_stream(prompt, lambda _: None, cancelled=cancel)
+            finally:
+                with self.store.lock:
+                    self.order_active = None
+                session.stop()
+            if cancel.is_set():
                 return
             if result["is_error"]:
                 raise RuntimeError(f"Tura zlecenia: {result['subtype']}")
             raw = result["text"]
             columns, rows = standing.order_output(o, raw, columns)
             layout = {"columns": columns} if columns and rows else {}
-            if not standing.finish_order(o, last_t=upto, next_t=now + o["every_min"] * 60,
-                                         runs=o.get("runs", 0) + 1, rows=o.get("rows", 0) + len(rows), **layout):
-                return
-            events.bus.emit("standing_order", id=o["id"], name=o["name"], engine=engine, model=model, prompt=prompt, reply=raw,
-                            rows=len(rows), secs=round(time.perf_counter() - t0, 2))
-            log("📋", f"Zlecenie „{o['name']}”: {len(lines)} linii → {len(rows)} wpisów [{model}, {time.perf_counter() - t0:.1f} s]")
-            self.writer.put(o["file"], columns, rows, notify=o.get("notify", True))
+            with self.store.lock:
+                if erased_at != self.transcript_erased_at:
+                    return
+                if not standing.finish_order(o, last_t=upto, next_t=now + o["every_min"] * 60,
+                                             runs=o.get("runs", 0) + 1, rows=o.get("rows", 0) + len(rows), **layout):
+                    return
+                events.bus.emit("standing_order", id=o["id"], name=o["name"], engine=engine, model=model, prompt=prompt, reply=raw,
+                                rows=len(rows), secs=round(time.perf_counter() - t0, 2))
+                log("📋", f"Zlecenie „{o['name']}”: {len(lines)} linii → {len(rows)} wpisów [{model}, {time.perf_counter() - t0:.1f} s]")
+                self.writer.put(o["file"], columns, rows, notify=o.get("notify", True))
         except Exception as e:  # noqa: BLE001 — znacznik zostaje, ten sam kawałek pójdzie za minutę
+            if erased_at != self.transcript_erased_at:
+                return
             log("💥", f"Zlecenie „{o['name']}”: {type(e).__name__}: {str(e)[:200]}")
             standing.finish_order(o, next_t=now + 60)
 
@@ -2791,6 +2917,18 @@ class Assistant:
         self.set_brain(s.kind, s.model, getattr(s, "effort", None), s.thinking)
 
     def on_brain_event(self, kind: str, data: dict):
+        if kind in ("tool_call", "tool_result"):
+            with self.generation_lock:
+                if audio := self.generating_audio:
+                    if kind == "tool_call":
+                        safe = data.get("tool") in ("Read", "Grep", "Glob", "WebSearch", "WebFetch",
+                                                     "mcp__pc__search_memory", "mcp__pc__find_files")
+                        audio.reading = safe and (not audio.pending_tools or audio.reading)
+                        audio.pending_tools += 1
+                    else:
+                        audio.pending_tools = max(0, audio.pending_tools - 1)
+                        if not audio.pending_tools:
+                            audio.reading = False
         if kind == "mcp_status":
             if data == self.mcp_status:   # Claude zgłasza stan przy każdej turze — logujemy tylko zmiany
                 return
