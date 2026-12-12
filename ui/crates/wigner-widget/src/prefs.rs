@@ -47,6 +47,7 @@ pub struct Prefs {
     pub pos: Option<[f32; 2]>,
     pub layer: Layer,
     pub visible: bool,
+    /// Zachowujemy klucz starszych ustawień. Teraz reaguje na potwierdzenie, nie sam dźwięk.
     pub show_on_speech: bool,
     /// Zablokowana pozycja: chmury nie da się przeciągnąć i nigdy nie łapie myszy.
     /// Odblokowana: chwytasz za chmurę i przeciągasz; poza chmurą kliki lecą do pulpitu.
@@ -95,10 +96,18 @@ impl Default for Prefs {
 
 impl Prefs {
     pub fn current_layer(&self, model: &wigner_proto::AssistantModel) -> Layer {
+        self.layer_at(model, wigner_proto::now_unix())
+    }
+
+    fn layer_at(&self, model: &wigner_proto::AssistantModel, now: f64) -> Layer {
+        let engaged = if self.show_on_speech {
+            model.addressed_at.is_some_and(|at| model.thinking || (0.0..2.0).contains(&(now - at)))
+        } else {
+            model.thinking
+        };
         let active = self.visible && model.connected.is_some()
-            && (model.thinking || model.speaking || (self.subtitles && model.subtitle(wigner_proto::now_unix()).is_some())
-                || model.recent_transcript_erase(wigner_proto::now_unix()).is_some()
-                || (self.show_on_speech && model.vad));
+            && (engaged || model.speaking || (self.subtitles && model.subtitle(now).is_some())
+                || model.recent_transcript_erase(now).is_some());
         self.layer.effective(active)
     }
 
@@ -134,7 +143,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn active_mode_shows_thinking_and_replies_with_optional_user_speech() {
+    fn active_mode_never_raises_for_unclassified_speech() {
         let mut prefs: Prefs = serde_json::from_str(r#"{"layer":"active"}"#).unwrap();
         let mut model = wigner_proto::AssistantModel::default();
         model.connected = Some("127.0.0.1:47800".parse().unwrap());
@@ -149,7 +158,7 @@ mod tests {
                 (vad, asr, gate, thinking, speaking);
             for speech in [false, true] {
                 prefs.show_on_speech = speech;
-                let expected = if thinking || speaking || (vad && speech) { Layer::Top } else { Layer::Desktop };
+                let expected = if (thinking && !speech) || speaking { Layer::Top } else { Layer::Desktop };
                 assert_eq!(prefs.current_layer(&model), expected);
             }
         }
@@ -160,5 +169,25 @@ mod tests {
         assert_eq!(prefs.current_layer(&model), Layer::Desktop);
         prefs.visible = false;
         assert_eq!(prefs.current_layer(&model), Layer::Desktop);
+    }
+
+    #[test]
+    fn directed_mode_waits_for_live_verdict_and_holds_during_reply() {
+        let prefs: Prefs = serde_json::from_str(r#"{"layer":"active","show_on_speech":true}"#).unwrap();
+        let mut model = wigner_proto::AssistantModel::default();
+        model.connected = Some("127.0.0.1:47800".parse().unwrap());
+        let event = |s| wigner_proto::Event::parse(s).unwrap();
+        model.apply_event(event(r#"{"t":1,"type":"gate","text":"hej","directed":true,"p":1,"ms":0,"replay":true}"#));
+        assert_eq!(prefs.layer_at(&model, 1.1), Layer::Desktop);
+        model.apply_event(event(r#"{"t":2,"type":"gate","text":"pralka","directed":false,"p":0.1,"ms":400}"#));
+        model.apply_event(event(r#"{"t":2,"type":"brain_start"}"#));
+        assert_eq!(prefs.layer_at(&model, 2.1), Layer::Desktop);
+        model.thinking = false;
+        model.apply_event(event(r#"{"t":3,"type":"gate","text":"Wigner","directed":true,"p":1,"ms":0}"#));
+        assert_eq!(prefs.layer_at(&model, 3.1), Layer::Top);
+        assert_eq!(prefs.layer_at(&model, 5.1), Layer::Desktop);
+        model.apply_event(event(r#"{"t":6,"type":"gate","text":"pytanie","directed":true,"p":0.4,"ms":250}"#));
+        model.apply_event(event(r#"{"t":6,"type":"brain_start"}"#));
+        assert_eq!(prefs.layer_at(&model, 12.0), Layer::Top);
     }
 }

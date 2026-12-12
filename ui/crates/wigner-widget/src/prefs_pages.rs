@@ -1937,8 +1937,8 @@ impl State {
                 Layer::Active => 2,
                 Layer::Top => 3,
             };
-            if let Some(i) = kit::segments(ui, "layer", &[("layers", "nigdy"), ("bulb", "gdy myśli"), ("wave", "gdy słyszy"), ("pin", "zawsze")], cur,
-                &["chmura zawsze pod oknami", "od chwili, gdy zaczyna myśleć, do końca odpowiedzi", "już gdy usłyszy Twój głos", "zawsze nad oknami"])
+            if let Some(i) = kit::segments(ui, "layer", &[("layers", "nigdy"), ("bulb", "gdy myśli"), ("wave", "gdy do niego"), ("pin", "zawsze")], cur,
+                &["chmura zawsze pod oknami", "od chwili, gdy zaczyna myśleć, do końca odpowiedzi", "gdy Wigner rozpozna, że mówisz do niego, także bez imienia", "zawsze nad oknami"])
             {
                 match i {
                     0 => self.prefs.layer = Layer::Desktop,

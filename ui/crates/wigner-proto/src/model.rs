@@ -200,6 +200,8 @@ pub struct AssistantModel {
     pending_wav: Option<String>,
     pending_speaker_line: Option<usize>,
     pub last_gate: Option<(String, GateInfo)>,
+    /// Potwierdzenie na żywo, że wypowiedź trafiła do asystenta.
+    pub addressed_at: Option<f64>,
     pub spans: VecDeque<Span>,
     pub timers: Vec<Timer>,
     /// Przypomnienia i minutniki (trwałe, z pliku asystenta). Gdy przyszła ta lista, `timers` jest zbędne.
@@ -334,6 +336,7 @@ impl AssistantModel {
                 self.vad = false;
                 self.asr_busy = false;
                 self.gate_busy = false;
+                self.addressed_at = None;
                 self.thinking = false;
                 self.speaking = false;
                 self.speaking_text = None;
@@ -376,6 +379,14 @@ impl AssistantModel {
         self.last_event_at = Some(t);
         if !e.replay {
             push_capped(&mut self.rate_window, now_unix(), 4096);
+            match &e.kind {
+                EventKind::Gate { directed: true, .. } | EventKind::Fast { .. } => self.addressed_at = Some(t),
+                EventKind::ChatLine(item) if item.kind == "typed" => self.addressed_at = Some(t),
+                // Po odrzuceniu bramka czasem jeszcze prosi model o ocenę słabej transkrypcji.
+                EventKind::Gate { directed: false, .. } if !self.thinking => self.addressed_at = None,
+                EventKind::TranscriptErased { .. } => self.addressed_at = None,
+                _ => {}
+            }
         }
         match &e.kind {
             EventKind::Hello { pid, version, config, state } => {

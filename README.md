@@ -248,7 +248,7 @@ Bez ramki, bez paska zadań, z **prawdziwą przezroczystością** (DX12 + Direct
 | | |
 |---|---|
 | Czat (`Ctrl+Alt+Space`) | wysuwa [czat z historią](#-czat-i-historia-pisz-zamiast-mówić) obok chmury |
-| ⚙ Preferencje… | na wierzchu (nigdy / **gdy myśli i mówi** / zawsze), wielkość na pulpicie, liczba cząsteczek, jasność, iskry, smugi, obrót, napisy, „wróć do rogu”, **imię asystenta, mikrofon** |
+| ⚙ Preferencje… | na wierzchu (nigdy / gdy myśli / gdy do niego / zawsze), wielkość na pulpicie, liczba cząsteczek, jasność, iskry, smugi, obrót, napisy, „wróć do rogu”, **imię asystenta, mikrofon** |
 | Pokaż chmurę | chowa chmurę bez zamykania |
 | Zablokuj pozycję | odznaczone: chmurę da się chwycić i przeciągnąć, gdzie chcesz; zaznaczone: klik w kulę tylko otwiera czat |
 | Okno debug | odpala `wigner-debug.exe` obok |
@@ -325,12 +325,13 @@ Zamiast jednej długiej ściany jest **pasek nawigacji po lewej**: na górze ży
 | **Teraz** | chwilowy kontekst: „Co teraz robisz?”, karta sytuacji, szybkie akcje do edycji ([niżej](#-sytuacja-wigner-sam-ustawia-sobie-kontekst-np-prowadzę-prezentację)) |
 | **Przypomnienia** | kolorowa godzina (bursztyn = minutnik, cyjan = cykliczne, fiolet = jednorazowe), × po najechaniu i wiersz dodawania z palca: godzina, treść, ↻ powtarzanie, „+” albo Enter |
 | **Integracje** | lista z kropkami stanu + galeria gotowców (Hue, Home Assistant, Pamięć, Pliki, własny MCP) |
-| **Wygląd** | podgląd stanów w kuli (pokaz · czeka · słucha · myśli · mówi · na żywo), suwaki, 7 stylów, **na wierzchu: nigdy · gdy myśli i mówi · zawsze**, płynność, widoczna / napisy / przypięta |
+| **Wygląd** | podgląd stanów w kuli (pokaz · czeka · słucha · myśli · mówi · na żywo), suwaki, 7 stylów, **na wierzchu: nigdy · gdy myśli · gdy do niego · zawsze**, płynność, widoczna / napisy / przypięta |
 | **System** | aktualizacje i diagnostyka (czasy etapów z rozkładem opóźnień) |
 
 - **Podgląd stanów:** domyślnie leci pokaz, czyli kula w pasku sama przechodzi przez wszystkie stany, z tymi samymi „kopnięciami” co na żywo i udawanym głosem. Widać, jak styl wygląda, kiedy asystent myśli albo mówi, zanim się go wybierze. Podgląd ma własnego reżysera i chmury na pulpicie nie rusza.
 
   <img src="docs/preview-states.png" alt="Podgląd w preferencjach: Knight Rider czeka, słucha, myśli, mówi (głos KITT-a)" width="100%">
+- **Gdy do niego** — chmura wyskakuje po rozpoznaniu imienia, przyjęciu komendy lub pozytywnym werdykcie bramki. Potwierdzenie trwa 2 s, a podczas myślenia i odpowiedzi chmura zostaje na wierzchu. Ta opcja zastępuje „gdy słyszy”.
 - **Gdy myśli i odpowiada** — chmura wyskakuje nad okna również podczas odpowiedzi bez głosu. Przy włączonych napisach ostatni tekst wygasa przez 2,5 s.
 - **Odgłosy otoczenia** — lokalny YAMNet rozpoznaje m.in. kichnięcia, beknięcia, śmiech, klaskanie i miauczenie również poza rozmową. Trafiają do transkryptu na 365 dni i do okna debug. Podczas rozmowy Wigner widzi np. `OTOCZENIE: [kichnięcie]` i może powiedzieć „na zdrowie”. Sam odgłos nie wywołuje odpowiedzi ani komendy. Przy pierwszym uruchomieniu model pobiera się w tle.
 - **Płynnie i oszczędnie:** płynność 30 · 60 · 120 · 240 FPS (domyślnie 60). Wiadomości z asystenta nie dokładają klatek ponad limit. Panel preferencji to osobny, odroczony viewport z własnym rytmem (podgląd ok. 30 FPS, niezależnie od chmury na pulpicie). Zasłonięta albo ukryta chmura nic nie rysuje i budzi się 2×/s. Ikonę w trayu i kolejność okien ruszamy tylko przy zmianie, bo `Shell_NotifyIcon` w każdej klatce zjadał ponad połowę CPU. Na RTX 2070 widoczna chmura to ok. 0,18% rdzenia na 1 FPS (60 FPS ≈ 11%), zasłonięta 0% GPU. Profil: `WIGNER_PROF=1`, a z `--features prof` dochodzi top 25 scope'ów egui/eframe/wgpu.
