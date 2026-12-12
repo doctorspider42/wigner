@@ -1578,7 +1578,6 @@ class Assistant:
     def answer_streaming(self, rounds: int, session=None, prompt: str | None = None, turn=None):
         """Claude pisze -> ReplyStream tnie na zdania -> kolejka -> mowa. Pierwsze zdanie leci
         do syntezy, zanim Claude skończy pisać resztę. `session`/`prompt` — np. operator pulpitu."""
-        events.bus.emit("brain_start", round=rounds)
         erased_at = self.transcript_erased_at
         self.t_brain = time.perf_counter()
         # ślad opóźnień tylko dla odpowiedzi na wypowiedź (nie operator / przypomnienie / runda 2)
@@ -1609,7 +1608,11 @@ class Assistant:
             audio.script.append(sentence)
             audio.sentences.put(sentence)
 
-        stream = brain.ReplyStream(on_sentence=on_sentence, on_tag=self.handle_tag)
+        def on_tag(tag):
+            if not audio.stopped.is_set():
+                self.handle_tag(tag)
+
+        stream = brain.ReplyStream(on_sentence=on_sentence, on_tag=on_tag)
         reply_t = audio.chat_t
         with self.generation_lock:
             if erased_at != self.transcript_erased_at:
@@ -1619,17 +1622,19 @@ class Assistant:
             self.generating_audio = audio
             self.active_session = session or self.session
             self.interrupted = None
+        events.bus.emit("brain_start", round=rounds)
         self.audio_replies.put(audio)
 
         def on_text(chunk):
-            if erased_at == self.transcript_erased_at:
+            if erased_at == self.transcript_erased_at and not audio.stopped.is_set():
                 stream.feed(chunk)
 
         try:
             info: dict
             try:
                 sess = session or self.session
-                info = sess.ask_stream(prompt, on_text, image_jpeg=turn.image_jpeg if turn else None)
+                info = sess.ask_stream(prompt, on_text, image_jpeg=turn.image_jpeg if turn else None,
+                                       cancelled=audio.stopped)
                 info["mode"] = "sesja"
                 if info["is_error"] and not stream.spoken and not self.interrupted:
                     raise RuntimeError(f"Claude zwrócił błąd ({info['subtype']}): {info['text'][:200]}")
@@ -1641,7 +1646,7 @@ class Assistant:
                 else:   # zapas: stary, jednorazowy claude -p
                     dbg: dict = {}
                     try:
-                        reply, dt = brain.ask(self.store, DATA, debug=dbg)
+                        reply, dt = brain.ask(self.store, DATA, debug=dbg, cancelled=audio.stopped)
                     except Exception as e2:
                         reply, dt, dbg = "", 0.0, {"error": repr(e2)}
                     stream.feed(reply)
@@ -2010,7 +2015,7 @@ class Assistant:
         barge = not self.args.no_barge_in
         with self.tts_lock:
             with self.generation_lock:
-                if audio is not None and audio.chat_t <= self.transcript_erased_at:
+                if audio is not None and (audio.stopped.is_set() or audio.chat_t <= self.transcript_erased_at):
                     return
                 self.stop_speaking = audio.stopped if audio else threading.Event()
                 self.playing_audio = audio
@@ -2181,6 +2186,23 @@ class Assistant:
                 continue
             self.queue_barge_review(sampled, audio, heard, spoken, False, played, previous)
             previous = heard
+
+    def chat_interrupt(self):
+        """Czat zatrzymuje też generowanie, nawet gdy głośnik czyta jeszcze poprzednią turę."""
+        why = "Przerwij w czacie"
+        with self.generation_lock:
+            # Podczas czytania bieżącej tury oba pola wskazują ten sam Event.
+            audio = self.generating_audio
+            cancel_turn = audio is not None and not audio.stopped.is_set()
+            self.stop_speaking.set()
+            self.operator_task = None
+            self.interrupted = why
+            if cancel_turn:
+                audio.stopped.set()
+                audio.sentences.put(None)  # obudź odtwarzacz czekający na pierwsze zdanie
+                self.active_session.interrupt()
+            played = " ".join(self.played)
+        events.bus.emit("interrupted", why=why, played=played)
 
     def interrupt(self, why: str, *, expected_played=None, typed=False) -> bool:
         """Natychmiast: cisza w głośniku, porzucamy resztę zdań, przerywamy Claude'a."""
@@ -3213,6 +3235,8 @@ class Assistant:
             self.audio_q.put(ListeningSwitch(enabled))
         elif c == "chat_send":
             self.chat_text(str(cmd.get("text", "")), cmd.get("image_jpeg"))
+        elif c == "chat_interrupt":
+            self.chat_interrupt()
         elif c == "chat_history":
             self.emit_chat_history(cmd.get("before"), cmd.get("limit") or 150, bool(cmd.get("all")))
         elif c == "set_voice_replies":

@@ -762,11 +762,24 @@ impl State {
         let row_height = (edit_height + margin.y).max(34.0);
         let has_preview = self.chat.dictating || self.chat.attachment.is_some() || self.chat.image_error.is_some() || self.chat.image_job.is_some();
         let preview_h = if has_preview { 32.0 + spacing.y } else { 0.0 };
-        let body_h = (ui.available_height() - preview_h - row_height - 10.0 - 2.0 * spacing.y).max(1.0);
+        let can_interrupt = self.model.speaking || self.model.thinking || self.model.operating;
+        let stop_h = if can_interrupt { 28.0 + spacing.y } else { 0.0 };
+        let body_h = (ui.available_height() - preview_h - stop_h - row_height - 10.0 - 2.0 * spacing.y).max(1.0);
         ui.allocate_ui(vec2(ui.available_width(), body_h), |ui| {
             ui.set_min_height(body_h);
             self.chat_talk(ui);
         });
+
+        if can_interrupt {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
+                let stop = egui::Button::new(egui::RichText::new("■  Przerwij").color(look::RED))
+                    .fill(look::RED.gamma_multiply(0.12))
+                    .min_size(vec2(102.0, 28.0));
+                if ui.add(stop).on_hover_text("Utnij mowę i zatrzymaj bieżące zadanie").clicked() {
+                    self.send(Command::ChatInterrupt, "przerwij");
+                }
+            });
+        }
 
         // ---- pole wpisywania
         let r = ui.available_rect_before_wrap();

@@ -546,7 +546,8 @@ class Session:
         threading.Thread(target=run, daemon=True, name="claude-warm").start()
 
     # --- jedna tura
-    def ask_stream(self, prompt: str, on_text: Callable[[str], None], *, image_jpeg: str | None = None) -> dict:
+    def ask_stream(self, prompt: str, on_text: Callable[[str], None], *, image_jpeg: str | None = None,
+                   cancelled: threading.Event | None = None) -> dict:
         """Wysyła prompt, woła on_text(kawałek) dla każdego fragmentu tekstu. Zwraca podsumowanie tury."""
         with self.lock:
             if why := self._needs_restart():
@@ -555,9 +556,13 @@ class Session:
             t0 = time.perf_counter()
             content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image_jpeg}},
                        {"type": "text", "text": prompt}] if image_jpeg else prompt
+            if cancelled is not None and cancelled.is_set():
+                return {"text": "", "is_error": False}
             self.proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}},
                                              ensure_ascii=False) + "\n")
             self.proc.stdin.flush()
+            if cancelled is not None and cancelled.is_set():
+                self.interrupt()
             text, first, result, tools = "", None, None, []
             tool_input: dict = {}
             deadline = time.monotonic() + TURN_TIMEOUT_S
@@ -831,7 +836,8 @@ class CodexSession:
             pass
 
     # --- jedna tura
-    def ask_stream(self, prompt: str, on_text: Callable[[str], None], *, image_jpeg: str | None = None) -> dict:
+    def ask_stream(self, prompt: str, on_text: Callable[[str], None], *, image_jpeg: str | None = None,
+                   cancelled: threading.Event | None = None) -> dict:
         with self.lock:
             if why := self._needs_restart():
                 self.start(why)
@@ -840,9 +846,13 @@ class CodexSession:
             inputs = [{"type": "text", "text": prompt}]
             if image_jpeg:
                 inputs.append({"type": "image", "url": "data:image/jpeg;base64," + image_jpeg})
+            if cancelled is not None and cancelled.is_set():
+                return {"text": "", "is_error": False}
             res = self._request("turn/start", {"threadId": self.thread_id, "effort": self.reasoning_effort,
                                                "input": inputs})
             self.turn_id = (res.get("turn") or {}).get("id")
+            if cancelled is not None and cancelled.is_set():
+                self.interrupt()
             text, first, status, tools, err = "", None, None, [], None
             deadline = time.monotonic() + TURN_TIMEOUT_S
             while True:
@@ -1011,17 +1021,32 @@ class ReplyStream:
 
 
 # ---------------------------------------------------------------- stary tryb (zapas)
-def ask(store: Transcript, data_dir: Path, debug: dict | None = None) -> tuple[str, float]:
+def ask(store: Transcript, data_dir: Path, debug: dict | None = None,
+        cancelled: threading.Event | None = None) -> tuple[str, float]:
     """Osobny `claude -p` na pytanie. `debug` dostaje prompt, kod wyjścia, stderr i odpowiedź."""
     prompt = build_prompt(store, data_dir)
     exe = shutil.which("claude") or "claude"
     t0 = time.perf_counter()
-    r = subprocess.run(
+    with subprocess.Popen(
         [exe, "-p", prompt, "--model", MODEL, "--append-system-prompt", _system(data_dir), *claude_flags(data_dir),
          "--output-format", "text"],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=90,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
         cwd=str(data_dir), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=_claude_env(),
-    )
+    ) as proc:
+        while True:
+            if cancelled is not None and cancelled.is_set():
+                proc.kill()
+                proc.communicate()
+                return "", time.perf_counter() - t0
+            try:
+                stdout, stderr = proc.communicate(timeout=0.1 if cancelled is not None else 90)
+                break
+            except subprocess.TimeoutExpired:
+                if time.perf_counter() - t0 >= 90:
+                    proc.kill()
+                    proc.communicate()
+                    raise subprocess.TimeoutExpired(proc.args, 90)
+        r = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
     dt = time.perf_counter() - t0
     out = (r.stdout or "").strip()
     if debug is not None:

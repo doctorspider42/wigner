@@ -376,6 +376,7 @@ pub enum Command {
     Shutdown,
     /// Wiadomość wpisana w czacie (bez bramki, jak „Wigner, …”).
     ChatSend { text: String, #[serde(default, skip_serializing_if = "Option::is_none")] image_jpeg: Option<String> },
+    ChatInterrupt,
     SetChatMic { armed: bool },
     SetListening { enabled: bool },
     SetTranscriptPrivacy { enabled: bool, word: String, seconds: u32 },
