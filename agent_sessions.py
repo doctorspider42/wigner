@@ -467,12 +467,30 @@ def _desktop_codex(cwd, project_id, title, message, **options):
 
 
 def _desktop_claude(cwd, message, **options):
-    from claude_desktop import Composer, _text
-    editor = Composer(cwd)
+    editor = None
+    try:
+        from claude_desktop import Composer
+        editor = Composer(cwd)
+        return _start_claude_form(editor, cwd, message, options)
+    except Exception as exc:
+        # Bez ścieżki projektu, treści szkicu ani komunikatu mogącego ją zawierać.
+        cause = exc.__cause__ or exc
+        try:
+            _save(STATE / "last_claude_ui_error.json", dict(
+                time=time.time(), stage=editor.stage if editor else "init",
+                error=type(cause).__name__, hresult=getattr(cause, "hresult", None)))
+        except OSError:
+            pass
+        raise
+
+
+def _start_claude_form(editor, cwd, message, options):
+    from claude_desktop import _text
     before = {s["sessionId"] for s in _live() if not s.get("spare")}
     _open_claude(None, cwd)
     hwnd = editor.fill(message, **options)
     editor.send(hwnd, message)
+    editor.stage = "history"
     # Nowa sesja Desktop ma dwa różne ID. Narzędzia historii potrzebują sessionId,
     # a adres otwartego okna daje hostSessionId. Sprawdź również folder i treść.
     host_id = None
@@ -501,7 +519,7 @@ def _desktop_claude(cwd, message, **options):
             return dict(session_id=row["sessionId"], desktop_id=row.get("hostSessionId"),
                         title=row.get("name"), automatic_title=True, status="started",
                         **(editor.selected if options else {}))
-    raise RuntimeError("Wysłano do okna Claude, ale nie potwierdzono ID. Sprawdź agent_list. Nie powtarzaj zadania.")
+    raise RuntimeError("Nie udało się potwierdzić wysyłki do Claude. Sprawdź agent_list i szkic. Nie powtarzaj zadania.")
 
 
 def _run_claude(args, ready, stop):

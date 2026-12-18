@@ -925,7 +925,11 @@ automatycznie próśb o dodatkowe uprawnienia.
 
 **Claude Desktop, zakładka Code.** Wigner otwiera nową rozmowę przez `claude --desktop`
 i korzysta z Windows UI Automation. Wymaga angielskich etykiet w aplikacji, trybu Local
-i pustego formularza w wybranym folderze. Zostaw okno na pierwszym planie na czas wysyłki.
+i pustego formularza w wybranym folderze. Przy otwieraniu pozwól aplikacji przejąć
+fokus. Po rozpoznaniu formularza Wigner śledzi to samo okno także w tle. Sprawdza
+treść przed wysyłką i nie powtarza kliknięcia po błędzie. Przy problemach sprawdź
+szkic i historię. Etap ostatniej awarii i dostępny kod COM znajdziesz w
+`data/agent_sessions/last_claude_ui_error.json`, bez treści rozmowy.
 Jeżeli Claude pyta o zaufanie do folderu, decyzja należy do Ciebie. Wigner nie potwierdza
 takich okien. Tytuł ustala Desktop. Wigner wybiera Fable, Opus, Sonnet lub Haiku z głównego
 menu formularza i sprawdza etykietę przed wysyłką. Poziomy to `low`, `medium`, `high`,

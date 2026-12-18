@@ -157,12 +157,67 @@ class AgentSessionsTest(unittest.TestCase):
         editor = Composer.__new__(Composer)
         value = Mock(CurrentValue="własny szkic")
         editor.inspect = Mock(return_value=(123, Mock(), value))
-        editor._try_inspect = editor.inspect
-        with self.assertRaises(ValueError):
+        with patch("time.monotonic", side_effect=[0, 0, 0, 3]), self.assertRaises(ValueError):
             editor.fill("test")
         value.SetValue.assert_not_called()
         with self.assertRaisesRegex(RuntimeError, "zmieniło"):
             editor.send(234, "test")
+
+    @patch("time.sleep")
+    def test_claude_stale_documents_and_delayed_empty_form(self, sleep):
+        editor = Composer.__new__(Composer)
+        old = Mock(CurrentValue="poprzednia sesja")
+        new = Mock(CurrentValue="")
+        view = (123, Mock(), new)
+        editor.inspect = Mock(side_effect=[ValueError("NULL COM pointer access"),
+                                           (123, Mock(), old), view, None, view, view])
+        self.assertEqual(editor.fill("test"), 123)
+        old.SetValue.assert_not_called()
+        new.SetValue.assert_called_once_with("test")
+
+    @patch("time.sleep")
+    def test_claude_retries_reads_but_never_repeats_a_write_or_click(self, sleep):
+        editor = Composer.__new__(Composer)
+        editor.selected = {}
+        value = Mock(CurrentValue="")
+        def delayed_write(text):
+            value.CurrentValue = text
+            raise ValueError("NULL COM pointer access")
+        value.SetValue.side_effect = delayed_write
+        view = (123, Mock(), value)
+        editor.inspect = Mock(side_effect=[view, view, None, ValueError("NULL COM pointer access"), view])
+        editor._named = Mock(return_value=Mock(CurrentIsEnabled=True, CurrentIsOffscreen=False))
+        editor._action = Mock()
+        editor._action.return_value.Invoke.side_effect = ValueError("NULL COM pointer access")
+        hwnd = editor.fill("test")
+        editor.foreground = Mock(return_value=456)
+        editor.send(hwnd, "test")
+        value.SetValue.assert_called_once_with("test")
+        editor._action.return_value.Invoke.assert_called_once_with()
+
+    def test_claude_rejects_modified_draft_even_in_pinned_window(self):
+        editor = Composer.__new__(Composer)
+        editor._hwnd, editor.selected = 123, {}
+        editor.inspect = Mock(return_value=(123, Mock(), Mock(CurrentValue="inna treść")))
+        editor._named = Mock(return_value=Mock(CurrentIsEnabled=True, CurrentIsOffscreen=False))
+        editor._action = Mock()
+        with self.assertRaisesRegex(RuntimeError, "Treść"):
+            editor.send(123, "test")
+        editor._action.assert_not_called()
+
+    def test_claude_failure_diagnostic_has_no_prompt(self):
+        error = OSError("prywatny tekst")
+        error.hresult = -123
+        editor = Mock(stage="model")
+        editor.fill.side_effect = error
+        with patch("claude_desktop.Composer", return_value=editor), patch.object(agents, "_open_claude"), \
+                patch.object(agents, "_live", return_value=[]), self.assertRaises(OSError):
+            agents._desktop_claude(self.root, "prywatny tekst")
+        diagnostic = agents._load(agents.STATE / "last_claude_ui_error.json")
+        self.assertEqual(diagnostic["stage"], "model")
+        self.assertEqual(diagnostic["hresult"], -123)
+        self.assertNotIn("prywatny", str(diagnostic))
+        editor.send.assert_not_called()
 
     def test_handoff_waits_for_worker_and_checks_desktop(self):
         key = "claude-" + SID

@@ -38,7 +38,20 @@ def _text(value):
     return value.replace("\r\n", "\n").replace("\xa0", " ").strip()
 
 
+class _NotReady(RuntimeError):
+    """Kontrolka nie udostępnia jeszcze potrzebnego wzorca UI Automation."""
+
+
+def _transient(exc):
+    # comtypes przy pustym wskaźniku zgłasza ValueError, a nie COMError.
+    return (isinstance(exc, (_NotReady, psutil.Error)) or hasattr(exc, "hresult")
+            or isinstance(exc, ValueError) and str(exc) in ("NULL COM pointer access", "NULL pointer access"))
+
+
 class Composer:
+    _hwnd = None
+    stage = "open"
+
     def __init__(self, cwd):
         from comtypes.client import CreateObject, GetModule
         self.ui = GetModule("UIAutomationCore.dll")
@@ -56,32 +69,46 @@ class Composer:
         return self._find(root, self.ui.UIA_NamePropertyId, name)
 
     def _value(self, control):
-        return control.GetCurrentPattern(self.ui.UIA_ValuePatternId).QueryInterface(
-            self.ui.IUIAutomationValuePattern)
+        pattern = control.GetCurrentPattern(self.ui.UIA_ValuePatternId)
+        if not pattern:
+            raise _NotReady("Brak wartości kontrolki")
+        return pattern.QueryInterface(self.ui.IUIAutomationValuePattern)
 
     def _documents(self):
-        hwnd = self.foreground()
+        # Po znalezieniu formularza trzymaj się jego okna, nawet jeśli np.
+        # widżet przejmie fokus. Każdy odczyt ponownie sprawdza proces i URL.
+        hwnd = self._hwnd or self.foreground()
         if not hwnd:
             return
         window = self.client.ElementFromHandle(hwnd)
-        if psutil.Process(window.CurrentProcessId).name().lower() != "claude.exe":
+        if not window or psutil.Process(window.CurrentProcessId).name().lower() != "claude.exe":
             return
         ui = self.ui
         docs = window.FindAll(ui.TreeScope_Descendants, self.client.CreatePropertyCondition(
             ui.UIA_ControlTypePropertyId, ui.UIA_DocumentControlTypeId))
         for index in range(docs.Length):
             doc = docs.GetElement(index)
-            yield hwnd, doc, self._value(doc).CurrentValue.rstrip("/")
+            if not doc:
+                continue
+            try:
+                url = self._value(doc).CurrentValue
+            except Exception as exc:
+                # Zagnieżdżone podglądy i znikające dokumenty podczas nawigacji.
+                if not _transient(exc):
+                    raise
+                continue
+            if url:
+                yield hwnd, doc, url.rstrip("/")
 
     def session_id(self, hwnd):
-        from comtypes import COMError
         try:
             for handle, _, url in self._documents():
                 match = re.fullmatch(r"https://claude\.ai/epitaxy/(local_[a-f0-9-]{36})", url)
                 if handle == hwnd and match:
                     return match[1]
-        except (COMError, psutil.Error):
-            return None
+        except Exception as exc:
+            if not _transient(exc):
+                raise
 
     def inspect(self):
         for hwnd, doc, url in self._documents():
@@ -96,13 +123,6 @@ class Composer:
                 return hwnd, doc, self._value(prompt)
         return None
 
-    def _try_inspect(self):
-        from comtypes import COMError
-        try:
-            return self.inspect()
-        except (COMError, psutil.Error):
-            return None
-
     def _controls(self, root, kind):
         ui = self.ui
         items = root.FindAll(ui.TreeScope_Descendants, self.client.CreatePropertyCondition(
@@ -113,7 +133,7 @@ class Composer:
     def _picker(self, doc):
         local = self._named(doc, "Runs on: Local")
         if not local:
-            raise RuntimeError("Claude nie pokazuje lokalnego formularza.")
+            raise _NotReady("Claude nie pokazuje lokalnego formularza.")
         group = self.client.ControlViewWalker.GetParentElement(local)
         for button in self._controls(group, self.ui.UIA_ButtonControlTypeId):
             name = button.CurrentName or ""
@@ -123,7 +143,13 @@ class Composer:
                     if label.endswith(" " + caption):
                         return button, dict(model=label.removesuffix(" " + caption), effort=level)
                 return button, dict(model=label)
-        raise RuntimeError("Nie znalazłam wyboru modelu w Claude Code.")
+        raise _NotReady("Nie znalazłam wyboru modelu w Claude Code.")
+
+    def _action(self, control):
+        pattern = control.GetCurrentPattern(self.ui.UIA_InvokePatternId)
+        if not pattern:
+            raise _NotReady("Nieaktywny przycisk")
+        return pattern.QueryInterface(self.ui.IUIAutomationInvokePattern)
 
     def _invoke(self, control):
         ui = self.ui
@@ -131,8 +157,7 @@ class Composer:
         if expand:
             expand.QueryInterface(ui.IUIAutomationExpandCollapsePattern).Expand()
         else:
-            control.GetCurrentPattern(ui.UIA_InvokePatternId).QueryInterface(
-                ui.IUIAutomationInvokePattern).Invoke()
+            self._action(control).Invoke()
 
     def _choose(self, hwnd, doc, menu_name, kind, matches, description):
         for _ in range(15):
@@ -140,7 +165,7 @@ class Composer:
                      if menu.CurrentName == menu_name
                      for item in self._controls(menu, kind) if matches(item.CurrentName or "")
                      and not item.CurrentIsOffscreen and item.CurrentIsEnabled]
-            if len(items) == 1 and hwnd == self.foreground():
+            if len(items) == 1 and hwnd == self._hwnd:
                 self._invoke(items[0])
                 return
             time.sleep(.1)
@@ -160,7 +185,7 @@ class Composer:
                 satisfied = lambda choice: choice.get("effort") == effort
             if satisfied(selected):
                 continue
-            if hwnd != self.foreground():
+            if hwnd != self._hwnd:
                 raise RuntimeError("Okno Claude się zmieniło.")
             menu_name = button.CurrentName
             self._invoke(button)
@@ -182,39 +207,87 @@ class Composer:
         self.selected = selected
 
     def fill(self, message, model="", effort=""):
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 20
+        draft_since = None
+        last = None
         while time.monotonic() < deadline:
-            view = self._try_inspect()
-            if view:
+            self.stage = "form"
+            try:
+                view = self.inspect()
+                if not view:
+                    time.sleep(.25)
+                    continue
                 hwnd, doc, value = view
+                if self._hwnd and hwnd != self._hwnd:
+                    raise RuntimeError("Okno Claude się zmieniło.")
+                self._hwnd = hwnd
+                # Po przejściu na /epitaxy UIA może przez chwilę zwracać treść
+                # poprzedniej rozmowy. Nigdy nie czyść jej w imieniu użytkownika.
                 if _text(value.CurrentValue):
-                    raise ValueError("Szkic Claude nie jest pusty. Nie nadpisuję go.")
+                    if draft_since is None:
+                        draft_since = time.monotonic()
+                    if time.monotonic() - draft_since >= 2:
+                        raise ValueError("Szkic Claude nie jest pusty. Nie nadpisuję go.")
+                    time.sleep(.25)
+                    continue
                 if model or effort:
+                    self.stage = "model"
                     self._configure(hwnd, doc, model, effort)
-                    view = self.inspect()
-                    if not view or view[0] != hwnd or _text(view[2].CurrentValue):
-                        raise RuntimeError("Formularz Claude zmienił się podczas wybierania modelu.")
-                    value = view[2]
-                if hwnd == self.foreground():
-                    value.SetValue(message)
-                    return hwnd
-            time.sleep(.25)
-        raise RuntimeError("Nie znalazłam pustego formularza Code w wybranym folderze. Sprawdź okno Claude.")
+                # Przy zmianie folderu Desktop przez chwilę pokazuje stary edytor.
+                self.stage = "draft"
+                time.sleep(.2)
+                view = self.inspect()
+                if not view:
+                    raise _NotReady("Trwa ładowanie formularza")
+                if view[0] != hwnd or _text(view[2].CurrentValue):
+                    raise RuntimeError("Formularz Claude zmienił się. Nie nadpisuję szkicu.")
+            except Exception as exc:
+                if not _transient(exc):
+                    raise
+                last = exc
+                time.sleep(.25)
+                continue
+            # Nie powtarzaj zapisu po błędzie COM. Mógł już dotrzeć do edytora.
+            try:
+                view[2].SetValue(message)
+            except Exception as exc:
+                if not _transient(exc):
+                    raise
+                # send sprawdzi, czy tekst rzeczywiście się pojawił.
+            return hwnd
+        raise RuntimeError("Nie znalazłam gotowego formularza Code w wybranym folderze. Nie wysłałam zadania.") from last
 
     def send(self, hwnd, message):
-        for _ in range(15):
-            view = self.inspect()
-            if not view or view[0] != hwnd:
-                raise RuntimeError("Okno Claude się zmieniło. Nie wysłałam szkicu.")
-            _, doc, value = view
-            button = self._named(doc, "Send")
-            if button and button.CurrentIsEnabled and not button.CurrentIsOffscreen:
+        self.stage = "verify"
+        last = None
+        for _ in range(20):
+            try:
+                view = self.inspect()
+                if not view:
+                    raise _NotReady("Brak formularza")
+                if view[0] != hwnd:
+                    raise RuntimeError("Okno Claude się zmieniło. Nie wysłałam szkicu.")
+                _, doc, value = view
+                button = self._named(doc, "Send")
+                if not button or not button.CurrentIsEnabled or button.CurrentIsOffscreen:
+                    raise _NotReady("Nieaktywny przycisk Send")
                 if self.selected and self._picker(doc)[1] != self.selected:
                     raise RuntimeError("Model lub myślenie Claude uległy zmianie. Nie wysłałam szkicu.")
-                if _text(value.CurrentValue) != _text(message) or hwnd != self.foreground():
+                if _text(value.CurrentValue) != _text(message) or hwnd != self._hwnd:
                     raise RuntimeError("Treść albo okno się zmieniły. Nie wysłałam szkicu.")
-                button.GetCurrentPattern(self.ui.UIA_InvokePatternId).QueryInterface(
-                    self.ui.IUIAutomationInvokePattern).Invoke()
-                return
-            time.sleep(.15)
-        raise RuntimeError("Nie znalazłam aktywnego przycisku Send. Sprawdź szkic w Claude.")
+                action = self._action(button)
+            except Exception as exc:
+                if not _transient(exc):
+                    raise
+                last = exc
+                time.sleep(.2)
+                continue
+            # Po wywołaniu Invoke sprawdzamy historię, nigdy nie klikamy ponownie.
+            self.stage = "send"
+            try:
+                action.Invoke()
+            except Exception as exc:
+                if not _transient(exc):
+                    raise
+            return
+        raise RuntimeError("Nie potwierdziłam gotowości szkicu Claude. Sprawdź okno Code.") from last
