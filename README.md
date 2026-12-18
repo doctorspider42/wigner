@@ -884,6 +884,70 @@ Wigner sprawdza `data/mcp_servers.json` co 2 sekundy. Po dwóch zgodnych odczyta
 
 Gdy silnik zgłosi awarię lub pominie włączony serwer na liście, Wigner ponawia połączenie po 10, 30 i 120 sekundach od kolejnych niepowodzeń. Jeśli serwer plików wskazuje nieistniejący katalog lokalny, Wigner czeka z ponowieniem na jego powrót. Jedno odświeżenie sesji łączy ponownie wszystkie serwery. Każdy ma osobny limit, który odnawia się po udanym połączeniu lub zmianie jego ustawień. Po wyczerpaniu prób pozostaje zwykła rotacja sesji albo ręczne `reload_mcp`. Wigner nie powtarza poleceń użytkownika.
 
+## Sesje Claude Code i Codexa
+
+Włącz tryb agenta w ustawieniach mózgu. Do uruchamiania zadań, wysyłania i przerywania
+w trybie „pytaj” Wigner używa tego samego mechanizmu zgód co przy poleceniach powłoki.
+Sprawdzone na Windows z Claude Code CLI 2.1.327, Claude Desktop z silnikiem 2.1.352
+i Codex CLI 0.178.0-alpha.5 z aplikacji. Potrzebne są zalogowane aplikacje i ich CLI w PATH.
+
+- „Wigner, odpal nową sesję w projekcie Microchasm” użyje aktualnego mózgu. Bez zadania
+  wyśle krótkie polecenie potwierdzenia gotowości, żeby powstała trwała rozmowa.
+- „Uruchom Codexa w Microchasm, sprawdź testy i daj znać, jak skończy”.
+- „Odpal w Claude na Fable nową sesję w Microchasm”.
+- „Odpal w Codexie na Astrze z myśleniem xhigh w projekcie Wigner”.
+- „Co ostatnio odpowiedział Claude w projekcie Wigner?”.
+- „Odpisz mu, żeby sprawdził też obsługę błędów” albo „Pokaż tę rozmowę w aplikacji”.
+
+Nazwy projektów mogą zawierać spacje. Wigner przeszukuje katalog nadrzędny repozytorium,
+`~/Projects`, `F:/Projects` i `G:/Projects`. Dla Codexa sprawdza też projekty aplikacji
+i używa pierwszego katalogu projektu. Dowiązania do tego samego folderu liczy raz.
+Można podać pełną ścieżkę. Rozmowa docelowa działa we własnym kontekście i ma własne
+uprawnienia, więc wysłanie zadania może spowodować zmiany w projekcie.
+
+Domyślnie nowe sesje otwierają się w aplikacji i mogą przełączyć okno. Dopisz „w tle”
+albo „bez okna” (`show=false`), żeby uruchomić zadanie bez interfejsu. Jeśli aplikacja
+nie potwierdzi startu, sprawdź stan w oknie przed ponownym wysłaniem.
+
+W `agent_start` można podać `model` i `effort` niezależnie. Bez obu parametrów Wigner
+zostawia ustawienia aplikacji. W Codexie nazwa rodziny (np. `astra`) oznacza najnowszą
+widoczną wersję z listy konta. Można wskazać też `gpt-6.2-astra`. Samo `effort`
+używa domyślnego modelu z listy. Przed wysyłką Wigner odczytuje zapisane ustawienia
+wątku. Niedostępny wybór zatrzymuje wysyłkę. Model samej Wignera się nie zmienia.
+
+**Codex.** Wigner tworzy pusty trwały wątek przez app-server i zamyka to połączenie.
+Otwiera wątek po ID w aplikacji i przekazuje jej pierwszą wiadomość przez kolejkę.
+Sprawdza identyfikator wiadomości w historii rozmowy. Do istniejącego wątku dopisuje
+wiadomość przez `thread/queue/add`. Zamknięty wątek może podjąć kolejkę dopiero po
+otwarciu. „Pokaż tę rozmowę” otwiera go po ID. Status `notLoaded` opisuje połączenie
+Wignera, więc do sprawdzania wyniku służy ostatnia zapisana tura. Nowy proces nie zatwierdza
+automatycznie próśb o dodatkowe uprawnienia.
+
+**Claude Desktop, zakładka Code.** Wigner otwiera nową rozmowę przez `claude --desktop`
+i korzysta z Windows UI Automation. Wymaga angielskich etykiet w aplikacji, trybu Local
+i pustego formularza w wybranym folderze. Zostaw okno na pierwszym planie na czas wysyłki.
+Jeżeli Claude pyta o zaufanie do folderu, decyzja należy do Ciebie. Wigner nie potwierdza
+takich okien. Tytuł ustala Desktop. Wigner wybiera Fable, Opus, Sonnet lub Haiku z głównego
+menu formularza i sprawdza etykietę przed wysyłką. Poziomy to `low`, `medium`, `high`,
+`xhigh` (Extra) i `max`. Aplikacja może zapamiętać wybór dla kolejnych rozmów.
+Wigner adresuje działającą rozmowę po ID i sprawdza
+unikalność jej nazwy przed użyciem `SendMessage`. Wymaga to dodatkowego wywołania Sonnet.
+Wiadomość może czekać na zgodę odbiorcy. Dla zadania uruchomionego na wyraźną prośbę
+w tle „Pokaż w aplikacji” przenosi rozmowę do Desktop przez `--desktop --resume`.
+Jeśli Claude nadal pracuje, osobny proces czeka do 24 godzin na zwolnienie historii.
+Stan przeniesienia widać w polu `handoff` narzędzia `agent_read`. Po takim przeniesieniu
+Claude może wymagać pierwszej wiadomości wpisanej w oknie (stan `spare`). Zamkniętą sesję
+utworzoną przez Wignera można kontynuować bez otwierania okna. Wigner nie próbuje
+równolegle wznawiać aktywnej rozmowy.
+
+Serwer MCP `pc` wystawia `agent_list`, `agent_read`, `agent_start`, `agent_send`,
+`agent_open`, `agent_watch` i `agent_stop`. Odczyt pokazuje do 12 ostatnich wiadomości
+po 4000 znaków. Obserwacja przez `notify=true` lub `agent_watch` działa raz, maksymalnie
+dobę. Powiadomienie trafia do czatu i korzysta z ustawień głosu. `agent_stop` obejmuje
+tylko zadania prowadzone przez proces roboczy Wignera. Stan i obserwacje są w
+`data/agent_sessions/`. Historia pozostaje u dostawców. Dla Claude'a Wigner czyta lokalne
+pliki JSONL, a dla Codexa używa metod app-server, w tym eksperymentalnych.
+
 ## 💡 Philips Hue
 
 Sterowanie światłem głosem przez **lokalne API mostka** (po LAN, bez chmury Philipsa):

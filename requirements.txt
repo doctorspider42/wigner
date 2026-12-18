@@ -15,6 +15,7 @@ ha-philipsjs>=3.3.0,<4
 nvidia-cublas-cu12
 nvidia-cudnn-cu12==9.*
 pycaw
+comtypes ; sys_platform == "win32"
 psutil
 pillow
 winrt-Windows.UI.Notifications>=4!10.0 ; sys_platform == "win32"
