@@ -85,8 +85,18 @@ pub struct Watcher {
     pub enabled: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OrderOptions {
+    pub thinking: Option<bool>,
+    pub context_min: u16,
+    pub previous_entry: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct StandingOrder {
+    #[serde(flatten)]
+    pub options: OrderOptions,
     #[serde(default = "task_enabled")]
     pub notify: bool,
     pub id: String,
@@ -182,6 +192,21 @@ pub struct RemoteHost {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct AudioRoute {
+    pub selected: String,
+    pub active: String,
+    pub device: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct AudioConfig {
+    pub hosts: Vec<String>,
+    pub diar: AudioRoute,
+    pub phonon: AudioRoute,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct RemoteConfig {
     pub hosts: Vec<RemoteHost>,
     pub enabled: bool,
@@ -191,6 +216,8 @@ pub struct RemoteConfig {
     pub whisper_ready: bool,
     #[serde(default)]
     pub whisper_active: bool,
+    #[serde(default)]
+    pub remote_asr_model: String,
 }
 
 /// Etap odpowiedzi w trybie debug (zdarzenie `latency`): ile trwał i czy przekroczył budżet.
@@ -313,6 +340,7 @@ pub enum Command {
     SetTaskEnabled { kind: TaskKind, id: String, enabled: bool },
     RemoveTask { kind: TaskKind, id: String },
     EditTask { kind: TaskKind, id: String, name: String, rule: String, file: String,
+               #[serde(flatten)] options: Option<OrderOptions>,
                #[serde(skip_serializing_if = "Option::is_none")] columns: Option<Vec<String>>, every_min: Option<f64> },
     SetDevice { index: Option<i64> },
     SetOutputDevice { index: Option<i64> },
@@ -321,7 +349,11 @@ pub enum Command {
     /// Szybkie komendy (światła, muzyka, głośność, minutnik od razu, bez mózgu).
     SetFast { enabled: bool },
     SetInterjections { enabled: bool },
-    SetRemote { enabled: bool, hosts: Vec<RemoteHost>, whisper: String },
+    SetSpontaneous { enabled: bool },
+    /// Czułość wtrąceń i zagadywania: 0 rzadko, 1 normalnie, 2 często, 3 non stop.
+    SetInterjectionLevel { level: u8 },
+    SetRemote { enabled: bool, hosts: Vec<RemoteHost>, whisper: String, #[serde(default)] remote_asr_model: String },
+    SetAudioHost { action: String, host: String },
     SetMediaCorrections { enabled: bool },
     /// Ramka „Wigner steruje komputerem” przy operatorze (wyłączona = bez ramki, klik/Esc dalej hamuje).
     SetOverlay { enabled: bool },
@@ -404,6 +436,7 @@ pub enum Command {
     Shutdown,
     /// Wiadomość wpisana w czacie (bez bramki, jak „Wigner, …”).
     ChatSend { text: String, #[serde(default, skip_serializing_if = "Option::is_none")] image_jpeg: Option<String> },
+    ChatInterject,
     ChatInterrupt,
     SetChatMic { armed: bool },
     SetListening { enabled: bool },
@@ -520,12 +553,13 @@ pub enum EventKind {
     },
     /// Czy szybkie komendy są włączone (przyklejone — nowy klient dostaje od razu).
     FastConfig { enabled: bool },
-    InterjectionsConfig { enabled: bool, #[serde(default)] media: Option<bool> },
+    InterjectionsConfig { enabled: bool, #[serde(default)] media: Option<bool>, #[serde(default)] spontaneous: Option<bool>, #[serde(default)] level: Option<u8> },
     /// Czy ramka sterowania pulpitem jest widoczna (sticky).
     OverlayConfig { enabled: bool },
     /// Czy Wigner odpowiada głosem (sticky).
     VoiceRepliesConfig { enabled: bool },
     RemoteConfig(RemoteConfig),
+    AudioConfig(AudioConfig),
     ChatMic { armed: bool },
     ListeningConfig { enabled: bool, switchable: bool },
     TranscriptPrivacy { enabled: bool, word: String, seconds: u32 },
@@ -721,6 +755,7 @@ impl EventKind {
             EventKind::ChatDictation { .. } => "chat_dictation",
             EventKind::VoiceRepliesConfig { .. } => "voice_replies_config",
             EventKind::RemoteConfig(_) => "remote_config",
+            EventKind::AudioConfig(_) => "audio_config",
             EventKind::OperatorConfig { .. } => "operator_config",
             EventKind::BrainPerms { .. } => "brain_perms",
             EventKind::PermRequest { .. } => "perm_request",
@@ -799,6 +834,24 @@ fn full_volume() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn order_options_round_trip_and_inherit() {
+        let mut order: StandingOrder = serde_json::from_str(
+            r#"{"id":"a","name":"notes","task":"notes","file":"a.md","every_min":10,"runs":5}"#
+        ).unwrap();
+        assert_eq!(order.options, OrderOptions::default());
+        order.options = OrderOptions { thinking: Some(false), context_min: 3, previous_entry: true };
+        let parsed: StandingOrder = serde_json::from_value(serde_json::to_value(&order).unwrap()).unwrap();
+        assert_eq!(parsed, order);
+        let cmd = Command::EditTask { kind: TaskKind::Order, id: order.id, name: order.name, rule: order.task,
+            file: order.file, columns: None, every_min: Some(order.every_min),
+            options: Some(OrderOptions { thinking: None, ..order.options }) };
+        let json = serde_json::to_value(cmd).unwrap();
+        assert_eq!(json.get("thinking"), Some(&serde_json::Value::Null));
+        assert_eq!(json["context_min"], 3);
+        assert_eq!(json["previous_entry"], true);
+    }
 
     #[test]
     fn parses_known_and_unknown() {

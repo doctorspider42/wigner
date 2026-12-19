@@ -267,6 +267,26 @@ def excel_header(path: Path) -> list[str]:
         comtypes.CoUninitialize()
 
 
+def excel_last_row(path: Path, width: int) -> list[str]:
+    """Ostatni wiersz danych w kolumnach raportu na arkuszu używanym przez append."""
+    import comtypes
+    comtypes.CoInitialize()
+    try:
+        with _session("excel", path) as (_, wb, _):
+            ws = _sheet(wb, None)
+            used = ws.UsedRange
+            last = used.Row + used.Rows.Count - 1
+            cells = _grid(ws.Range(f"A{last}:{_col(width)}{last}").Value2)[0]
+            if last > 1 and all(c is None for c in cells):
+                # Samo formatowanie może rozciągnąć UsedRange daleko poza tabelę.
+                last = max(ws.Cells(last, col).End(-4162).Row for col in range(1, width + 1))  # xlUp
+                cells = _grid(ws.Range(f"A{last}:{_col(width)}{last}").Value2)[0]
+            del used, ws, wb
+        return [_fmt(c) for c in cells] if last > 1 else []
+    finally:
+        comtypes.CoUninitialize()
+
+
 def _grid(v) -> list[list]:
     if not isinstance(v, tuple):
         return [[v]]

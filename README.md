@@ -211,11 +211,29 @@ Wszystkie dostępne komputery uruchamiają model, więc każdy potrzebuje pamię
 3. W katalogu `.wigner` wykonaj `uv venv --python 3.12` oraz `uv pip install https://github.com/rkinas/basal/archive/refs/tags/v2.8.1.tar.gz`. Zainstaluj Ollamę i przygotuj w niej model `basal-2.0-4.5b:q5_k_m` dla tego użytkownika, tak jak na komputerze głównym. Na Windows domyślnym katalogiem po zalogowaniu przez SSH powinien być profil użytkownika.
 4. Wigner sam uruchamia pracownika przez SSH. Porty 47810 i 47814 muszą być wolne na zdalnym komputerze. Obie usługi słuchają tylko na 127.0.0.1.
 
-### Zdalny Whisper large-v3-turbo
+### Rozpoznawanie mowy przez SSH
 
-W **Preferencje → System → Rozpoznawanie mowy · Whisper** wybierz jeden komputer z listy albo **Ten komputer**. Wybór jest niezależny od przełącznika Basala. Gdy wybrany jest model `whisper-large-v3-turbo`, przez osobny tunel SSH do wskazanego komputera trafiają fragmenty audio (PCM 16 kHz, mono) i ewentualna podpowiedź tekstowa. Obejmuje to też dyktowanie i rozpoznawanie przerwań. Skrypt nie zapisuje nagrań. Pozostałe komputery z listy nie dostają audio.
+W **Preferencje → System → Rozpoznawanie mowy** wybierz jeden komputer z listy albo **Ten komputer**. Wybór jest niezależny od przełącznika Basala. Gdy wybrany jest model `whisper-large-v3-turbo`, przez osobny tunel SSH do wskazanego komputera trafiają fragmenty audio (PCM 16 kHz, mono) i, tylko w przypadku Whispera, ewentualna podpowiedź tekstowa. Obejmuje to też dyktowanie i rozpoznawanie przerwań. Skrypt nie zapisuje nagrań. Pozostałe komputery z listy nie dostają audio.
 
-Na komputerze docelowym w `~/.wigner` umieść [whisper_worker.py](tools/whisper_worker.py) i utwórz środowisko `uv venv --python 3.12 whisper-env`. Skrypt używa lokalnego portu 47815. Model trzeba pobrać raz na konto użytkownika SSH.
+W polu **Model zdalny** możesz wybrać Whisper Turbo, Cohere 2.0 nano lub pełny Cohere 2.0. Lokalnym modelem rezerwowym jest Whisper large-v3-turbo. Cohere działa w trybie dosłownym. Zwraca jeden segment na fragment audio, bez czasów poszczególnych słów, co może ograniczyć przypisywanie słów do mówców.
+
+**Cohere 2.0 i nano** wymagają GPU z MPS lub CUDA. Do `~/.wigner` skopiuj [cohere_worker.py](tools/cohere_worker.py) i [whisper_worker.py](tools/whisper_worker.py), który obsługuje wspólny serwer na porcie 47815. W tym katalogu na Apple Silicon wykonaj
+
+```sh
+uv venv --python 3.12 cohere-env
+uv pip install --python cohere-env/bin/python torch==2.15.0 transformers==5.27.1 numpy
+cohere-env/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('CohereLabs/cohere-transcribe-2.0-nano', local_dir='cohere-nano')"
+```
+
+Dla pełnego Cohere 2.0 pobierz wagi do osobnego katalogu. Wigner uruchamia tylko wybrany wariant.
+
+```sh
+cohere-env/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('CohereLabs/cohere-transcribe-2.0', local_dir='cohere-full')"
+```
+
+Na komputerze z kartą NVIDIA użyj wersji PyTorch z CUDA. W Windows interpreter znajduje się w `cohere-env/Scripts/python.exe`. Po instalacji Wigner uruchamia model z lokalnych plików przez SSH.
+
+**Whisper Turbo** — na komputerze docelowym w `~/.wigner` umieść [whisper_worker.py](tools/whisper_worker.py) i utwórz środowisko `uv venv --python 3.12 whisper-env`. Skrypt używa lokalnego portu 47815. Model trzeba pobrać raz na konto użytkownika SSH.
 
 - **Apple Silicon** — `uv pip install --python whisper-env/bin/python mlx-whisper`, następnie `whisper-env/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('mlx-community/whisper-large-v3-turbo')"`.
 - **Windows lub Linux** — w środowisku `whisper-env` zainstaluj `faster-whisper` i wykonaj `python -c "from faster_whisper.utils import download_model; download_model('large-v3-turbo')"`. Dla GPU potrzebne są również biblioteki CUDA wymagane przez CTranslate2.
@@ -224,7 +242,7 @@ Na głównym komputerze zostaw zainstalowany model lokalny. Po rozgrzaniu zdalne
 
 ### Włączanie i wyłączanie usług na Macu
 
-Otwórz **Wigner** przez Spotlight albo z `~/Applications/Wigner.app`. **Wyłącz** zatrzymuje Basala i Whispera na tym Macu. Wigner na PC nadal działa i przełącza się na rezerwę. **Włącz** pozwala mu ponownie uruchomić usługi przy następnej próbie połączenia. Wyłączenie przetrwa restart. Aplikacja nie zmienia ustawień SSH ani zwykłej Ollamy.
+Otwórz **Wigner** przez Spotlight albo z `~/Applications/Wigner.app`. **Wyłącz** zatrzymuje Basala i zdalne rozpoznawanie mowy na tym Macu. Wigner na PC nadal działa i przełącza się na rezerwę. **Włącz** pozwala mu ponownie uruchomić usługi przy następnej próbie połączenia. Wyłączenie przetrwa restart. Aplikacja nie zmienia ustawień SSH ani zwykłej Ollamy.
 
 Do instalacji na kolejnym Macu skopiuj oba skrypty serwerów i [wigner_mac.applescript](tools/wigner_mac.applescript) do `~/.wigner`. Uruchom `mkdir -p ~/Applications` i `osacompile -o ~/Applications/Wigner.app ~/.wigner/wigner_mac.applescript`. Z terminala ten sam efekt da `touch ~/.wigner/disabled` (wyłącz) lub `rm -f ~/.wigner/disabled` (włącz).
 
@@ -303,6 +321,7 @@ Czasem gadać się nie da (dziecko śpi, open space, call), a czasem chcesz zoba
 - Twoje zdania po prawej (szare = powiedziane, z ikonką mikrofonu i imieniem z diaryzacji; niebieskie = napisane), Wigner po lewej w ramce. Trzy bursztynowe kropki = myśli, odpowiedź rośnie zdanie po zdaniu. Po przerwie > 15 min stoi separator z godziną.
 - **Tylko rozmowa z Wignerem.** W wątku są zdania z jego imieniem, napisane w czacie i te, na które naprawdę odpowiedział albo coś zrobił. Przepuszczone przez bramkę, ale przemilczane przez mózg ([CISZA]), zostają gadaniem w pokoju. Ikonka 👥 w nagłówku odsłania resztę (zwinięte pigułki do rozwinięcia). Asystent filtruje już w bazie (kolumna `to_me`), więc doczytywanie nie przewala gadania pod nosem.
 - **Pisanie:** `Enter` wysyła, `Shift+Enter` to nowa linia. Tekst idzie do mózgu **bez bramki**, jak „Wigner, …”, a mózg widzi go jako `CZŁOWIEK (napisał w czacie)`. Szybkie komendy („zgaś światło”) działają tak samo jak głosem.
+- **Wtrąć się** zaprasza Wigner do rozmowy nawet w ciszy. Korzysta z tej samej sesji, modelu, pełnego profilu i pamięci co zwykłe pytanie. Do modelu trafia taki sam kontekst rozmowy (do 100 ostatnich wiadomości, w tym rozmowy w pokoju ukryte w czacie, oraz do 5 odgłosów). Szkic i załącznik zostają w polu. Przycisk działa niezależnie od automatycznych wtrąceń.
 - **Mikrofon** uruchamia dyktowanie do pola wiadomości. Whisper dopisuje krótkie fragmenty podczas mówienia. Kliknij stop, popraw tekst i wyślij go Enterem.
 - **🔊 / 🔇** obok imienia Wignera to ten sam przełącznik co „Odpowiadaj głosem” w trayu: wyłączony = odpowiedź tylko na ekranie.
 - **Ikona mikrofonu** obok głośnika w nagłówku czatu albo **Nasłuchuj** w trayu i w **Preferencje → Asystent → Mikrofon**. Wyłączenie zamyka wejście audio, zwalnia Whispera i wstrzymuje bramkę, w tym jej rozgrzewanie. Przy lokalnej bramce w Ollamie zwalnia też jej model. Nadal można pisać w czacie. Ustawienie przeżywa restart, a powrót do nasłuchu wymaga ponownego załadowania Whispera.
@@ -375,6 +394,12 @@ Kiedy asystent mówi, pod chmurą lecą **napisy**, a chmura pulsuje w rytm **pr
 > ⚠️ Win+D („pokaż pulpit”) chowa też widget, bo to dalej okno, a nie część tapety. Wraca po kliknięciu czegokolwiek.
 
 ### Wtrącanie się w rozmowę
+
+**Preferencje → Asystent → Zachowanie → Zagadywanie** pozwala Wigner samodzielnie dołączyć do rozmowy, a nawet zacząć nowy temat w ciszy. To oddzielny przełącznik, domyślnie wyłączony. Wymaga nasłuchu i odpowiedzi głosem. Każda ocena korzysta z konta i sesji zwykłego czatu. Do modelu w chmurze może trafić do 100 wiadomości, w tym rozmowy w pokoju, oraz do 5 odgłosów. Model może wybrać ciszę.
+
+Wigner rozważa komentarz po 12 sekundach pauzy w rozmowie lub po 3 minutach ciszy. Między ocenami czeka przynajmniej 90 sekund. Po odezwaniu się czeka na człowieka i robi co najmniej 5 minut przerwy. Jeśli w ciszy nie zabierze głosu, ma jeszcze jedną próbę po 15 minutach. Nowa wypowiedź człowieka odnawia te próby. Dyktowanie, aktywna sytuacja i zajęty asystent wstrzymują zagadywanie. Gdy ktoś zacznie mówić podczas generowania, przygotowany komentarz nie trafi do głośnika.
+
+Pod kafelkami jest **czułość**: Rzadko, Normalnie, Często, Non stop. Dotyczy zagadywania i wtrącania się naraz. Zmienia przerwę po wtrąceniu (10 min, 5 min, 2 min, 45 s), długość pauzy przed zagadaniem (20, 12, 7, 4 s), próg pewności lokalnej oceny i to, jak śmiało model ma się odzywać. Im wyżej, tym więcej zapytań do modelu w chmurze. Reguły prywatności, telefonu i mediów są takie same na każdym poziomie.
 
 W **Preferencje → Asystent → Zachowanie → Wtrącanie się** można pozwolić Wigner odezwać się bez wywołania. Domyślnie opcja jest wyłączona. Wymaga włączonego nasłuchu i głosu.
 
@@ -798,6 +823,16 @@ Mózg sam wybiera narzędzie i zapisuje je w `data/watchers.json` / `data/orders
 
 W zadaniu cyklicznym układ raportu możesz wpisać w treści polecenia. Do **.txt** i **.md** model przygotowuje blok tekstu. Do **.csv** i **.xlsx** dobiera kolumny przy pierwszym zapisie nowego raportu, a kolejne wpisy trzymają układ tabeli. Żeby zacząć raport z innym układem, wskaż nowy plik.
 
+Każdemu zleceniu możesz ustawić osobne myślenie i kontekst. Na przykład „W zleceniu Kronika włącz myślenie, dołącz ostatni wpis i trzy minuty wcześniejszej rozmowy”. Opcje znajdziesz też w edycji zlecenia w sekcji **Co jakiś czas**. Narzędzie `standing_order` przyjmuje je przy `add` i przy `configure` (podaj nazwę lub id w `name`). Zmiana samych opcji zachowuje harmonogram i pozycję w transkrypcji.
+
+| Opcja | Działanie |
+|---|---|
+| `thinking` | `true` włącza myślenie, `false` je wyłącza, `"inherit"` przywraca ustawienie rozmowy (domyślne). |
+| `context_min` | Od 0 do 1440 pełnych minut przed pierwszą nową linią. Domyślnie 0. Tło kończy się na ostatniej przetworzonej linii i nie sięga przed utworzenie lub wznowienie zadania. |
+| `previous_entry` | Przy `true` dołącza ostatni zapisany wiersz Excela lub CSV albo końcówkę TXT lub Markdown (do 6000 znaków). Domyślnie wyłączone. |
+
+Model dostaje wcześniejszą rozmowę i fragment raportu osobno, z instrukcją zachowania stylu i pomijania starych zdarzeń w nowym okresie. Samo tło nie wywołuje modelu. Po dłuższej ciszy w oknie może nie być wcześniejszych wypowiedzi.
+
 Test bez asystenta: `python tools/test_standing.py` (zdania-pułapki + prawdziwe zlecenie na Haiku: z rozmowy o urodzinach wyciąga „słuchawki do biegania” i „kurs sushi” dla Marka w ~5 s).
 
 ### 👀 Co mam na ekranie?
@@ -1081,6 +1116,7 @@ Jedna linia = jeden obiekt z `t` (unix, s) i `type`. Asystent wystawia serwer i 
 | `set_voice_replies` + `enabled` | odpowiedzi głosem albo same napisy (`data/settings.json` → `voice_replies`) |
 | `set_overlay` + `enabled` | pokaż / schowaj ramkę „Wigner steruje komputerem” (hamulec klik/Esc działa zawsze) |
 | `set_mcp` + `name`, `enabled` / `reload_mcp` | włącz/wyłącz własny serwer MCP / przeczytaj `data/mcp_servers.json` od nowa |
+| `chat_interject` | jednorazowe „Wtrąć się” bez wiadomości użytkownika |
 | `chat_send` + `text` / `chat_history` + `before`, `limit`, `all` | wiadomość z czatu (bez bramki, jak „Wigner, …”) / strona historii: `limit` linii starszych niż `before` (brak = najnowsze), `all` = też rozmowa w pokoju |
 
 Mikrofon i imię zmienione z UI lądują w `data/settings.json` i przeżywają restart. Jawne `--device` / `--name` z linii poleceń wygrywają, więc jak chcesz, żeby wybór z UI się trzymał, odpalaj bez `-Device`.

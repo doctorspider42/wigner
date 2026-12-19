@@ -186,8 +186,11 @@ MENU_ENGINES = ("supertonic", "phonon")
 
 def load_engine(name, a, token=None):
     if name == "phonon":
-        from phonon import PhononEngine
-        return PhononEngine(token, device=a.phonon_device or a.device)
+        from phonon import RoutedPhonon
+        from remote_audio import host_for
+        device = a.phonon_device or a.device
+        host = host_for("phonon")
+        return RoutedPhonon(host, token, device=device)
     if name == "supertonic":
         return SupertonicEngine(a.device, a.style, a.steps, a.speed)
     if name == "onnx":
@@ -202,6 +205,11 @@ class EngineSelection:
         self.lock = threading.Lock()
         self.loading = None
         self.error = None
+
+    def set_phonon_host(self, host):
+        engine = self.active
+        if hasattr(engine, "set_host"):
+            engine.set_host(host)
 
     def info(self):
         with self.lock:
@@ -223,6 +231,7 @@ class EngineSelection:
         threading.Thread(target=self._load, args=(name, token), daemon=True).start()
 
     def _load(self, name, token):
+        candidate = None
         try:
             candidate = load_engine(name, self.args, token)
             ENGINE_PREF.parent.mkdir(parents=True, exist_ok=True)
@@ -230,8 +239,12 @@ class EngineSelection:
             temp.write_text(json.dumps(name), encoding="utf-8")
             temp.replace(ENGINE_PREF)
             with self.lock:
-                self.active = candidate
+                previous, self.active = self.active, candidate
+            if hasattr(previous, "close"):
+                previous.close()
         except Exception as exc:
+            if candidate is not self.active and hasattr(candidate, "close"):
+                candidate.close()
             message = str(exc).replace(token, "[ukryty]") if token else str(exc)
             with self.lock:
                 self.error = message
@@ -364,6 +377,8 @@ def main():
         srv = ExclusiveServer(("127.0.0.1", a.port), make_handler(selection))
     except OSError as e:
         raise SystemExit(f"Port {a.port} zajęty ({e}) — serwer TTS już chodzi?")
+    from remote_audio import watch
+    watch("phonon", selection.set_phonon_host)
     log(f"Słucham na 127.0.0.1:{a.port}")
     srv.serve_forever()
 

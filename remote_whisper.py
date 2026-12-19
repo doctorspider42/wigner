@@ -31,19 +31,22 @@ def parse_segments(data):
 
 
 class WhisperTunnel(Tunnel):
+    model = MODEL
     port = 47815
     script = "whisper_worker.py"
     env = "whisper-env"
 
     def probe(self, url):
-        if self.client.get(url + "/health").raise_for_status().json()["model"] != MODEL:
+        if self.client.get(url + "/health").raise_for_status().json()["model"] != self.model:
             raise ValueError("model")
 
     def decode(self, audio, options):
         url = self.url
         if not url:
             return None
-        header = json.dumps(options).encode()
+        if self.model != MODEL:
+            options = dict(options, context=None, word_times=False)
+        header = json.dumps(dict(options, model=self.model) if self.model != MODEL else options).encode()
         pcm = np.clip(audio * 32768, -32768, 32767).astype("<i2").tobytes()
         body = struct.pack("<I", len(header)) + header + pcm
         try:
@@ -57,6 +60,29 @@ class WhisperTunnel(Tunnel):
                 self.url = None
                 self.publish()
             return None
+
+
+class CohereTunnel(WhisperTunnel):
+    model = "cohere-transcribe-2-nano"
+    script = "cohere_worker.py"
+    env = "cohere-env"
+
+
+class FullCohereTunnel(CohereTunnel):
+    model = "cohere-transcribe-2"
+    script = "cohere_worker.py --full"
+
+
+TUNNELS = {cls.model: cls for cls in (WhisperTunnel, CohereTunnel, FullCohereTunnel)}
+
+
+def selected_model(config, default=MODEL):
+    model = config.get("remote_asr_model")
+    if isinstance(model, str) and model in TUNNELS:
+        return model
+    if config.get("remote_cohere_nano") is True or config.get("cohere_nano") is True:
+        return CohereTunnel.model
+    return MODEL if config.get("cohere_nano") is False else default
 
 
 class RoutedWhisper(asr.Engine):
@@ -95,22 +121,23 @@ class RoutedWhisper(asr.Engine):
             try:
                 self.local.model.model.unload_model(to_cpu=True)
                 self.parked = True
-                self.log("Whisper przez SSH gotowy, lokalne wagi czekają w RAM")
+                self.log(f"{self.tunnel.model} przez SSH gotowy, lokalne wagi Whispera czekają w RAM")
             except Exception as exc:
                 self.log(f"Zwalniam lokalny model, nie udało się przenieść go do RAM: {exc}")
                 self.local.close()
                 self.local = None
 
-    def select(self, host):
+    def select(self, host, model=MODEL):
         with self.lock:
             old = self.tunnel
-            if old and host and (old.host, old.windows) == (host["host"], host["windows"]):
+            tunnel = TUNNELS[model]
+            if old and host and (old.host, old.windows, old.model) == (host["host"], host["windows"], tunnel.model):
                 return
             self.tunnel = None
             if old:
                 old.configure(False)
             if host:
-                self.tunnel = WhisperTunnel(host["host"], self._changed, host["windows"])
+                self.tunnel = tunnel(host["host"], self._changed, host["windows"])
                 self.tunnel.configure(True)
 
     def _changed(self):

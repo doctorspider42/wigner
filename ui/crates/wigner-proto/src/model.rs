@@ -221,7 +221,10 @@ pub struct AssistantModel {
     /// Szybkie komendy włączone (None = asystent jeszcze nie powiedział).
     pub fast_on: Option<bool>,
     pub interjections_on: Option<bool>,
+    pub spontaneous: Option<bool>,
+    pub interjection_level: Option<u8>,
     pub remote: Option<crate::event::RemoteConfig>,
+    pub audio: Option<crate::event::AudioConfig>,
     pub media_corrections: Option<bool>,
     /// Ramka „Wigner steruje komputerem” widoczna (None = asystent jeszcze nie powiedział).
     pub overlay_on: Option<bool>,
@@ -601,7 +604,9 @@ impl AssistantModel {
                 20,
             ),
             EventKind::FastConfig { enabled } => self.fast_on = Some(*enabled),
-            EventKind::InterjectionsConfig { enabled, media } => {
+            EventKind::InterjectionsConfig { enabled, media, spontaneous, level } => {
+                self.spontaneous = *spontaneous;
+                self.interjection_level = *level;
                 self.interjections_on = Some(*enabled);
                 self.media_corrections = *media;
             }
@@ -619,6 +624,7 @@ impl AssistantModel {
             }
             EventKind::VoiceRepliesConfig { enabled } => self.voice_replies = Some(*enabled),
             EventKind::RemoteConfig(config) => self.remote = Some(config.clone()),
+            EventKind::AudioConfig(config) => self.audio = Some(config.clone()),
             EventKind::OperatorConfig { separate, model, .. } => self.operator = Some((*separate, model.clone())),
             EventKind::BrainPerms { web, agent, dir, rules, mode, boss, last_voice, voice_label } => {
                 self.brain_perms = Some((*web, *agent, dir.clone(), rules.clone()));
@@ -753,16 +759,29 @@ mod tests {
     }
 
     #[test]
+    fn audio_selection_is_independent_of_fallback() {
+        let mut model = AssistantModel::default();
+        model.apply(ev(r#"{"t":1,"type":"audio_config","hosts":["node"],"diar":{"selected":"node","active":"","device":"cpu","state":"fallback"},"phonon":{"selected":"node","active":"node","device":"cuda","state":"ready"},"replay":true}"#));
+        let audio = model.audio.unwrap();
+        assert_eq!(audio.diar.selected, "node");
+        assert!(audio.diar.active.is_empty());
+        assert_eq!(audio.phonon.active, "node");
+        let cmd = crate::Command::SetAudioHost { action: "diar".into(), host: "".into() };
+        assert_eq!(serde_json::to_value(cmd).unwrap(), serde_json::json!({"cmd":"set_audio_host","action":"diar","host":""}));
+    }
+
+    #[test]
     fn remote_gate_status_survives_reconnect() {
         let mut model = AssistantModel::default();
         model.apply(ev(r#"{"t":1,"type":"remote_config","hosts":[{"host":"node","windows":true,"ready":false}],"enabled":true,"replay":true}"#));
         let status = model.remote.unwrap();
         assert!(status.enabled && !status.hosts[0].ready);
         assert_eq!(status.hosts[0].host, "node");
-        let cmd = crate::Command::SetRemote { enabled: false, hosts: status.hosts, whisper: "node".into() };
+        let cmd = crate::Command::SetRemote { enabled: false, hosts: status.hosts, whisper: "node".into(), remote_asr_model: "cohere-transcribe-2".into() };
         let request = serde_json::to_value(cmd).unwrap();
         assert_eq!(request["cmd"], "set_remote");
         assert_eq!(request["whisper"], "node");
+        assert_eq!(request["remote_asr_model"], "cohere-transcribe-2");
         assert_eq!(request["hosts"][0]["windows"], true);
     }
 
@@ -770,12 +789,15 @@ mod tests {
     fn interjections_follow_backend_on_reconnect() {
         let mut model = AssistantModel::default();
         assert_eq!(model.interjections_on, None);
-        model.apply(ev(r#"{"t":1,"type":"interjections_config","enabled":true,"media":true,"replay":true}"#));
+        model.apply(ev(r#"{"t":1,"type":"interjections_config","enabled":true,"media":true,"spontaneous":true,"level":2,"replay":true}"#));
+        assert_eq!(model.interjection_level, Some(2));
         assert_eq!(model.media_corrections, Some(true));
+        assert_eq!(model.spontaneous, Some(true));
         assert_eq!(model.interjections_on, Some(true));
         model.apply(ev(r#"{"t":2,"type":"interjections_config","enabled":false}"#));
         assert_eq!(model.interjections_on, Some(false));
         assert_eq!(model.media_corrections, None);
+        assert_eq!(model.spontaneous, None);
     }
 
     #[test]

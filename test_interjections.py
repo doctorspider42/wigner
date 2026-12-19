@@ -6,6 +6,53 @@ import gate
 import interjections as ij
 
 
+class SpontaneousTest(unittest.TestCase):
+    def test_opportunities_are_bounded(self):
+        auto = ij.Spontaneous(True)
+        auto.heard(100)
+        auto.candidate = 100
+        self.assertIsNone(auto.opportunity(111, 0))
+        self.assertEqual(auto.opportunity(112, 0), "pauza")
+        self.assertIsNone(auto.opportunity(130, 0))
+        self.assertEqual(auto.opportunity(280, 0), "cisza")
+        self.assertIsNone(auto.opportunity(1179, 0))
+        self.assertEqual(auto.opportunity(1180, 0), "cisza")
+        self.assertIsNone(auto.opportunity(9999, 0))
+
+    def test_recent_reply_and_cooldown(self):
+        auto = ij.Spontaneous(True)
+        auto.heard(100)
+        auto.candidate = 100
+        self.assertIsNone(auto.opportunity(122, 105))
+        auto.delivered(130)
+        auto.heard(150)
+        auto.candidate = 150
+        self.assertIsNone(auto.opportunity(170, 130))
+        self.assertEqual(auto.opportunity(430, 130), "cisza")
+
+
+    def test_higher_level_speaks_sooner_and_more_often(self):
+        auto = ij.Spontaneous(True, 3)
+        auto.heard(100)
+        auto.candidate = 100
+        self.assertIsNone(auto.opportunity(103, 0))
+        self.assertEqual(auto.opportunity(104, 0), "pauza")
+        auto.delivered(104)
+        auto.heard(120)
+        auto.candidate = 120
+        self.assertIsNone(auto.opportunity(148, 104))
+        self.assertEqual(auto.opportunity(149, 104), "pauza")
+        self.assertEqual(auto.opportunity(194, 104), "cisza")
+        calm = ij.Spontaneous(True, 0)
+        calm.heard(100)
+        calm.candidate = 100
+        self.assertIsNone(calm.opportunity(119, 0))
+        self.assertEqual(calm.opportunity(120, 0), "pauza")
+
+    def test_level_of_rejects_junk(self):
+        self.assertEqual([ij.level_of(v) for v in (0, 3, 4, -1, True, "2", None)], [0, 3, 1, 1, 1, 1, 1])
+
+
 class InterjectionTest(unittest.TestCase):
     def setUp(self):
         self.policy = ij.Interjections(True)
@@ -60,6 +107,33 @@ class InterjectionTest(unittest.TestCase):
         self.answer["probabilities"]["korekta"] = .4
         self.run_candidate()
         self.review.assert_not_called()
+
+    def test_level_moves_local_threshold_and_breaks(self):
+        self.answer.update(choice="cisza", probabilities={"cisza": .6, "korekta": .3, "pomoc": .1})
+        self.policy = ij.Interjections(True, level=2)
+        self.run_candidate()
+        self.review.assert_not_called()
+        self.policy = ij.Interjections(True, level=3)
+        self.run_candidate()
+        prompt, system = self.review.call_args.args
+        self.assertIn("Tryb korekta.", prompt)
+        self.assertEqual(system, ij.system(3))
+        self.assertNotEqual(system, ij.SYSTEM)
+        self.speak.assert_called_once()
+        self.assertLess(self.policy.next_try - time.monotonic(), 46)
+
+    def test_default_level_ignores_weaker_reason_than_silence(self):
+        self.answer.update(choice="cisza", probabilities={"cisza": .4, "korekta": .58})
+        self.run_candidate()
+        self.review.assert_not_called()
+
+    def test_eager_level_accepts_single_statement(self):
+        self.history.clear()
+        self.run_candidate()
+        self.client.post.assert_not_called()
+        self.policy = ij.Interjections(True, level=2)
+        self.run_candidate()
+        self.speak.assert_called_once()
 
     def test_group_question_near_direct_threshold(self):
         question = "Kojarzy ktoś jak jest stolica Australii?"

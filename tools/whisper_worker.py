@@ -67,7 +67,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self.reply(b'{"model":"whisper-large-v3-turbo"}')
+            self.reply(json.dumps(self.server.health).encode())
         else:
             self.send_error(404)
 
@@ -81,16 +81,19 @@ class Handler(BaseHTTPRequestHandler):
             data = self.rfile.read(length)
             size, = struct.unpack_from("<I", data)
             options = json.loads(data[4:4+size])
+            if options.pop("model", "whisper-large-v3-turbo") != self.server.health["model"]:
+                return self.send_error(409)
             audio = np.frombuffer(data, dtype="<i2", offset=4+size).astype(np.float32) / 32768
-            result = transcribe(self.server.decode, audio, **options)
+            result = self.server.recognize(audio, **options)
             body = json.dumps(result, allow_nan=False).encode()
         except Exception:
             return self.send_error(500)
         self.reply(body)
 
 
-def main():
-    # Jeden wątek dla modelu i wszystkich wywołań MLX.
+def serve(model, load):
+    if DISABLED.exists():
+        return
     with HTTPServer(("127.0.0.1", 47815), Handler) as server:
         print("ready", flush=True)
         last = time.monotonic()
@@ -105,13 +108,19 @@ def main():
                 closed.set()
 
         threading.Thread(target=watch, daemon=True).start()
-        server.decode = load_decoder()
+        server.recognize, device = load()
+        server.health = dict(model=model, device=device)
         sample = np.random.default_rng(42).normal(0, 0.001, 32000).astype(np.float32)
-        transcribe(server.decode, sample, context="Test", word_times=True, quick=True)
+        server.recognize(sample, context="Test", word_times=True, quick=True)
         server.timeout = 0.5
         while not DISABLED.exists() and not closed.is_set() and time.monotonic() - last < 45:
             server.handle_request()
 
 
+def load_whisper():
+    from functools import partial
+    return partial(transcribe, load_decoder()), "mlx" if platform.system() == "Darwin" and platform.machine() == "arm64" else "auto"
+
+
 if __name__ == "__main__":
-    main()
+    serve("whisper-large-v3-turbo", load_whisper)

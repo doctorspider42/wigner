@@ -448,14 +448,22 @@ def watch_words(action: str, name: str | None = None, pattern: str | None = None
 
 
 def standing_order(action: str, task: str | None = None, every_min: float = 10, file: str | None = None,
-                   columns: list | None = None, name: str | None = None, notify: bool | None = None) -> str:
-    """add / list / remove / set_notifications. W tle wykonuje task na transkrypcji od poprzedniego przebiegu."""
+                   columns: list | None = None, name: str | None = None, notify: bool | None = None,
+                   thinking: bool | str | None = None, context_min: int | None = None,
+                   previous_entry: bool | None = None) -> str:
+    """W tle wykonuje task na transkrypcji od poprzedniego przebiegu."""
     import standing as W
+    options = {k: v for k, v in dict(thinking=thinking, context_min=context_min, previous_entry=previous_entry,
+                                     notify=notify).items() if v is not None}
+    if thinking == "inherit":
+        options["thinking"] = None
     if action == "add":
         if not (task and file):
             raise ValueError("add wymaga task i file")
-        o = W.add_order(task, every_min, file, columns, name, True if notify is None else notify)
+        o = W.add_order(task, every_min, file, columns, name, **options)
         return f"zlecenie ustawione: {W.describe_order(o)}. Pierwszy przebieg za {o['every_min']:g} min."
+    if action == "configure":
+        return W.describe_order(W.configure_order(name or "", **options))
     if action == "set_notifications":
         return W.describe_order(W.set_order_notifications(name or "", notify))
     if action == "remove":
@@ -464,7 +472,7 @@ def standing_order(action: str, task: str | None = None, every_min: float = 10, 
     if action == "list":
         items = W.load_orders()
         return "\n".join(W.describe_order(o) for o in items) if items else "brak stałych zleceń"
-    raise ValueError("akcja: add / list / remove / set_notifications")
+    raise ValueError("akcja: add / list / remove / configure / set_notifications")
 
 
 # ---------------------------------------------------------------- rozumienie ekranu
@@ -846,8 +854,13 @@ TOOLS = {
                                        "model rozmowy w osobnej sesji analizuje transkrypcję od poprzedniego przebiegu i dopisuje wynik do file "
                                        "(.xlsx/.csv/.txt/.md; sama nazwa = Pulpit). Jeśli użytkownik określił układ raportu lub kolumny, "
                                        "zapisz je w treści task. Bez nowej rozmowy nic się nie odpala. Jeśli wystarczy "
-                                       "lista słów, użyj watch_words. Powiadomienia Windows po zapisie każdego wiersza: notify przy add lub set_notifications (name = nazwa/id, notify = true/false). list, remove.",
-                       S({"action": {"type": "string", "enum": ["add", "list", "remove", "set_notifications"]}, "notify": {"type": "boolean"}, "task": {"type": "string"},
+                                       "lista słów, użyj watch_words. Przy add lub configure (name = nazwa/id) ustawiasz tylko wskazane opcje: "
+                                       "thinking (true/false lub inherit = jak rozmowa), context_min (ile minut sprzed nowego okresu pokazać jako tło, 0 wyłącza), "
+                                       "previous_entry (dołącz ostatni wiersz lub końcówkę raportu dla ciągłości stylu), notify (powiadomienia Windows). "
+                                       "Domyślnie myślenie jak w rozmowie, bez tła i poprzedniego wpisu. list, remove, set_notifications.",
+                       S({"action": {"type": "string", "enum": ["add", "list", "remove", "configure", "set_notifications"]}, "notify": {"type": "boolean"}, "task": {"type": "string"},
+                          "thinking": {"anyOf": [{"type": "boolean"}, {"type": "string", "enum": ["inherit"]}]},
+                          "context_min": {"type": "integer", "minimum": 0, "maximum": 1440}, "previous_entry": {"type": "boolean"},
                           "every_min": {"type": "number"}, "file": {"type": "string"},
                           "name": {"type": "string"}},
                          ["action"])),

@@ -64,41 +64,48 @@ class Diarizer:
     dłuższy, potem stały krok + podgląd w przód), wyniki ramek (10 ms) zbieramy w globalnej osi czasu."""
 
     def __init__(self, device: str, mode: str, fp16: bool = False,
-                 memory_path: Path = Path(__file__).resolve().parent / "data" / "speaker-cache.pt"):
+                 memory_path: Path | None = Path(__file__).resolve().parent / "data" / "speaker-cache.pt",
+                 model_path=MODEL_ID):
         import torch
         from transformers import AutoModelForAudioFrameClassification, AutoProcessor
         self.torch = torch
         t0 = time.perf_counter()
         self.device = "cuda" if device == "auto" and torch.cuda.is_available() else ("cpu" if device == "auto" else device)
-        self.processor = AutoProcessor.from_pretrained(MODEL_ID)
+        self.processor = AutoProcessor.from_pretrained(model_path)
         self.processor.set_streaming_mode(mode)
         self.mode = mode
         dtype = torch.float16 if fp16 and self.device == "cuda" else torch.float32
-        self.model = AutoModelForAudioFrameClassification.from_pretrained(MODEL_ID, dtype=dtype).to(self.device).eval()
-        self.lock = threading.Lock()
+        self.model = AutoModelForAudioFrameClassification.from_pretrained(model_path, dtype=dtype).to(self.device).eval()
+        self.lock = threading.RLock()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="diar")
         self.memory_path = memory_path
         self.reset()
         log(f"{MODEL_ID} na {self.device}/{str(dtype).split('.')[-1]}, tryb {mode} ({self.processor.streaming_latency_ms} ms), "
             f"załadowany w {time.perf_counter() - t0:.1f} s")
         self.diarize(np.zeros(SR, np.float32), remember=False)
-        cache_type = type(self.cache)
+        self.cache_type = type(self.cache)
         self.reset()
-        if memory_path.exists():
+        if memory_path and memory_path.exists():
             try:
                 state = torch.load(memory_path, map_location="cpu", weights_only=True)
                 if state["model"] != MODEL_ID or state["mode"] != mode:
                     raise ValueError("zmiana modelu lub trybu")
-                cache = cache_type(self.model.config.streaming_config)
-                cache.lazy_initialization(state["embeds"].to(device=self.device, dtype=dtype))
-                for key in ("embeds", "probs", "fifo"):
-                    getattr(cache, key).copy_(state[key])
-                for key in ("num_cache_frames", "num_fifo_frames", "is_compressed"):
-                    setattr(cache, key, state[key])
-                self.epoch, self.cache = state["epoch"], cache
+                self.epoch, self.cache = state["epoch"], self.restore_cache(state)
                 log(f"wczytano pamięć głosów {self.epoch}")
             except Exception as e:
                 log(f"nie udało się odtworzyć pamięci głosów: {e}")
+
+    def restore_cache(self, state):
+        cache = self.cache_type(self.model.config.streaming_config)
+        cache.lazy_initialization(state["embeds"].to(device=self.device, dtype=self.model.dtype))
+        for key in ("embeds", "probs", "fifo"):
+            tensor = getattr(cache, key)
+            if tensor.shape != state[key].shape:
+                raise ValueError("Niezgodny rozmiar pamięci mówców")
+            tensor.copy_(state[key])
+        for key in ("num_cache_frames", "num_fifo_frames", "is_compressed"):
+            setattr(cache, key, state[key])
+        return cache
 
     def _save_memory(self):
         state = {key: getattr(self.cache, key) for key in
@@ -166,7 +173,7 @@ class Diarizer:
                 self._feed()
             turns = self._turns(seg_start / SR, seg_end / SR)
             self._trim()
-            if remember and self.cache is not None:
+            if remember and self.cache is not None and self.memory_path:
                 try:
                     self._save_memory()
                 except (OSError, RuntimeError) as e:
@@ -213,6 +220,118 @@ class Diarizer:
             self.frame0 += drop
 
 
+def pack_cache(cache):
+    from safetensors.torch import save
+    if cache is None:
+        return {}, b""
+    meta = {key: getattr(cache, key) for key in ("num_cache_frames", "num_fifo_frames", "is_compressed")}
+    return meta, save({key: getattr(cache, key).cpu().contiguous() for key in ("embeds", "probs", "fifo")})
+
+
+def unpack_cache(meta, raw):
+    from safetensors.torch import load
+    state = load(raw)
+    if set(state) != {"embeds", "probs", "fifo"} or type(meta["is_compressed"]) is not bool:
+        raise ValueError("Błędna pamięć głosów")
+    for key, tensor in (("num_cache_frames", "embeds"), ("num_fifo_frames", "fifo")):
+        if type(meta[key]) is not int or not 0 <= meta[key] <= state[tensor].shape[1]:
+            raise ValueError("Błędna liczba ramek")
+    return dict(meta, **state)
+
+
+class RoutedDiarizer(Diarizer):
+    """Zapasowe wagi w RAM, na lokalnej karcie tylko podczas awarii. Stan utrwala PC."""
+
+    def __init__(self, host, args):
+        import torch
+        torch.set_num_threads(min(4, torch.get_num_threads()))
+        self.link = self.synced = None
+        self.allow_cuda = args.device != "cpu"
+        self.fp16 = not args.fp32
+        super().__init__("cpu", args.mode, memory_path=args.memory)
+        self.set_host(host)
+
+    def set_host(self, host):
+        from remote_audio import AudioLink
+        with self.lock:
+            if self.link:
+                if self.link.host == host:
+                    return
+                self.link.close()
+            self.synced = None
+            self.link = AudioLink(host, "diar", lambda: self.worker.submit(self._park))
+            self.link.start()
+
+    def reset(self):
+        super().reset()
+        self.synced = None
+        self.remote_samples = 0
+
+    def _move(self, device):
+        state = vars(self.cache) if self.cache is not None else None
+        dtype = self.torch.float16 if device == "cuda" and self.fp16 else self.torch.float32
+        self.model.to(device=device, dtype=dtype)
+        self.device = device
+        if state is not None:
+            self.cache = self.restore_cache(state)
+
+    def _park(self):
+        with self.lock:
+            if self.link.session and self.device == "cuda":
+                self._move("cpu")
+                self.torch.cuda.empty_cache()
+
+    def _diarize(self, seg, remember):
+        if self.link is None:  # rozgrzewka konstruktora
+            return super()._diarize(seg, remember)
+        with self.lock:
+            proc = self.link.session
+            if proc:
+                try:
+                    return self._remote(proc, seg, remember)
+                except Exception as exc:
+                    self.link.fail(proc, exc)
+            self.synced = None
+            if self.device == "cpu" and self.allow_cuda and self.torch.cuda.is_available():
+                try:
+                    self._move("cuda")
+                except RuntimeError as exc:
+                    log(f"Rezerwa na CPU: {exc}")
+                    self._move("cpu")
+            return super()._diarize(seg, remember)
+
+    def _remote(self, proc, seg, remember):
+        header = {"epoch": self.epoch}
+        payload = seg.astype("<f4", copy=False).tobytes()
+        if proc is not self.synced:
+            meta, raw = pack_cache(self.cache)
+            header.update(restore=meta, size=len(raw))
+            payload = raw + payload
+        # Pierwszy fragment wysyła też pamięć mówców w drugą stronę.
+        timeout = (4 if proc is not self.synced else 2) + len(seg) / SR * 0.18
+        result, raw = self.link.request(proc, header, payload, timeout=timeout)
+        turns = result["turns"]
+        if result["epoch"] != self.epoch or not isinstance(turns, list) or not all(
+                0 <= s <= e <= len(seg) / SR + 0.02 and type(k) is int and 0 <= k < 8 for s, e, k in turns):
+            raise ValueError("Niepoprawny wynik diaryzacji")
+        if self.device == "cuda":
+            self._park()
+        cache = self.restore_cache(unpack_cache(result["cache"], raw))
+        if proc is not self.synced:
+            # Po zmianie maszyny nie wolno dopisać próbek do dawnego strumienia.
+            epoch = self.epoch
+            self.reset()
+            self.epoch, self.synced = epoch, proc
+        self.cache = cache
+        self.remote_samples += len(seg)
+        if remember:
+            try:
+                self._save_memory()
+            except OSError as exc:
+                log(f"Nie udało się zapisać pamięci głosów: {exc}")
+        return turns
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=47802)
@@ -223,7 +342,12 @@ def main():
     ap.add_argument("--memory", type=Path, default=Path(__file__).resolve().parent / "data" / "speaker-cache.pt",
                     help="plik pamięci głosów (druga instancja, np. do testów, niech ma własny)")
     args = ap.parse_args()
-    d = Diarizer(args.device, args.mode, fp16=not args.fp32, memory_path=args.memory)
+    from remote_audio import host_for, watch
+    if args.mode == "low_latency":
+        d = RoutedDiarizer(host_for("diar"), args)
+        watch("diar", d.set_host)
+    else:
+        d = Diarizer(args.device, args.mode, fp16=not args.fp32, memory_path=args.memory)
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -239,9 +363,13 @@ def main():
 
         def do_GET(self):
             if self.path == "/health":
-                self._json(200, {"ok": True, "model": MODEL_ID, "device": d.device, "mode": d.mode,
+                remote = getattr(d, "link", None)
+                active = bool(remote and remote.session)
+                self._json(200, {"ok": True, "model": MODEL_ID, "device": "cuda" if active else d.device, "mode": d.mode,
+                                 "remote_host": remote.host if active else None,
+                                 "remote_error": remote.error if remote else None,
                                  "latency_ms": d.processor.streaming_latency_ms, "epoch": d.epoch,
-                                 "stream_s": round(d.total / SR, 1),
+                                 "stream_s": round((d.total + getattr(d, "remote_samples", 0)) / SR, 1),
                                  "vram_mb": round(d.torch.cuda.max_memory_reserved() / 2**20) if d.device == "cuda" else 0})
             else:
                 self._json(404, {"error": "?"})

@@ -55,11 +55,17 @@ def model_dir(token=None):
 
 
 class PhononEngine:
-    def __init__(self, token=None, device="auto"):
-        self.directory = model_dir(token)
+    def __init__(self, token=None, device="auto", *, node=False):
+        self.directory = ROOT / "phonon" if node else model_dir(token)
         self.lock = threading.Lock()
         self.style_name = "Domyślny"
         self.fallback = None
+        if node:
+            self._start(ROOT / "wigner-phonon-sm52.exe", "cuda")
+            if self.sr != 24000 or set(self.voices) != set(VOICES):
+                raise RuntimeError("Niepełny zestaw głosów Phonona")
+            self._say("Gotowe.")
+            return
         gpu = ROOT / "data/phonon-cuda/wigner-phonon-cuda.exe"
         if device != "cpu" and (gpu.is_file() or device == "cuda"):
             try:
@@ -82,6 +88,8 @@ class PhononEngine:
 
     def _start(self, binary, device):
         env = os.environ.copy()
+        if device == "cpu":
+            env.setdefault("RAYON_NUM_THREADS", "4")
         if device == "cuda":
             # DLL-e cuBLAS i cuRAND dostarcza torch. Zmieniamy PATH tylko procesowi syntezatora.
             paths = [str(ROOT / v / "Lib/site-packages/torch/lib") for v in (".venv-tts", ".venv-asr")]
@@ -104,6 +112,10 @@ class PhononEngine:
     def _fallback(self, exc):
         self.fallback = str(exc)
         print(f"Phonon CUDA → CPU: {exc}", flush=True)
+        self.close()
+        self._cpu()
+
+    def close(self):
         if hasattr(self, "worker"):
             try:
                 self.cleanup()
@@ -112,7 +124,6 @@ class PhononEngine:
             if self.worker.poll() is None:
                 self.worker.terminate()
             self.worker.wait(timeout=5)
-        self._cpu()
 
     def set_style(self, name):
         if name not in self.voices:
@@ -149,3 +160,79 @@ class PhononEngine:
     def info(self):
         return {"ok": True, "engine": "phonon", "device": self.device, "sr": self.sr, "fallback": self.fallback,
                 "voice": self.style_name, "voices": self.voices}
+
+
+class RoutedPhonon:
+    """Głos jest częścią każdego żądania, więc po przełączeniu pozostaje ten sam."""
+
+    def __init__(self, host, token=None, device="auto"):
+        from remote_audio import AudioLink
+        # Gotowy proces CPU pozwala przejąć zdanie nawet przy całkowicie zajętej karcie.
+        self.device = device
+        self.closed = False
+        self.local = PhononEngine(token, device="cpu" if host else device)
+        self.lock = threading.Lock()
+        self.style_name = self.local.style_name
+        self.sr, self.voices = self.local.sr, self.local.voices
+        self.link = AudioLink(host, "phonon")
+        self.link.start()
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.link.close()
+            self.local.close()
+
+    def set_host(self, host):
+        from remote_audio import AudioLink
+        if self.closed or host == self.link.host:
+            return
+        # Po wybraniu PC od razu użyj rezerwy. Rozgrzewanie lokalnej karty
+        # może potrwać, nie wysyłaj w tym czasie nowych zdań przez SSH.
+        with self.lock:
+            if self.closed:
+                return
+            self.link.close()
+            self.link = AudioLink(host, "phonon")
+            self.link.start()
+        device = "cpu" if host else self.device
+        if device != self.local.device:
+            candidate = PhononEngine(device=device)
+            with self.lock:
+                if self.closed or self.link.host != host:
+                    candidate.close()
+                    return
+                previous, self.local = self.local, candidate
+                previous.close()
+
+    def set_style(self, name):
+        if name not in self.voices:
+            raise ValueError("Nieznany głos Phonona")
+        self.style_name = name
+
+    def say(self, text):
+        with self.lock:
+            proc = self.link.session
+            if proc:
+                try:
+                    reply, raw = self.link.request(proc, {"voice": self.style_name, "text": text},
+                                                   timeout=min(90, 2.5 + len(text) * 0.06))
+                    samples = np.frombuffer(raw, dtype="<f4")
+                    if reply.get("sr") != self.sr or not samples.size or not np.isfinite(samples).all():
+                        raise ValueError("Błędny dźwięk")
+                    return samples
+                except Exception as exc:
+                    self.link.fail(proc, exc)
+            if self.local.worker.poll() is not None:
+                self.local.close()
+                self.local = PhononEngine(device="cpu" if self.link.host else self.device)
+            self.local.set_style(self.style_name)
+            return self.local.say(text)
+
+    def info(self):
+        link = self.link
+        remote = link.session is not None
+        return dict(ok=True, engine="phonon", sr=self.sr, voices=self.voices, voice=self.style_name,
+                    device="cuda" if remote else self.local.device,
+                    remote_host=link.host if remote else None, remote_error=link.error,
+                    fallback=self.local.fallback)

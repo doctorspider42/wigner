@@ -28,6 +28,8 @@ mod pages;
 mod perm_window;
 #[path = "chat_window.rs"]
 mod chat_window;
+#[path = "shutdown.rs"]
+mod shutdown;
 use pages::Page;
 
 /// Co pokazuje kula w preferencjach: to, co chmura na pulpicie, pokaz wszystkich stanów po kolei,
@@ -71,10 +73,12 @@ pub struct State {
 
     rx: Receiver<ClientMsg>,
     commander: Commander,
+    quitting: Option<Receiver<Result<(), String>>>,
     model: AssistantModel,
     studio: Option<Result<crate::mic_studio::Studio, String>>,
     listening_change: bool,
     remote_draft: (String, bool),
+    audio_draft: String,
     mic_draft: Option<(wigner_proto::event::MicProcessing, Instant)>,
     director: Director,
     last_frame: Instant,
@@ -213,6 +217,7 @@ impl State {
             placed: false,
             rx,
             commander,
+            quitting: None,
             model: AssistantModel::default(),
             director: Director::default(),
             last_frame: Instant::now(),
@@ -224,6 +229,7 @@ impl State {
             studio: None,
             listening_change: false,
             remote_draft: Default::default(),
+            audio_draft: String::new(),
             mic_draft: None,
             rem_time: "18:00".into(),
             rem_text: String::new(),
@@ -356,12 +362,17 @@ impl State {
                         self.prefs_open = true;
                     }
                 }
-                TrayAction::Quit => {
-                    // razem z widgetem kończy się cały Wigner (asystent sprząta resztę stosu)
-                    let _ = self.commander.send(&Command::Shutdown);
-                    let _ = self.prefs.save();
-                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+                TrayAction::Quit if self.quitting.is_none() => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.quitting = Some(rx);
+                    let addr = self.prefs.addr.clone();
+                    let ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(shutdown::request(&addr));
+                        ctx.request_repaint();
+                    });
                 }
+                TrayAction::Quit => {}
             }
         }
         // checkboxy w menu mają odzwierciedlać stan (mógł się zmienić w preferencjach)
@@ -878,6 +889,24 @@ impl State {
         }
         self.applied_through = Some(through);
         self.handle_tray(ctx, tray);
+        if let Some(rx) = &self.quitting {
+            use std::sync::mpsc::TryRecvError::{Disconnected, Empty};
+            let result = match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(Disconnected) => Some(Err("przerwany wątek".into())),
+                Err(Empty) => None,
+            };
+            if let Some(result) = result {
+                self.quitting = None;
+                if let Err(err) = result {
+                    self.cmd_status = Some((now_unix(), Err(format!("Nie udało się zamknąć Wignera: {err}"))));
+                    self.prefs_open = true;
+                } else {
+                    let _ = self.prefs.save();
+                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+                }
+            }
+        }
         self.place_initially(ctx);
         self.apply_window(ctx);
         self.autosave();

@@ -27,6 +27,7 @@ SAMPLED = {"level": 1.0, "voice": 0.5}  # do pliku sesji: najwyżej raz na tyle 
 STICKY = {"watchers", "devices", "name", "brain_config", "voice_config", "reminders", "mcp", "fast_config", "overlay_config", "voice_replies_config", "chat_mic", "listening_config", "operator_config", "brain_perms", "situation", "profile", "speakers"}  # ostatnia wersja zawsze leci nowemu klientowi, nawet jak wypadła z powtórki
 STICKY.add("transcript_privacy")
 STICKY.add("remote_config")
+STICKY.add("audio_config")
 STICKY.add("asr_models")
 STICKY.add("interjections_config")
 
@@ -199,6 +200,8 @@ class Bus:
             self.state["ready"] = True
         elif t == "vad":
             self.state["vad"] = ev["active"]
+        elif t == "chat_mic":
+            self.state["dictating"] = ev["armed"]
         elif t == "brain_start":
             self.state["thinking"] = True
         elif t == "brain_end":

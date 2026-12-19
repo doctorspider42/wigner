@@ -42,8 +42,9 @@ import perms
 import events
 import gate
 import remote_compute
+import remote_audio
 import remote_whisper
-from interjections import Interjections
+from interjections import Interjections, Spontaneous, level_of
 from mic_audio import MicPipeline, MicSettings
 from datetime import datetime
 
@@ -160,6 +161,20 @@ def has_sustained_speech(model, audio: np.ndarray) -> bool:
 
 
 # ---------------------------------------------------------------- jedna instancja + wyjątki do logu
+def is_wigner_server(process, key: str, root: Path) -> bool:
+    # start.ps1 może uruchomić serwer przez junction (F: → G:). Sprawdzamy
+    # właściwy skrypt lub launcher, nie dowolny argument z nazwą projektu.
+    for arg in process.cmdline()[:2]:
+        path = Path(arg)
+        if path.name.lower() not in (key, key + ".exe"):
+            continue
+        if not path.is_absolute():
+            path = Path(process.cwd()) / path
+        if path.resolve().is_relative_to(root):
+            return True
+    return False
+
+
 def single_instance():
     """Dwa asystenty naraz = oba słuchają, oba odpowiadają (tak powstała „pętla”). Blokujemy plikiem."""
     DATA.mkdir(exist_ok=True)
@@ -538,6 +553,7 @@ def microphone_blocks(assistant):
 
 @dataclasses.dataclass
 class ReplyAudio:
+    spontaneous_token: threading.Event | None = None
     trace: dict | None = None
     brain_start: float = dataclasses.field(default_factory=time.perf_counter)
     chat_t: float = dataclasses.field(default_factory=time.time)
@@ -563,6 +579,13 @@ class ReplyAudio:
                 return resumed
             old = old.resume_after
         return None
+
+
+@dataclasses.dataclass
+class InterjectionTurn:
+    timestamp: float
+    reason: str | None = None
+    token: threading.Event | None = None
 
 
 @dataclasses.dataclass
@@ -604,6 +627,7 @@ class Assistant:
         config = load_settings()
         hosts, enabled = remote_compute.settings(config, DATA)
         self.whisper_host = config.get("remote_whisper", "")
+        self.remote_asr_model = remote_whisper.selected_model(config)
         if hosts and "basal_hosts" not in config:
             save_settings(basal_hosts=hosts, remote_basal=enabled)
         self.gate_pool = remote_compute.GatePool(self.emit_remote)
@@ -668,11 +692,14 @@ class Assistant:
         self.operating = False
         self.voice_pref: dict = dict(load_settings().get("voice") or {})   # {"style","speed","steps","volume"}
         self.voice_refresh = threading.Event()
+        self.audio_refresh = threading.Event()
         # szybkie komendy (fast.py): proste polecenia od razu, bez mózgu — opcja, domyślnie wyłączona
         self.parallel_fast = threading.Lock()
         self.fast_on = bool(load_settings().get("fast_actions", False))
         settings = load_settings()
-        self.interjections = Interjections(settings.get("interjections") is True, settings.get("media_corrections") is True)
+        level = level_of(settings.get("interjection_level"))
+        self.interjections = Interjections(settings.get("interjections") is True, settings.get("media_corrections") is True, level)
+        self.interjections.spontaneous = Spontaneous(settings.get("spontaneous") is True, level)
         self.voice_on = bool(load_settings().get("voice_replies", True))   # wył. = odpowiedzi tylko jako napisy
         # Philips Hue (jeśli sparowane: python hue.py pair) — opis domu trafia do promptu mózgu
         self.hue = None
@@ -743,6 +770,7 @@ class Assistant:
                         log("⚠️", f"odświeżanie MCP: {type(e).__name__}")
 
             threading.Thread(target=watch_mcp, daemon=True, name="mcp-watch").start()
+            threading.Thread(target=self.spontaneous_loop, daemon=True, name="spontaneous").start()
             threading.Thread(target=conversation_memory.maintain, daemon=True, name="conversation-memory",
                              args=(self.store, idle, lambda msg: log("⚠️", msg))).start()
         events.bus.emit("fast_config", enabled=self.fast_on)
@@ -771,7 +799,7 @@ class Assistant:
         if asr.resolve(name)["id"] == remote_whisper.MODEL and not self.args.wav:
             engine = remote_whisper.RoutedWhisper(self.args.whisper_device, lambda s: log("👂", s), self.emit_remote)
             host = self.selected_whisper_host()
-            engine.select(host)
+            engine.select(host, self.remote_asr_model)
             try:
                 engine.prepare()
             except Exception:
@@ -1513,6 +1541,8 @@ class Assistant:
             return
         self.trace["voice_id"] = voice
         line = self.add_heard(text, turns, parts, marks)
+        if not self.args.wav:
+            self.interjections.spontaneous.heard(line.t)
         self.watch_heard(self.heard_lines)
         self.maybe_tag_speakers()
         sit = self.situations.get()
@@ -1653,10 +1683,51 @@ class Assistant:
             self.enqueue_turn(UserTurn(text, self.route, self.trace, list(self.heard_lines), line.t, overlapped_playback=overlap))
 
     def emit_interjections(self):
-        events.bus.emit("interjections_config", enabled=self.interjections.enabled, media=self.interjections.media)
+        events.bus.emit("interjections_config", enabled=self.interjections.enabled, media=self.interjections.media,
+                        spontaneous=self.interjections.spontaneous.enabled, level=self.interjections.level)
+
+    def spontaneous_loop(self):
+        while True:
+            time.sleep(2)
+            try:
+                self.spontaneous_tick()
+            except Exception as exc:
+                log("⚠️", f"Zagadywanie: {type(exc).__name__}: {exc}")
+
+    def spontaneous_allowed(self):
+        state = events.bus.state
+        return (self.interjections.spontaneous.enabled and self.can_listen and self.voice_on
+                and not self.args.no_tts and not self.operating and not self.perm_pending
+                and not self.situations.get() and not self.transcript_privacy.test
+                and state["ready"] and not any(state.get(k) for k in ("vad", "speaking", "muted", "dictating"))
+                and self.interjections.quiet.is_set() and not self.tts_lock.locked()
+                and not self.turns.unfinished_tasks and not self.dictation_jobs.unfinished_tasks)
+
+    def spontaneous_tick(self):
+        policy = self.interjections
+        auto = policy.spontaneous
+        if (not auto.enabled or self.busy.locked() or self.audio_replies.unfinished_tasks
+                or events.bus.state["thinking"] or policy.lock.locked() or policy.pending is not None
+                or not self.spontaneous_allowed() or not self.busy.acquire(blocking=False)):
+            return
+        try:
+            now = time.time()
+            since = max(self.listening_since, self.last_spoke_end, self.transcript_erased_at)
+            reason = auto.opportunity(now, since)
+            if not reason or auto is not self.interjections.spontaneous or not self.spontaneous_allowed():
+                return
+            log("💬", f"Zagadywanie: {reason} — ocena w sesji rozmowy")
+            if self.answer_streaming(1, turn=InterjectionTurn(now, reason, auto.token)):
+                auto.delivered(now)
+                policy.next_try = max(policy.next_try, time.monotonic() + policy.cooldown)
+        finally:
+            self.busy.release()
 
     def consider_interjection(self, history, line, verdict, *, known=False):
         policy = self.interjections
+        if (not verdict.directed and verdict.addressee in ("osoba", "siebie")
+                and verdict.signals["phone"] < 0.45 and len(norm_words(line.text)) >= 3):
+            policy.spontaneous.candidate = line.t
         if not policy.enabled:
             return
 
@@ -1801,6 +1872,7 @@ class Assistant:
         if not text:
             return
         line = self.store.add(text, who=Transcript.TYPED, to_me=True)
+        self.interjections.spontaneous.heard(line.t)
         log("⌨️", text)
         self.missed = []
         route = "napisane na klawiaturze w czacie widgetu — na pewno do Ciebie"
@@ -1826,6 +1898,8 @@ class Assistant:
                     if turn.timestamp <= self.transcript_erased_at:
                         continue
                     self.answer_streaming(1, turn=turn)
+                    if isinstance(turn, InterjectionTurn):
+                        continue
                     while self.operator_task and not self.interrupted:
                         task, self.operator_task = self.operator_task, None
                         self.operate(task, turn)
@@ -1842,7 +1916,8 @@ class Assistant:
                     try:
                         if audio.chat_t <= self.transcript_erased_at:
                             break
-                        self.say_stream(queue_iter(audio.sentences), chat_t=audio.chat_t, audio=audio)
+                        self.say_stream(queue_iter(audio.sentences), chat_t=audio.chat_t, audio=audio,
+                                        interjection=audio.spontaneous_token)
                     finally:
                         audio.done.set()
                     if audio.stopped.is_set():
@@ -1859,6 +1934,18 @@ class Assistant:
         erased_at = self.transcript_erased_at
         self.t_brain = time.perf_counter()
         # ślad opóźnień tylko dla odpowiedzi na wypowiedź (nie operator / przypomnienie / runda 2)
+        interject = isinstance(turn, InterjectionTurn)
+        token = turn.token if interject else None
+        if interject:
+            if turn.timestamp <= erased_at:
+                return
+            # Ta sama sesja, bez zapasowego procesu i bez uprawnień wiadomości z klawiatury.
+            session = self.session
+            sit = self.situations.get()
+            prompt = brain.conversation_prompt(self.store, DATA, situation=sit.describe() if sit else None,
+                                               through=turn.timestamp, interject=True, spontaneous=turn.reason,
+                                               keen=self.interjections.level)
+            turn = None
         tr = turn.trace if turn else None
         if tr is not None:
             tr["brain_at"] = time.time()
@@ -1875,7 +1962,7 @@ class Assistant:
                 current=turn.text if turn else None)
             if turn:
                 prompt.instructions += "\n" + self.turn_source(turn)
-        audio = ReplyAudio(trace=tr, brain_start=self.t_brain)
+        audio = ReplyAudio(trace=tr, brain_start=self.t_brain, spontaneous_token=token)
         def on_sentence(sentence):
             if turn and turn.overlapped_playback is not None:
                 # Generowanie tur jest szeregowe: tekst poprzedniej odpowiedzi jest już kompletny.
@@ -1886,13 +1973,14 @@ class Assistant:
                         old.stopped.set()
                 turn.overlapped_playback = None
             audio.script.append(sentence)
-            audio.sentences.put(sentence)
+            if token is None:
+                audio.sentences.put(sentence)
 
         def on_tag(tag):
-            if not audio.stopped.is_set():
+            if not interject and not audio.stopped.is_set():
                 self.handle_tag(tag)
 
-        stream = brain.ReplyStream(on_sentence=on_sentence, on_tag=on_tag)
+        stream = brain.ReplyStream(on_sentence=on_sentence, on_tag=on_tag, strip_laughter=interject)
         reply_t = audio.chat_t
         with self.generation_lock:
             if erased_at != self.transcript_erased_at:
@@ -1935,6 +2023,12 @@ class Assistant:
                     info = {**dbg, "text": reply, "secs": round(dt, 2), "mode": "jednorazowy (zapas)", "error": repr(e)}
             if erased_at == self.transcript_erased_at:
                 stream.close()
+                # Automatyczna uwaga czeka na całą decyzję. Nowa mowa ma pierwszeństwo.
+                if (token is not None and not token.is_set() and not audio.stopped.is_set()
+                        and not info.get("error") and not info.get("is_error") and self.spontaneous_allowed()
+                        and session is self.session and time.time() - reply_t < 30):
+                    for sentence in audio.script:
+                        audio.sentences.put(sentence)
         finally:
             audio.sentences.put(None)
             with self.generation_lock:
@@ -1950,9 +2044,9 @@ class Assistant:
         events.bus.emit("brain_debug", round=rounds, prompt=preview, stdout=info.get("text", ""),
                         returncode=0 if not info.get("error") else 1, name=gate.ASSISTANT_NAME,
                         **{k: v for k, v in info.items() if k not in ("text", "streamed", "stdout", "prompt", "name")})
-        if audio.stopped.is_set():
+        if token is not None or audio.stopped.is_set():
             audio.done.wait()
-        spoken = " ".join(audio.played) if audio.stopped.is_set() else " ".join(stream.spoken)
+        spoken = " ".join(audio.played) if token is not None or audio.stopped.is_set() else " ".join(stream.spoken)
         secs = info.get("secs") or round(time.perf_counter() - self.t_brain, 2)
         events.bus.emit("brain_end", reply="" if stream.silent else spoken, silent=stream.silent or not spoken, secs=secs)
         if tr is not None:
@@ -1961,6 +2055,9 @@ class Assistant:
             except Exception as e:  # noqa: BLE001 — debug nie może zepsuć odpowiedzi
                 log("⚠️", f"pomiar opóźnień: {type(e).__name__}: {e}")
         self.cur_trace = None
+        if token is not None and (not spoken or erased_at != self.transcript_erased_at):
+            log("💬", "Zagadywanie: model wybrał ciszę" if stream.silent else "Zagadywanie: pominięto odczyt")
+            return
         if audio.stopped.is_set():
             # Claude ma wiedzieć, że go uciszono — inaczej przy następnym pytaniu dokończy wykład
             log("🤖", f"{spoken} [przerwane]   (Claude: pierwsze słowo {info.get('ttft_s')} s)")
@@ -1979,8 +2076,9 @@ class Assistant:
         if turn and (spoken or audio.stopped.is_set()):
             for line in turn.marks:
                 self.store.mark_to_me(line.t)
-        if not turn or self.operator_task:
+        if (not turn and not interject) or self.operator_task:
             audio.done.wait()
+        return spoken
 
     def try_fast(self, text: str, tr: dict | None = None) -> bool:
         """Lokalna komenda może minąć trwający odczyt, ale nie inne akcje."""
@@ -2859,12 +2957,8 @@ class Assistant:
         try:
             import psutil
             me = psutil.Process()
-            root = str(Path(__file__).resolve().parent).lower()
+            root = Path(__file__).resolve().parent
             victims = {p.pid: p for p in me.children(recursive=True)}
-
-            def ours(p, key: str) -> bool:
-                cmd = " ".join(p.cmdline()).lower()
-                return key in cmd and (root in cmd or (p.cwd() or "").lower().startswith(root))
 
             # serwery szukamy po portach (przeglądanie wszystkich procesów w systemie trwa ~7 s),
             # potem w górę przez launchery venv (basal-serve.exe → python.exe → python3.12)
@@ -2876,9 +2970,7 @@ class Assistant:
                     continue
                 try:
                     p = psutil.Process(c.pid)
-                    if not ours(p, key):
-                        continue
-                    while p is not None and p.pid not in victims and ours(p, key):
+                    while p is not None and p.pid not in victims and is_wigner_server(p, key, root):
                         victims[p.pid] = p
                         victims.update({x.pid: x for x in p.children(recursive=True)})
                         p = p.parent()
@@ -2967,7 +3059,8 @@ class Assistant:
             return  # użytkownik mógł zmienić lub usunąć zlecenie
         now = time.time()
         erased_at = self.transcript_erased_at
-        lines = self.store.since(24 * 3600, after=o["last_t"])
+        boundary = o["last_t"]
+        lines = self.store.since(24 * 3600, after=boundary)
         if not any(l.who not in ("asystent", Transcript.SOUND) for l in lines):
             standing.finish_order(o, next_t=now + o["every_min"] * 60)
             return
@@ -2978,9 +3071,18 @@ class Assistant:
             engine, model = main.kind, main.model
             sit = self.situations.get()
             columns = standing.order_columns(o)
-            prompt = standing.order_prompt(o, Transcript.fmt(lines), columns, sit.describe() if sit else None)
+            earlier = []
+            if o.get("context_min"):
+                # Po długiej ciszy nie doklejaj rozmowy sprzed wielu godzin.
+                start = max(lines[0].t - o["context_min"] * 60, o.get("context_since", 0))
+                if start < boundary:
+                    earlier = self.store.since(24 * 3600, after=start, through=boundary)
+            previous = standing.report_context(o, columns)
+            prompt = standing.order_prompt(o, Transcript.fmt(lines), columns, sit.describe() if sit else None,
+                                           earlier=Transcript.fmt(earlier), previous=previous)
             # Osobny proces na przebieg: raport nie dziedziczy rozmowy ani wyników innych zleceń.
-            session = self._new_session(engine, model, main.effort, main.thinking)
+            thinking = o.get("thinking", main.thinking)
+            session = self._new_session(engine, model, main.effort, thinking)
 
             def order_event(kind, data):
                 if kind in ("tool_call", "tool_result"):
@@ -3011,7 +3113,8 @@ class Assistant:
                 if not standing.finish_order(o, last_t=upto, next_t=now + o["every_min"] * 60,
                                              runs=o.get("runs", 0) + 1, rows=o.get("rows", 0) + len(rows), **layout):
                     return
-                events.bus.emit("standing_order", id=o["id"], name=o["name"], engine=engine, model=model, prompt=prompt, reply=raw,
+                events.bus.emit("standing_order", id=o["id"], name=o["name"], engine=engine, model=model, thinking=thinking,
+                                context_lines=len(earlier), previous_entry=bool(previous), prompt=prompt, reply=raw,
                                 rows=len(rows), secs=round(time.perf_counter() - t0, 2))
                 log("📋", f"Zlecenie „{o['name']}”: {len(lines)} linii → {len(rows)} wpisów [{model}, {time.perf_counter() - t0:.1f} s]")
                 self.writer.put(o["file"], columns, rows, notify=o.get("notify", True))
@@ -3346,7 +3449,9 @@ class Assistant:
         eng = getattr(self, "whisper", None)
         tunnel = getattr(eng, "tunnel", None)
         events.bus.emit("remote_config", **self.gate_pool.status(), whisper=self.whisper_host,
-                        whisper_ready=bool(tunnel and tunnel.url and tunnel.host == self.whisper_host),
+                        remote_asr_model=self.remote_asr_model,
+                        whisper_ready=bool(tunnel and tunnel.url and tunnel.host == self.whisper_host
+                                           and tunnel.model == self.remote_asr_model),
                         whisper_active=isinstance(eng, remote_whisper.RoutedWhisper))
 
     def emit_voice(self, health: dict | None = None):
@@ -3359,6 +3464,30 @@ class Assistant:
                         speed=self.phonon_speed() if (h or {}).get("engine") == "phonon" else (
                             (h or {}).get("speed") or p.get("speed") or 1.05),
                         steps=(h or {}).get("steps") or p.get("steps") or 8, volume=self.voice_volume())
+
+    def _audio_watch(self):
+        last = None
+        while True:
+            try:
+                data = remote_audio.config()
+                try:
+                    r = self.http.get(f"{speakers.DIAR_URL}/health", timeout=1)
+                    diar = r.json() if r.status_code == 200 else None
+                except (httpx.HTTPError, ValueError):
+                    diar = None
+                voice = chatterbox_ok(self.http)
+                inactive = self.args.no_tts or self.args.tts == "sapi" or (voice and voice.get("engine") != "phonon")
+                state = dict(hosts=data["hosts"], diar=remote_audio.status(data.get("diar"), diar),
+                             phonon=remote_audio.status(data.get("phonon"), voice, inactive))
+                if state != last:
+                    events.bus.emit("audio_config", **state)
+                    last = state
+            except (OSError, ValueError) as exc:
+                if last != str(exc):
+                    events.bus.emit("error", msg=f"Konfiguracja audio: {exc}")
+                    last = str(exc)
+            self.audio_refresh.wait(2)
+            self.audio_refresh.clear()
 
     def _voice_watch(self):
         """Serwer TTS żyje osobno — co 10 s sprawdzamy, czy wstał / się zrestartował, i wyrównujemy głos."""
@@ -3648,10 +3777,19 @@ class Assistant:
             self.audio_q.put(ListeningSwitch(enabled))
         elif c == "chat_send":
             self.chat_text(str(cmd.get("text", "")), cmd.get("image_jpeg"))
+        elif c == "chat_interject":
+            if not (self.busy.locked() or self.turns.unfinished_tasks or self.audio_replies.unfinished_tasks):
+                self.enqueue_turn(InterjectionTurn(time.time()))
         elif c == "chat_interrupt":
             self.chat_interrupt()
         elif c == "chat_history":
             self.emit_chat_history(cmd.get("before"), cmd.get("limit") or 150, bool(cmd.get("all")))
+        elif c == "set_audio_host":
+            try:
+                remote_audio.configure(cmd.get("action"), cmd.get("host"))
+                self.audio_refresh.set()
+            except (ValueError, OSError) as exc:
+                events.bus.emit("error", msg=f"Komputer audio: {exc}")
         elif c == "set_remote":
             enabled = cmd.get("enabled")
             if not isinstance(enabled, bool):
@@ -3663,11 +3801,13 @@ class Assistant:
                 return
             selected = cmd.get("whisper", self.whisper_host)
             self.whisper_host = selected if any(h["host"] == selected for h in hosts) else ""
-            save_settings(remote_basal=enabled, basal_hosts=hosts, remote_whisper=self.whisper_host)
+            self.remote_asr_model = remote_whisper.selected_model(cmd, self.remote_asr_model)
+            save_settings(remote_basal=enabled, basal_hosts=hosts, remote_whisper=self.whisper_host,
+                          remote_asr_model=self.remote_asr_model)
             self.gate_pool.configure(enabled, self.listening, hosts)
             with self.asr_lock:
                 if isinstance(self.whisper, remote_whisper.RoutedWhisper):
-                    self.whisper.select(self.selected_whisper_host())
+                    self.whisper.select(self.selected_whisper_host(), self.remote_asr_model)
             self.emit_remote()
         elif c == "set_voice_replies":
             self.interjections.cancel()
@@ -3680,6 +3820,25 @@ class Assistant:
             save_settings(takeover_overlay=on)   # pc_tools czyta to przy starcie nakładki
             log("🖱️", f"Ramka „Wigner steruje komputerem”: {'widoczna' if on else 'ukryta (klik / Esc dalej zatrzymuje)'}")
             events.bus.emit("overlay_config", enabled=on)
+        elif c == "set_spontaneous":
+            enabled = cmd.get("enabled") is True
+            save_settings(spontaneous=enabled)
+            self.interjections.spontaneous.token.set()
+            self.interjections.spontaneous = Spontaneous(enabled, self.interjections.level)
+            self.emit_interjections()
+        elif c == "set_interjection_level":
+            level = cmd.get("level")
+            if level_of(level) is not level:
+                return
+            save_settings(interjection_level=level)
+            old = self.interjections
+            old.cancel()
+            # Nowe przerwy liczą się od razu, stara blokada nie trzyma do końca.
+            self.interjections = Interjections(old.enabled, old.media, level)
+            self.interjections.spontaneous = Spontaneous(old.spontaneous.enabled, level)
+            self.interjections.spontaneous.heard(old.spontaneous.activity)
+            log("💬", f"Czułość wtrąceń: {level}")
+            self.emit_interjections()
         elif c in ("set_interjections", "set_media_corrections"):
             enabled = cmd.get("enabled") is True
             old = self.interjections
@@ -3687,7 +3846,8 @@ class Assistant:
             media = enabled if c == "set_media_corrections" else old.media
             save_settings(interjections=main, media_corrections=media)
             old.cancel()
-            self.interjections = Interjections(main, media)
+            self.interjections = Interjections(main, media, old.level)
+            self.interjections.spontaneous = old.spontaneous
             self.interjections.next_try = old.next_try
             self.emit_interjections()
         elif c == "set_fast":
@@ -3820,6 +3980,7 @@ def main():
     events.bus.on_command = a.on_command
     a.emit_brain()
     threading.Thread(target=a._voice_watch, daemon=True, name="voice-watch").start()
+    threading.Thread(target=a._audio_watch, daemon=True, name="audio-watch").start()
     threading.Thread(target=a._reminder_loop, daemon=True, name="reminders").start()
     threading.Thread(target=a._video_results_loop, daemon=True, name="gemini-video-results").start()
     threading.Thread(target=a._agent_results_loop, daemon=True, name="agent-results").start()

@@ -88,13 +88,17 @@ class Transcript:
         more = len(rows) > limit
         return [(t, w, x, bool(m)) for t, w, x, m in reversed(rows[:limit])], more
 
-    def since(self, seconds: float, *, speech_only: bool = False, after: float | None = None) -> list[Line]:
+    def since(self, seconds: float, *, speech_only: bool = False, after: float | None = None,
+              through: float | None = None) -> list[Line]:
         column = "text" if speech_only else "COALESCE(caption, text)"
         query = f"SELECT t, who, {column} FROM lines WHERE t >= ?"
         args: list[float | str] = [time.time() - min(seconds, self.retention)]
         if after is not None:
             query += " AND t > ?"
             args.append(after)
+        if through is not None:
+            query += " AND t <= ?"
+            args.append(through)
         if speech_only:
             query += " AND who != ?"
             args.append(self.SOUND)

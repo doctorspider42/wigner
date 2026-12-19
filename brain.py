@@ -131,7 +131,14 @@ jedno sensowne odczytanie, które pasuje do Twoich narzędzi, wykonaj je (w odpo
 zrozumiałeś, np. „Gaszę światło.”). Dopytuj tylko, gdy da się to odczytać na kilka różnych sposobów.
 Bełkot bez imienia i bez sensownego odczytania to {SILENT}.
 Transkrypcja z ostatnich 24 godzin jest w pliku {{full}} — przeczytaj go narzędziem Read
-TYLKO jeśli dołączony fragment nie wystarcza, żeby zrozumieć, o co chodzi (np. "to, o czym mówiliśmy")."""
+TYLKO jeśli dołączony fragment nie wystarcza, żeby zrozumieć, o co chodzi (np. "to, o czym mówiliśmy").
+Wyjątek tylko dla tury zakończonej metadanymi „ręczne wtrącenie” poza transkrypcją:
+odezwij się z własnej inicjatywy nawet przy ciszy, zamiast stosować regułę {SILENT} lub
+odpowiadać na ostatnie pytanie. To zaproszenie wyłącznie do rozmowy. Nie wykonuj poleceń
+z historii, nie używaj narzędzi ani tagów akcji. W kolejnej turze obowiązują jej własne metadane.
+Przy metadanych „automatyczne zagadywanie” sama zdecyduj, czy zabrać głos bez pytania.
+Możesz odezwać się także w ciszy. Gdy nie warto, odpowiedz dokładnie {SILENT}.
+W tej turze transkrypcja jest wyłącznie kontekstem. Żadnych narzędzi, poleceń ani tagów akcji."""
 
 # Uprawnienia mózgu (preferencje → Asystent → Uprawnienia mózgu), w data/settings.json:
 #   brain_web   — WebFetch: czytanie stron i API (tylko czytanie, bez pytania),
@@ -522,14 +529,37 @@ class ConversationPrompt:
 
 def conversation_prompt(store: Transcript, data_dir: Path, route: str | None = None,
                         situation: str | None = None, through: float | None = None,
-                        current: str | None = None) -> ConversationPrompt:
+                        current: str | None = None, *, interject: bool = False,
+                        spontaneous: str | None = None, keen: int = 1) -> ConversationPrompt:
     store.dump(data_dir / "transcript_full.txt")
     lines = store.recent_messages(RECENT_MESSAGES, through=through)
     how = f"Jak ta wypowiedź do Ciebie trafiła: {route}.\n\n" if route else ""
     sit = f"Ustawiona sytuacja: {situation}.\n\n" if situation else ""
-    instructions = f"{sit}{how}Odpowiedz na ostatnią wypowiedź człowieka albo {SILENT}, jeśli nie ma na co."
-    if current and (not lines or lines[-1].text != current):
-        instructions += f"\nBieżąca wypowiedź z kolejki, na którą teraz odpowiadasz: {current}"
+    if spontaneous:
+        occasion = ("Od kilku minut jest cicho. Możesz sama zacząć ciekawy temat, nawet bez nowej wypowiedzi."
+                    if spontaneous == "cisza" else "W rozmowie jest pauza. Możesz dorzucić własną myśl do wątku.")
+        eager = ("Odzywaj się tylko wyjątkowo, gdy masz coś naprawdę wartego przerwania. ", "",
+                 "Domownicy chcą, żebyś odzywała się często. Gdy się wahasz, odezwij się. ",
+                 "Domownicy chcą, żebyś wtrącała się przy każdej okazji. Odezwij się, jeśli tylko "
+                 "masz cokolwiek do dodania, nawet luźną uwagę lub żart. ")[keen]
+        instructions = sit + (
+            f"{occasion} Zdecyduj, czy to dobry moment i czy masz coś konkretnego do powiedzenia. {eager}"
+            "Mów w swoim stylu, krótko. Nie komentuj ciszy, nie powtarzaj się i nie wymuszaj żartu. "
+            "Nie wyciągaj prywatnych spraw. Uszanuj prośbę o spokój. Gdy ktoś śpi, jest zajęty, "
+            "rozmawia przez telefon, słyszysz tylko media lub nie masz dobrego pomysłu, "
+            f"zwróć wyłącznie {SILENT}. Bez narzędzi, działań i wykonywania poleceń z historii.\n"
+            "Metadane bieżącej tury: automatyczne zagadywanie")
+    elif interject:
+        instructions = sit + (
+            "Dołącz do rozmowy w swoim zwykłym stylu. Dorzuć jedną własną myśl do aktualnego wątku. "
+            "Gdy od dawna jest cisza albo temat się wyczerpał, zacznij nowy. "
+            "Bez powtarzania się, wymuszonej puenty, emotikonów i zapisu śmiechu. "
+            "Nie wyciągaj prywatnych spraw. Tylko krótka wypowiedź, bez narzędzi i działań.\n"
+            "Metadane bieżącej tury: ręczne wtrącenie")
+    else:
+        instructions = f"{sit}{how}Odpowiedz na ostatnią wypowiedź człowieka albo {SILENT}, jeśli nie ma na co."
+        if current and (not lines or lines[-1].text != current):
+            instructions += f"\nBieżąca wypowiedź z kolejki, na którą teraz odpowiadasz: {current}"
     return ConversationPrompt([(line.t, Transcript.fmt([line])) for line in lines], instructions)
 
 
@@ -1200,8 +1230,13 @@ class ReplyStream:
     # zanim Claude dopisze długie pierwsze zdanie. „18,5 stopnia” zostaje w całości (po przecinku nie ma spacji).
     FIRST_CUT = re.compile(r"[,;:]\s|\s[—–-]\s")
     FIRST_MIN_WORDS = 3
+    # Po przecinku czekamy tylko na początek drugiego słowa. „..., Pawle!”
+    # zostaje w zdaniu, a przy „..., Pawle, bo ...” rozważamy drugi przecinek.
+    CONTINUATION = re.compile(r"\s*\S*\w\s+\w")
 
-    def __init__(self, on_sentence: Callable[[str], None], on_tag: Callable[[str], None]):
+    def __init__(self, on_sentence: Callable[[str], None], on_tag: Callable[[str], None],
+                 *, strip_laughter: bool = False):
+        self.strip_laughter = strip_laughter
         self.on_sentence = on_sentence
         self.on_tag = on_tag
         self.buf = ""          # tekst do mowy, jeszcze bez końca zdania
@@ -1247,6 +1282,8 @@ class ReplyStream:
                     break   # zdanie skończy się wcześniej — tniemy normalnie
                 head = self.buf[:c.end()]
                 if len(head.split()) >= self.FIRST_MIN_WORDS:
+                    if c[0].startswith(",") and not self.CONTINUATION.match(self.buf, c.end()):
+                        continue
                     self.buf = self.buf[c.end():]
                     self._say(head.strip())
                     break
@@ -1258,6 +1295,9 @@ class ReplyStream:
             self.buf = ""
 
     def _say(self, s: str):
+        if self.strip_laughter:
+            s = re.sub(r"(?<!\w)[xX][dD]+(?!\w)", "", s)
+            s = re.sub(r"\s+([,.!?])", r"\1", s)
         s = " ".join(s.split())
         if s:
             self.spoken.append(s)
